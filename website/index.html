@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Opal — Native Liquid Glass Dynamic Island &amp; Rust Computer-Use Engine for Windows 11</title>
-  <meta name="description" content="Open-source .NET 10 Liquid Glass Dynamic Island and 17 MB pure-Rust computer-use engine for Windows 11. Run for $0 via local MCP or Ollama, orchestrate coding CLIs headlessly, and control real desktop apps. Core engine by @lymvista (DeskDive)." />
+  <title>Opal — Voice &amp; Dynamic Island That Actually Uses Your Windows PC</title>
+  <meta name="description" content="Built for everyone. Download Opal for Windows 11, set up in 30 seconds via a clean popup, and let AI handle annoying folders, receipts, study notes, settings, and music—for $0. Open source (powered by DeskDive @lymvista)." />
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='2'%3E%3Ccircle cx='12' cy='12' r='8'/%3E%3Ccircle cx='12' cy='12' r='3' fill='white'/%3E%3C/svg%3E" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -15,27 +15,95 @@
   <div class="grain" aria-hidden="true"></div>
   <div class="arch-guides" aria-hidden="true"></div>
 
+  <!-- Live simulated top Dynamic Island toast when user clicks "Finish & Start Opal" in the popup preview! -->
+  <div class="live-demo-toast" id="liveIslandToast" role="status">
+    <span style="width:8px;height:8px;border-radius:50%;background:#30D158;"></span>
+    <span>Opal ready · Tap your rear mouse button anytime to talk</span>
+  </div>
+
+  <!-- Interactive Consumer Setup Wizard Popup Preview -->
+  <div class="setup-modal-backdrop" id="setupModal" role="dialog" aria-modal="true" aria-labelledby="wizTitle">
+    <div class="setup-popup-card">
+      <div style="display:flex;align-items:center;justify-content:space-between;">
+        <div style="display:flex;align-items:center;gap:12px;">
+          <span class="brand-mark" style="width:38px;height:38px;border-radius:10px;"><img src="assets/opal_logo.jpg" alt="Opal" /></span>
+          <div>
+            <div id="wizTitle" style="font-size:16px;font-weight:600;color:#FFF;">Opal Setup</div>
+            <div style="font-size:12px;color:#8E8E93;">Ready in 30 seconds · No terminal needed</div>
+          </div>
+        </div>
+        <button type="button" data-close-setup style="width:32px;height:32px;border-radius:16px;border:1px solid rgba(255,255,255,0.16);background:rgba(255,255,255,0.06);cursor:pointer;font-size:13px;">✕</button>
+      </div>
+
+      <div style="font-size:13.5px;font-weight:600;color:#F5F5F7;">1. Choose how you want to run Opal</div>
+
+      <div class="setup-mode-option is-selected" id="optVoiceMode">
+        <span class="setup-radio"></span>
+        <div>
+          <div style="font-size:13.5px;font-weight:600;color:#FFF;">Instant Voice &amp; Desktop Assistant</div>
+          <div style="font-size:12px;color:#AEAEB2;margin-top:3px;">Talk naturally with Gemini Live. Works with a free Google AI Studio key (no monthly subscription).</div>
+        </div>
+        <span class="pill-free">Free Tier</span>
+      </div>
+
+      <div class="setup-mode-option" id="optFreeMode">
+        <span class="setup-radio"></span>
+        <div>
+          <div style="font-size:13.5px;font-weight:600;color:#FFF;">100% Free Local Mode ($0.00 Forever)</div>
+          <div style="font-size:12px;color:#98989D;margin-top:3px;">No API key needed. Uses local offline Ollama models or AI apps you already have (Claude, Codex, Antigravity).</div>
+        </div>
+        <span class="pill-free">$0 / mo</span>
+      </div>
+
+      <div id="wizKeyWrap" style="background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.12);border-radius:14px;padding:12px 14px;transition:opacity 0.2s;">
+        <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:8px;">
+          <span style="color:#E5E5EA;font-weight:500;">Google AI Studio Key</span>
+          <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener" style="color:#78D2FF;">Get free key in 10s ↗</a>
+        </div>
+        <input type="password" placeholder="Paste AIzaSy... key (stays locally on your PC)" style="width:100%;background:#08090D;border:1px solid rgba(255,255,255,0.16);border-radius:9px;padding:8px 11px;font-size:12.5px;font-family:var(--font-mono);" />
+      </div>
+
+      <div style="display:flex;flex-direction:column;gap:8px;font-size:13px;color:#E5E5EA;">
+        <div style="font-size:13.5px;font-weight:600;color:#F5F5F7;">2. Everyday Controls</div>
+        <label style="display:flex;align-items:center;gap:10px;cursor:pointer;"><input type="checkbox" checked style="accent-color:#FFF;" /> Use rear mouse side button (1-Tap to talk &amp; interrupt)</label>
+        <label style="display:flex;align-items:center;gap:10px;cursor:pointer;"><input type="checkbox" checked style="accent-color:#FFF;" /> Hide Dynamic Island automatically in fullscreen games &amp; movies</label>
+        <label style="display:flex;align-items:center;gap:10px;cursor:pointer;"><input type="checkbox" checked style="accent-color:#FFF;" /> Start Opal automatically with Windows</label>
+      </div>
+
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding-top:6px;border-top:1px solid rgba(255,255,255,0.08);flex-wrap:wrap;">
+        <div>
+          <div id="wizStatusText" style="font-size:12px;color:#30D158;font-weight:500;">Ready · 100% Open Source (MIT / Apache-2.0)</div>
+          <div style="font-size:11px;color:#6E6E73;">Core engine: DeskDive by @lymvista</div>
+        </div>
+        <div style="display:flex;gap:8px;">
+          <a href="downloads/Opal-Setup.exe" download="Opal-Setup.exe" class="btn btn-glass btn-sm">Download .exe</a>
+          <button type="button" id="wizFinishBtn" class="btn btn-solid btn-sm">Finish &amp; Start Opal</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <header class="site-header">
     <div class="header-inner">
       <a href="index.html" class="brand" aria-label="Opal Home">
         <span class="brand-mark"><img src="assets/opal_logo.jpg" alt="Opal crystal mark" /></span>
         <span>Opal</span>
-        <span class="brand-tag">Windows 11 · MIT / Apache-2.0</span>
+        <span class="brand-tag">For Windows 11 · Free &amp; Open Source</span>
       </a>
 
       <nav class="nav-pills" id="siteNav" aria-label="Primary">
         <a href="index.html" class="nav-link is-active">Overview</a>
-        <a href="use-cases.html" class="nav-link">Use Cases</a>
-        <a href="architecture.html" class="nav-link">Architecture</a>
-        <a href="pricing.html" class="nav-link">$0 &amp; Costs</a>
-        <a href="docs.html" class="nav-link">Docs &amp; Credits</a>
+        <a href="use-cases.html" class="nav-link">Everyday &amp; Pro</a>
+        <a href="architecture.html" class="nav-link">How It Works</a>
+        <a href="pricing.html" class="nav-link">Free &amp; Costs</a>
+        <a href="docs.html" class="nav-link">Setup &amp; Credits</a>
       </nav>
 
       <div class="header-actions">
-        <a href="https://github.com/lymvista/DeskDive" target="_blank" rel="noopener" class="btn btn-glass btn-sm">DeskDive @lymvista</a>
-        <a href="docs.html#install" class="btn btn-solid btn-sm" data-hover>
-          <span class="btn-label-default">Get Opal</span>
-          <span class="btn-label-hover">Free · Open Source</span>
+        <button type="button" data-open-setup class="btn btn-glass btn-sm">Preview Setup Popup</button>
+        <a href="downloads/Opal-Setup.exe" download="Opal-Setup.exe" class="btn btn-solid btn-sm" data-hover>
+          <span class="btn-label-default">Download Opal</span>
+          <span class="btn-label-hover">Opal-Setup.exe · Free</span>
         </a>
       </div>
 
@@ -46,47 +114,72 @@
   </header>
 
   <main>
-    <!-- ==================== HERO ==================== -->
+    <!-- ==================== CONSUMER-FIRST HERO ==================== -->
     <section class="hero-section">
       <div class="container">
         <div class="hero-grid">
           <div class="hero-copy-stack">
             <div class="eyebrow appear" style="--d:0.05s">
               <span class="eyebrow-dot"></span>
-              <span>.NET 10 Liquid Glass HUD · DeskDive Rust Core (@lymvista)</span>
+              <span>Built for Everyone · 30-Second Popup Setup · Open Source</span>
             </div>
 
             <h1 class="display-h1 appear" style="--d:0.14s">
-              Desktop control <em>beyond</em> the browser tab.
+              AI for the <em>annoying</em> chores on your PC.
             </h1>
 
             <p class="lede appear" style="--d:0.24s">
-              Chatbots stop at text. Opal lives at the top of Windows 11, operates native Win32 and DirectX apps at 0.0 px mixed-DPI accuracy, gives Claude Code and OpenAI Codex a $0 local MCP vision server, and pipes voice straight into your codebase and Obsidian vault with zero terminal popups.
+              ChatGPT and Codex can't clean up your 200 messy Downloads, type PDF bills into your budget spreadsheet, or switch your Windows headphones. Opal lives in a sleek Dynamic Island at the top of Windows 11 and actually does the clicking for you—with a 1-click installer anyone can set up in 30 seconds.
             </p>
 
             <div class="hero-actions appear" style="--d:0.34s">
-              <a href="docs.html#install" class="btn btn-solid btn-lg" data-hover>
-                <span class="btn-label-default">Install on Windows 11</span>
-                <span class="btn-label-hover">1-Line PowerShell · $0</span>
+              <a href="downloads/Opal-Setup.exe" download="Opal-Setup.exe" class="btn btn-solid btn-lg" data-hover>
+                <span class="btn-label-default">Download Opal for Windows 11</span>
+                <span class="btn-label-hover">Download Opal-Setup.exe · Free</span>
               </a>
+              <button type="button" data-open-setup class="btn btn-glass btn-lg">
+                <span>Try 30s Setup Popup</span>
+              </button>
               <a href="#films" class="btn btn-glass btn-lg">
                 <svg class="icon-svg" viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4" fill="currentColor" stroke="none"/></svg>
-                <span>Watch 10-Film Series</span>
+                <span>Watch 10 Films</span>
               </a>
-              <a href="pricing.html" class="btn btn-glass btn-lg">Run for $0 / month</a>
             </div>
 
-            <div class="install-strip appear" style="--d:0.42s">
-              <code>powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1</code>
-              <button class="copy-btn" data-copy="powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1">Copy</button>
+            <div style="display:flex;flex-wrap:wrap;gap:20px;font-size:13.5px;color:var(--fg-muted);" class="appear" style="--d:0.42s">
+              <span>✓ No terminal or coding needed</span>
+              <span>✓ $0.00 / mo free modes</span>
+              <span>✓ Auto-hides in fullscreen games</span>
             </div>
           </div>
 
-          <!-- Real Windows 11 Live Recording Film -->
+          <!-- Real Windows 11 Consumer Film -->
           <div class="appear" style="--d:0.26s">
             <div class="phone-film-frame">
-              <video src="videos/01_Beyond_The_Browser.mp4" poster="assets/film_poster_9x16.jpg" controls playsinline preload="metadata"></video>
+              <video src="videos/01_Meet_Opal_For_Everyone.mp4" poster="assets/film_poster_9x16.jpg" controls playsinline preload="metadata"></video>
             </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== 1-CLICK POPUP ONBOARDING SECTION ==================== -->
+    <section class="section" id="easy-setup">
+      <div class="container">
+        <div class="hero-grid">
+          <div style="display:flex;flex-direction:column;gap:20px;">
+            <span class="eyebrow">01 / Designed for Normal Humans</span>
+            <h2 class="section-h2">Download. Popup. <em>Done</em> in 30 seconds.</h2>
+            <p class="lede">
+              Open-source tools usually force you into command lines and config files. Opal works like a consumer app: download <code>Opal-Setup.exe</code>, pick <strong>$0.00 Free Mode</strong> or paste a free Google AI Studio voice key in the popup window, and start talking with one tap on your mouse.
+            </p>
+            <div style="display:flex;gap:12px;flex-wrap:wrap;margin-top:4px;">
+              <a href="downloads/Opal-Setup.exe" download="Opal-Setup.exe" class="btn btn-solid">Download Opal-Setup.exe</a>
+              <button type="button" data-open-setup class="btn btn-glass">Open Interactive Popup</button>
+            </div>
+          </div>
+          <div style="display:flex;justify-content:center;">
+            <img src="assets/wizard_free.png" alt="Opal 30-second Setup Popup Window" style="width:100%;max-width:470px;border-radius:24px;border:1px solid rgba(255,255,255,0.14);box-shadow:0 32px 90px rgba(0,0,0,0.85);cursor:pointer;" data-open-setup />
           </div>
         </div>
       </div>
@@ -97,179 +190,145 @@
       <div class="container">
         <div class="section-head-split">
           <div style="display:flex;flex-direction:column;gap:12px;">
-            <span class="eyebrow">01 / Interactive Hardware HUD</span>
-            <h2 class="section-h2">Smoked-obsidian <em>Liquid Glass</em> at 60 FPS.</h2>
+            <span class="eyebrow">02 / Live Windows 11 Dynamic Island</span>
+            <h2 class="section-h2">Music, chores &amp; <em>gaming</em> in one smoked-glass pill.</h2>
           </div>
           <p class="lede" style="max-width:460px;">
-            Built natively in .NET 10 WPF—not a 300 MB Electron webview. Click any state below to inspect how Opal morphs on Windows 11 without ever stealing window focus.
+            Click any state below to test how Opal handles daily chores, Spotify playback, room conversations, and expanded controls at 60 FPS.
           </p>
         </div>
 
         <div class="island-stage">
           <div class="sim-assembly">
-            <div class="sim-capsule" id="simCapsule" style="width:324px;height:40px;border-radius:20px;"></div>
-            <div class="sim-pod" id="simPod" aria-label="Detached SMTC media satellite"><span class="sim-art-disc"></span></div>
+            <div class="sim-capsule" id="simCapsule" style="width:344px;height:40px;border-radius:20px;"></div>
+            <div class="sim-pod is-hidden" id="simPod" aria-label="Detached SMTC media satellite"><span class="sim-art-disc"></span></div>
           </div>
 
           <div style="position:relative;z-index:2;display:flex;flex-direction:column;align-items:center;gap:16px;width:100%;">
             <p id="simCaption" style="font-size:13.5px;color:#D8DCE6;text-align:center;max-width:640px;min-height:22px;"></p>
             <div class="sim-controls" role="tablist" aria-label="Opal Dynamic Island states">
-              <button class="sim-tab" data-sim="idle" type="button">Idle Pill</button>
-              <button class="sim-tab" data-sim="media" type="button">Spotify SMTC</button>
-              <button class="sim-tab is-active" data-sim="split" type="button">Dual-Island Split</button>
-              <button class="sim-tab" data-sim="bridge" type="button">Zero-Tab CLI Bridge</button>
-              <button class="sim-tab" data-sim="shield" type="button">Ambient Room Shield</button>
-              <button class="sim-tab" data-sim="expanded" type="button">Expanded Deck</button>
+              <button class="sim-tab" data-sim="idle" type="button">Idle</button>
+              <button class="sim-tab is-active" data-sim="chores" type="button">Sorting Downloads</button>
+              <button class="sim-tab" data-sim="media" type="button">Spotify Music</button>
+              <button class="sim-tab" data-sim="split" type="button">Dual-Island Bills</button>
+              <button class="sim-tab" data-sim="shield" type="button">Room Talk Shield</button>
+              <button class="sim-tab" data-sim="expanded" type="button">Full Control Deck</button>
             </div>
           </div>
         </div>
       </div>
     </section>
 
-    <!-- ==================== WHAT CHATBOTS CAN'T DO ==================== -->
-    <section class="section" id="beyond-chatbots">
-      <div class="container">
-        <div class="section-head">
-          <span class="eyebrow">02 / Capability Gap</span>
-          <h2 class="section-h2">What normal browser AIs <em>cannot</em> touch.</h2>
-          <p class="lede">
-            Cloud chat tabs cannot inspect compiled Win32 builds, hook hardware mouse buttons, read Windows audio endpoints, or execute across multiple native desktop applications.
-          </p>
-        </div>
-
-        <div class="table-wrap">
-          <table class="data-table">
-            <thead>
-              <tr>
-                <th>Capability</th>
-                <th>Browser Chat AIs</th>
-                <th>Electron / Python Bots</th>
-                <th>Opal + DeskDive Rust Core</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td>Native Win32 / WPF / DirectX App Control</td>
-                <td>Sandboxed inside browser tab</td>
-                <td>Slow accessibility polling, breaks on mixed DPI</td>
-                <td class="tabular"><span class="pill-free">0.0 px drift</span> PerMonitorV2 virtual desktop + &lt; 15 ms detached ShellExecuteW</td>
-              </tr>
-              <tr>
-                <td>Visual UI Testing for Claude Code &amp; Codex</td>
-                <td>Cannot see local app builds</td>
-                <td>Paid cloud vision APIs per screenshot</td>
-                <td class="tabular"><span class="pill-free">$0 / month</span> Built-in local JSON-RPC <code>deskdive mcp</code> server</td>
-              </tr>
-              <tr>
-                <td>Headless Local CLI &amp; Obsidian Vault Bridge</td>
-                <td>No local filesystem or git access</td>
-                <td>Spawns visible terminal tabs that steal focus</td>
-                <td>Pipes straight to Antigravity, Claude Code, Codex &amp; Gemini CLI via <code>CREATE_NO_WINDOW</code></td>
-              </tr>
-              <tr>
-                <td>Hardware Trigger &amp; Human Cursor Takeover</td>
-                <td>Browser mic click only</td>
-                <td>Fights user for mouse cursor; kills child apps on exit</td>
-                <td class="tabular">1-tap <code>XBUTTON1</code> mouse hook · <code>10.74 ms</code> physical mouse/Esc yield · detached processes</td>
-              </tr>
-              <tr>
-                <td>Real-Room Acoustics &amp; Gaming Behavior</td>
-                <td>Interrupts itself on laptop speakers</td>
-                <td>Permanent overlay blocks games</td>
-                <td class="tabular"><code>0%</code> speaker self-echo · <code>stay_silent</code> Room Shield · auto-hides in DirectX fullscreen</td>
-              </tr>
-              <tr>
-                <td>Minimum Monthly Operating Cost</td>
-                <td class="tabular">$20 – $200 / month SaaS</td>
-                <td class="tabular">Per-token cloud API burn</td>
-                <td class="tabular"><span class="pill-free">$0.00 / month</span> via Local MCP or Offline Ollama + Whisper (optional BYOK voice)</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </div>
-    </section>
-
-    <!-- ==================== 10-EPISODE FILM SERIES GALLERY ==================== -->
+    <!-- ==================== 10 DISTINCT-DESIGN FILMS GALLERY ==================== -->
     <section class="section" id="films">
       <div class="container">
         <div class="section-head-split">
           <div style="display:flex;flex-direction:column;gap:12px;">
-            <span class="eyebrow">03 / 10-Part Film Series (9:16 · 60 FPS)</span>
-            <h2 class="section-h2">Every workflow and cost, <em>explained</em> on real footage.</h2>
+            <span class="eyebrow">03 / 10 Original Films · 10 Distinct Visual Designs</span>
+            <h2 class="section-h2">See Opal solve <em>real</em> everyday annoyances.</h2>
           </div>
           <p class="lede" style="max-width:440px;">
-            Select any of the 10 films to watch real Windows 11 recordings, 2× Retina .NET 10 Liquid Glass captures, and full cost breakdowns.
+            Ten handcrafted 60 FPS films—each with its own visual art direction, from daylight Apple studio and paper price receipts to live folder cleanups.
           </p>
         </div>
 
         <div class="reel-showcase">
           <div style="display:flex;flex-direction:column;gap:12px;align-items:center;">
             <div class="phone-film-frame">
-              <video id="reelPlayer" src="videos/01_Beyond_The_Browser.mp4" poster="assets/film_poster_9x16.jpg" controls playsinline preload="metadata"></video>
+              <video id="reelPlayer" src="videos/01_Meet_Opal_For_Everyone.mp4" poster="assets/thumb_ep01.jpg" controls playsinline preload="metadata"></video>
             </div>
-            <div id="reelNowTitle" style="font-size:13.5px;color:var(--fg-sec);font-weight:500;">01 · What Chatbots Can't Do</div>
+            <div id="reelNowTitle" style="font-size:13.5px;color:var(--fg-sec);font-weight:500;">01 · AI That Actually Uses Your PC</div>
           </div>
 
           <div class="ep-grid">
-            <button class="ep-card is-playing" type="button" data-src="videos/01_Beyond_The_Browser.mp4" data-title="01 · What Chatbots Can't Do">
-              <div class="ep-card-top"><span>EP 01</span><span>&lt; 15 ms · 0.0 px</span></div>
-              <div class="ep-card-title">What Chatbots Can't Do</div>
-              <div class="ep-card-desc">Multi-app native Windows 11 execution across Explorer, editors, and system tools.</div>
+            <button class="ep-card is-playing" type="button" data-src="videos/01_Meet_Opal_For_Everyone.mp4" data-poster="assets/thumb_ep01.jpg" data-title="01 · AI That Actually Uses Your PC">
+              <div class="ep-thumb"><img src="assets/thumb_ep01.jpg" alt="Episode 01 preview" /></div>
+              <div class="ep-meta">
+                <div class="ep-card-top"><span>EP 01</span><span>LAUNCH MONTAGE</span></div>
+                <div class="ep-card-title">AI for the Annoying Stuff</div>
+                <div class="ep-card-desc">Folders, receipts, Spotify, and multi-app chores on Windows 11.</div>
+              </div>
             </button>
 
-            <button class="ep-card" type="button" data-src="videos/02_Run_It_For_Zero_Dollars.mp4" data-title="02 · Can You Run Opal for $0?">
-              <div class="ep-card-top"><span>EP 02</span><span>$0.00 / MO</span></div>
-              <div class="ep-card-title">Can You Run Opal for $0?</div>
-              <div class="ep-card-desc">Three zero-subscription modes: local Rust MCP, 100% offline Ollama + Whisper, and pennies BYOK.</div>
+            <button class="ep-card" type="button" data-src="videos/02_Download_Popup_Done.mp4" data-poster="assets/thumb_ep02.jpg" data-title="02 · 30-Second Setup. Zero Terminal.">
+              <div class="ep-thumb"><img src="assets/thumb_ep02.jpg" alt="Episode 02 Daylight Studio preview" /></div>
+              <div class="ep-meta">
+                <div class="ep-card-top"><span>EP 02</span><span>DAYLIGHT STUDIO</span></div>
+                <div class="ep-card-title">Download. Popup. Done.</div>
+                <div class="ep-card-desc">How anyone sets up Opal in 30 seconds without touching a terminal.</div>
+              </div>
             </button>
 
-            <button class="ep-card" type="button" data-src="videos/03_Eyes_And_Hands_For_Coding_Agents.mp4" data-title="03 · Real Eyes &amp; Hands for Coding Agents">
-              <div class="ep-card-top"><span>EP 03</span><span>DESKDIVE MCP</span></div>
-              <div class="ep-card-title">Eyes &amp; Hands for Coding Agents</div>
-              <div class="ep-card-desc">Give Claude Code, OpenAI Codex, Cursor, and Antigravity live UI observation and clicking for $0.</div>
+            <button class="ep-card" type="button" data-src="videos/03_Clean_Your_Downloads_Folder.mp4" data-poster="assets/thumb_ep03.jpg" data-title="03 · 214 Messy Files, Sorted by Voice">
+              <div class="ep-thumb"><img src="assets/thumb_ep03.jpg" alt="Episode 03 Downloads Cleanup preview" /></div>
+              <div class="ep-meta">
+                <div class="ep-card-top"><span>EP 03</span><span>214 → 0 COUNTER</span></div>
+                <div class="ep-card-title">Clean Your Downloads Folder</div>
+                <div class="ep-card-desc">Watch 214 random PDFs, photos, and ZIPs sort neatly in one sentence.</div>
+              </div>
             </button>
 
-            <button class="ep-card" type="button" data-src="videos/04_Zero_Tab_Headless_Agent_Bridge.mp4" data-title="04 · Zero-Tab Headless CLI &amp; Obsidian Bridge">
-              <div class="ep-card-top"><span>EP 04</span><span>0 TERMINAL TABS</span></div>
-              <div class="ep-card-title">Zero-Tab Headless CLI Bridge</div>
-              <div class="ep-card-desc">Query local git repos and Obsidian Second Brain by voice via Win32 CREATE_NO_WINDOW pipes.</div>
+            <button class="ep-card" type="button" data-src="videos/04_Invoices_Into_Spreadsheets.mp4" data-poster="assets/thumb_ep04.jpg" data-title="04 · Never Retype a Receipt Again">
+              <div class="ep-thumb"><img src="assets/thumb_ep04.jpg" alt="Episode 04 Invoices to Spreadsheet preview" /></div>
+              <div class="ep-meta">
+                <div class="ep-card-top"><span>EP 04</span><span>18 MIN → 9 SEC</span></div>
+                <div class="ep-card-title">PDF Bills Into Spreadsheets</div>
+                <div class="ep-card-desc">Reads open invoices on screen and fills your budget table automatically.</div>
+              </div>
             </button>
 
-            <button class="ep-card" type="button" data-src="videos/05_Cross_App_DWM_Clipboard_Pipeline.mp4" data-title="05 · Cross-App Workflows &amp; 147ms DWM Capture">
-              <div class="ep-card-top"><span>EP 05</span><span>147 MS DWM</span></div>
-              <div class="ep-card-title">Cross-App &amp; DWM Clipboard</div>
-              <div class="ep-card-desc">Hardware DWM capture with WDA_EXCLUDEFROMCAPTURE self-hiding straight to Windows CF_DIB clipboard.</div>
+            <button class="ep-card" type="button" data-src="videos/05_Free_Forever_Or_Pennies.mp4" data-poster="assets/thumb_ep05.jpg" data-title="05 · Is Opal Free? Every Cost Explained">
+              <div class="ep-thumb"><img src="assets/thumb_ep05.jpg" alt="Episode 05 Paper Cost Receipt preview" /></div>
+              <div class="ep-meta">
+                <div class="ep-card-top"><span>EP 05</span><span>PAPER RECEIPT</span></div>
+                <div class="ep-card-title">Free Forever ($0) or Pennies</div>
+                <div class="ep-card-desc">No $20/mo subscriptions: run 100% free offline or use a free AI Studio key.</div>
+              </div>
             </button>
 
-            <button class="ep-card" type="button" data-src="videos/06_Hardware_Mouse_Hook_And_Takeover.mp4" data-title="06 · 1-Tap Mouse Button &amp; 10.7ms Human Takeover">
-              <div class="ep-card-top"><span>EP 06</span><span>10.7 MS YIELD</span></div>
-              <div class="ep-card-title">1-Tap Mouse Hook &amp; Takeover</div>
-              <div class="ep-card-desc">Rear mouse button XBUTTON1 push-to-talk, mid-speech interrupt, and instant physical cursor yield.</div>
+            <button class="ep-card" type="button" data-src="videos/06_Lectures_To_Study_Notes.mp4" data-poster="assets/thumb_ep06.jpg" data-title="06 · Lecture Slides to Clean Study Notes">
+              <div class="ep-thumb"><img src="assets/thumb_ep06.jpg" alt="Episode 06 Study Notes Editorial preview" /></div>
+              <div class="ep-meta">
+                <div class="ep-card-top"><span>EP 06</span><span>SERIF EDITORIAL</span></div>
+                <div class="ep-card-title">80-Page Lectures to Study Notes</div>
+                <div class="ep-card-desc">Snaps clean 147 ms diagrams and exam bullet takeaways automatically.</div>
+              </div>
             </button>
 
-            <button class="ep-card" type="button" data-src="videos/07_Acoustic_Shield_And_Zero_Echo.mp4" data-title="07 · Ambient Room Shield &amp; Zero Speaker Echo">
-              <div class="ep-card-top"><span>EP 07</span><span>0% SELF-ECHO</span></div>
-              <div class="ep-card-title">Ambient Shield &amp; Anti-Echo</div>
-              <div class="ep-card-desc">Automatic speaker vs. headphone acoustic gating and stay_silent background conversation filtering.</div>
+            <button class="ep-card" type="button" data-src="videos/07_Windows_Settings_By_Voice.mp4" data-poster="assets/thumb_ep07.jpg" data-title="07 · Windows Settings Without 6 Menus">
+              <div class="ep-thumb"><img src="assets/thumb_ep07.jpg" alt="Episode 07 Windows Settings preview" /></div>
+              <div class="ep-meta">
+                <div class="ep-card-top"><span>EP 07</span><span>FLUENT CONTROLS</span></div>
+                <div class="ep-card-title">Skip the Windows Settings Maze</div>
+                <div class="ep-card-desc">Toggle Night Light, switch headphones, and mute alerts in one breath.</div>
+              </div>
             </button>
 
-            <button class="ep-card" type="button" data-src="videos/08_Dark_Liquid_Glass_Dynamic_Island.mp4" data-title="08 · Dark Liquid Glass Dynamic Island">
-              <div class="ep-card-top"><span>EP 08</span><span>.NET 10 · 60 FPS</span></div>
-              <div class="ep-card-title">Dark Liquid Glass Dynamic Island</div>
-              <div class="ep-card-desc">Live desktop pixel refraction, Spotify SMTC dual-island split, and DirectX fullscreen game auto-hide.</div>
+            <button class="ep-card" type="button" data-src="videos/08_Spotify_Rooms_And_Gaming.mp4" data-poster="assets/thumb_ep08.jpg" data-title="08 · Built for Music, Real Rooms &amp; Gaming">
+              <div class="ep-thumb"><img src="assets/thumb_ep08.jpg" alt="Episode 08 Music and Gaming preview" /></div>
+              <div class="ep-meta">
+                <div class="ep-card-top"><span>EP 08</span><span>DAILY LIFESTYLE</span></div>
+                <div class="ep-card-title">Spotify, Roommates &amp; Gaming</div>
+                <div class="ep-card-desc">Live music controls, ignores side talk in your room, hides in fullscreen games.</div>
+              </div>
             </button>
 
-            <button class="ep-card" type="button" data-src="videos/09_Mixed_DPI_Multi_Monitor_Precision.mp4" data-title="09 · 0.0px Mixed-DPI Multi-Monitor Precision">
-              <div class="ep-card-top"><span>EP 09</span><span>PERMONITORV2</span></div>
-              <div class="ep-card-title">0.0 px Mixed-DPI Precision</div>
-              <div class="ep-card-desc">Exact coordinate geometry across 100% ultrawide + 200% laptop monitors, plus detached app lifecycles.</div>
+            <button class="ep-card" type="button" data-src="videos/09_One_Tap_Mouse_And_Safety.mp4" data-poster="assets/thumb_ep09.jpg" data-title="09 · One Thumb Tap. Instant Human Control.">
+              <div class="ep-thumb"><img src="assets/thumb_ep09.jpg" alt="Episode 09 Hardware Mouse Blueprint preview" /></div>
+              <div class="ep-meta">
+                <div class="ep-card-top"><span>EP 09</span><span>BLUEPRINT GRID</span></div>
+                <div class="ep-card-title">1-Tap Mouse &amp; 10.7 ms Stop</div>
+                <div class="ep-card-desc">Start with your thumb button; move your mouse anytime to take back control.</div>
+              </div>
             </button>
 
-            <button class="ep-card" type="button" data-src="videos/10_Open_Source_Architecture_And_Credits.mp4" data-title="10 · 100% Open Source &amp; Upstream Credits">
-              <div class="ep-card-top"><span>EP 10</span><span>@LYMVISTA</span></div>
-              <div class="ep-card-title">Open Source &amp; Credits</div>
-              <div class="ep-card-desc">How Opal's .NET 10 HUD pairs with @lymvista's pure-Rust DeskDive core under MIT / Apache-2.0.</div>
+            <button class="ep-card" type="button" data-src="videos/10_For_Everyone_And_Open_Source.mp4" data-poster="assets/thumb_ep10.jpg" data-title="10 · Simple for Everyone. Open Source for All.">
+              <div class="ep-thumb"><img src="assets/thumb_ep10.jpg" alt="Episode 10 Open Source Finale preview" /></div>
+              <div class="ep-meta">
+                <div class="ep-card-top"><span>EP 10</span><span>@LYMVISTA CORE</span></div>
+                <div class="ep-card-title">For Everyone &amp; Open Source</div>
+                <div class="ep-card-desc">1-click easy for daily users, plus zero-tab Claude/Codex &amp; @lymvista Rust core.</div>
+              </div>
             </button>
           </div>
         </div>
@@ -281,18 +340,18 @@
       <div class="container">
         <div class="credit-banner">
           <div style="display:flex;flex-direction:column;gap:10px;max-width:680px;">
-            <span class="eyebrow">Open-Source Foundation &amp; Attribution</span>
-            <h3 style="font-size:26px;font-weight:500;letter-spacing:-0.03em;">Powered by DeskDive — created by @lymvista</h3>
+            <span class="eyebrow">100% Open Source &amp; Upstream Attribution</span>
+            <h3 style="font-size:26px;font-weight:500;letter-spacing:-0.03em;">Core Rust Engine: DeskDive by @lymvista</h3>
             <p style="color:var(--fg-sec);font-size:15px;line-height:1.6;">
-              Opal builds its .NET 10 Dark Liquid Glass Dynamic Island, hardware mouse hook, and headless CLI agent bridge on top of <strong>DeskDive</strong>, the pure-Rust cross-platform desktop control and MCP computer-use engine created and open-sourced by <strong>@lymvista</strong> under dual <code>MIT OR Apache-2.0</code> licenses.
+              Opal pairs its consumer-friendly 1-click installer and .NET 10 Dark Liquid Glass Dynamic Island with <strong>DeskDive</strong>, the pure-Rust desktop control and computer-use engine originally created and open-sourced by <strong>@lymvista</strong> under dual <code>MIT OR Apache-2.0</code> licenses.
             </p>
           </div>
           <div style="display:flex;gap:12px;flex-wrap:wrap;">
-            <a href="https://github.com/lymvista/DeskDive" target="_blank" rel="noopener" class="btn btn-solid">
-              <span>Star @lymvista/DeskDive</span>
+            <a href="downloads/Opal-Setup.exe" download="Opal-Setup.exe" class="btn btn-solid">Download Opal-Setup.exe</a>
+            <a href="https://github.com/lymvista/DeskDive" target="_blank" rel="noopener" class="btn btn-glass">
+              <span>@lymvista/DeskDive</span>
               <svg class="icon-svg" viewBox="0 0 24 24"><path d="M7 17L17 7M9 7h8v8"/></svg>
             </a>
-            <a href="architecture.html" class="btn btn-glass">Explore Architecture</a>
           </div>
         </div>
       </div>
@@ -301,13 +360,13 @@
 
   <footer class="site-footer">
     <div class="container footer-grid">
-      <div>Opal HUD &amp; Extensions · Dual-licensed MIT OR Apache-2.0 · Core Rust Engine: <a href="https://github.com/lymvista/DeskDive" target="_blank" rel="noopener" style="color:var(--fg);text-decoration:underline;">DeskDive by @lymvista</a></div>
+      <div>Opal for Windows 11 · Dual-licensed MIT OR Apache-2.0 · Core Rust Engine: <a href="https://github.com/lymvista/DeskDive" target="_blank" rel="noopener" style="color:var(--fg);text-decoration:underline;">DeskDive by @lymvista</a></div>
       <div class="footer-links">
         <a href="index.html">Overview</a>
-        <a href="use-cases.html">Use Cases</a>
-        <a href="architecture.html">Architecture</a>
-        <a href="pricing.html">$0 &amp; Costs</a>
-        <a href="docs.html">Docs &amp; Credits</a>
+        <a href="use-cases.html">Everyday &amp; Pro</a>
+        <a href="architecture.html">How It Works</a>
+        <a href="pricing.html">Free &amp; Costs</a>
+        <a href="docs.html">Setup &amp; Credits</a>
       </div>
     </div>
   </footer>

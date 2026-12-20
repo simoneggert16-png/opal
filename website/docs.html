@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Documentation, MCP Setup &amp; Credits — Opal for Windows 11</title>
-  <meta name="description" content="Quickstart installation, MCP setup for Claude Code, OpenAI Codex, Cursor, and Antigravity, offline Ollama configuration, hardware shortcuts, local inbox IPC API, and upstream credits to @lymvista (DeskDive)." />
+  <title>30-Second Setup, Developer Docs &amp; Credits — Opal for Windows 11</title>
+  <meta name="description" content="Download Opal-Setup.exe for 1-click popup onboarding in 30 seconds—or inspect developer source builds, $0 MCP configs, offline Ollama TOML profiles, and upstream credits to @lymvista (DeskDive)." />
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='2'%3E%3Ccircle cx='12' cy='12' r='8'/%3E%3Ccircle cx='12' cy='12' r='3' fill='white'/%3E%3C/svg%3E" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -20,18 +20,18 @@
       <a href="index.html" class="brand">
         <span class="brand-mark"><img src="assets/opal_logo.jpg" alt="Opal" /></span>
         <span>Opal</span>
-        <span class="brand-tag">Windows 11 · MIT / Apache-2.0</span>
+        <span class="brand-tag">For Windows 11 · Free &amp; Open Source</span>
       </a>
       <nav class="nav-pills" id="siteNav" aria-label="Primary">
         <a href="index.html" class="nav-link">Overview</a>
-        <a href="use-cases.html" class="nav-link">Use Cases</a>
-        <a href="architecture.html" class="nav-link">Architecture</a>
-        <a href="pricing.html" class="nav-link">$0 &amp; Costs</a>
-        <a href="docs.html" class="nav-link is-active">Docs &amp; Credits</a>
+        <a href="use-cases.html" class="nav-link">Everyday &amp; Pro</a>
+        <a href="architecture.html" class="nav-link">How It Works</a>
+        <a href="pricing.html" class="nav-link">Free &amp; Costs</a>
+        <a href="docs.html" class="nav-link is-active">Setup &amp; Credits</a>
       </nav>
       <div class="header-actions">
         <a href="https://github.com/lymvista/DeskDive" target="_blank" rel="noopener" class="btn btn-glass btn-sm">DeskDive @lymvista</a>
-        <a href="#install" class="btn btn-solid btn-sm">Quickstart</a>
+        <a href="downloads/Opal-Setup.exe" download="Opal-Setup.exe" class="btn btn-solid btn-sm">Download Opal</a>
       </div>
       <button class="burger" id="burgerBtn" aria-label="Toggle navigation" aria-expanded="false" aria-controls="siteNav">
         <svg class="icon-svg" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
@@ -42,63 +42,100 @@
   <main>
     <section class="page-hero">
       <div class="container" style="display:flex;flex-direction:column;gap:20px;">
-        <span class="eyebrow"><span class="eyebrow-dot"></span>Setup, Protocols &amp; Attribution</span>
-        <h1 class="display-h1">Install, connect MCP, <em>build</em> from source.</h1>
+        <span class="eyebrow"><span class="eyebrow-dot"></span>1-Click Consumer Installer + Full Source Access</span>
+        <h1 class="display-h1">Set up in <em>30 seconds</em>—or build from source.</h1>
         <p class="lede">
-          Everything required to compile and run Opal (.NET 10) + DeskDive (Rust 1.89), connect coding agents for $0, or configure 100% offline execution.
+          Everyday users download one file, configure everything in a clean popup window, and start talking. Developers can compile every line of .NET 10 and Rust from GitHub.
         </p>
       </div>
     </section>
 
-    <!-- ==================== QUICKSTART & BUILD ==================== -->
+    <!-- ==================== OPTION A: FOR EVERYONE (1-CLICK INSTALLER) ==================== -->
     <section class="section" id="install">
-      <div class="container" style="display:flex;flex-direction:column;gap:24px;">
-        <div class="section-head" style="margin-bottom:16px;">
-          <span class="eyebrow">01 / Build &amp; Install on Windows 11</span>
-          <h2 class="section-h2">Compile both native binaries in <em>two</em> minutes.</h2>
-        </div>
-
-        <div class="bento-grid-2">
-          <div class="code-card">
-            <div class="code-head">
-              <span>1. One-Command Build &amp; Install (PowerShell)</span>
-              <button class="copy-btn" data-copy="git clone https://github.com/simoneggert16-png/opal.git; cd opal; powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1">Copy</button>
+      <div class="container">
+        <div class="hero-grid">
+          <div style="display:flex;flex-direction:column;gap:20px;">
+            <span class="eyebrow">01 / For Everyone · Zero Terminal Required</span>
+            <h2 class="section-h2">1-Click Download &amp; <em>Popup</em> Setup.</h2>
+            <p class="lede">
+              1. Click <strong>Download Opal-Setup.exe</strong> below and run it on Windows 11.<br/>
+              2. The <strong>Opal Setup</strong> popup opens automatically: choose <strong>$0.00 Free Local Mode</strong> or paste a free Google AI Studio key for real-time voice.<br/>
+              3. Pick your mouse side-button and gaming preferences, click <strong>Finish &amp; Start Opal</strong>, and the Dynamic Island glides to the top of your screen.
+            </p>
+            <div style="display:flex;gap:12px;flex-wrap:wrap;margin-top:8px;">
+              <a href="downloads/Opal-Setup.exe" download="Opal-Setup.exe" class="btn btn-solid btn-lg">Download Opal-Setup.exe (Windows 11 x64)</a>
+              <a href="https://github.com/simoneggert16-png/opal/releases" target="_blank" rel="noopener" class="btn btn-glass btn-lg">GitHub Releases ↗</a>
             </div>
-            <pre class="code-pre">git clone https://github.com/simoneggert16-png/opal.git
-cd opal
-powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1
-
-# Verify monitors, PerMonitorV2 DPI &amp; input hooks:
-&amp; "$env:LOCALAPPDATA\DeskDive\bin\deskdive.exe" doctor</pre>
           </div>
-
-          <div class="code-card">
-            <div class="code-head">
-              <span>2. Optional BYOK Key for Gemini 4 Live Voice</span>
-              <button class="copy-btn" data-copy="New-Item -ItemType Directory -Force &quot;$HOME\.config\deskdive&quot; | Out-Null; Set-Content &quot;$HOME\.config\deskdive\env&quot; &quot;GEMINI_API_KEY=your_key_here&quot;">Copy</button>
-            </div>
-            <pre class="code-pre"># Only needed for Gemini 4 Live voice mode.
-# Skip completely for $0 Local MCP or $0 Offline Ollama!
-New-Item -ItemType Directory -Force "$HOME\.config\deskdive" | Out-Null
-Set-Content "$HOME\.config\deskdive\env" "GEMINI_API_KEY=your_key_here"</pre>
+          <div style="display:flex;justify-content:center;">
+            <img src="assets/wizard_voice.png" alt="Opal Setup Popup Window on Windows 11" style="width:100%;max-width:460px;border-radius:24px;border:1px solid rgba(255,255,255,0.14);box-shadow:0 32px 90px rgba(0,0,0,0.85);" />
           </div>
         </div>
       </div>
     </section>
 
-    <!-- ==================== $0 MCP CONFIG FOR CODING AGENTS ==================== -->
-    <section class="section" id="mcp">
+    <!-- ==================== SHORTCUTS ==================== -->
+    <section class="section" id="shortcuts">
+      <div class="container">
+        <div class="section-head">
+          <span class="eyebrow">02 / Everyday Controls</span>
+          <h2 class="section-h2">Simple buttons you already have on your <em>desk</em>.</h2>
+        </div>
+
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Action</th>
+                <th>Button / Shortcut</th>
+                <th>How It Feels</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Start Talking or Interrupt Opal</td>
+                <td><code>Rear Mouse Side Button</code> or <code>Ctrl + Alt + Space</code></td>
+                <td>Tap once to speak; tap again while Opal is talking to interrupt immediately. Disabled automatically inside fullscreen games.</td>
+              </tr>
+              <tr>
+                <td>Take Back Your Mouse Instantly</td>
+                <td><code>Move Your Mouse</code> or <code>Press Escape Twice</code></td>
+                <td>Opal stops moving the cursor in <code>10.7 ms</code> and never closes your open apps.</td>
+              </tr>
+              <tr>
+                <td>Show or Hide the Dynamic Island</td>
+                <td><code>Ctrl + Shift + Space</code></td>
+                <td>Tuck the island out of sight anytime, or bring it back with one shortcut.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== OPTION B: DEVELOPER SOURCE & MCP ==================== -->
+    <section class="section" id="developers">
       <div class="container" style="display:flex;flex-direction:column;gap:24px;">
         <div class="section-head" style="margin-bottom:16px;">
-          <span class="eyebrow">02 / $0 Local MCP Server Integration</span>
-          <h2 class="section-h2">Connect Claude Code, Codex, Cursor &amp; <em>Antigravity</em>.</h2>
+          <span class="eyebrow">03 / For Developers &amp; Open-Source Builders</span>
+          <h2 class="section-h2">Build from source &amp; connect <em>$0</em> local MCP.</h2>
         </div>
 
         <div class="bento-grid-2">
           <div class="code-card">
             <div class="code-head">
-              <span>MCP Server JSON (Claude / Cursor / Antigravity)</span>
-              <button class="copy-btn" data-copy="{&quot;mcpServers&quot;:{&quot;deskdive&quot;:{&quot;command&quot;:&quot;deskdive.exe&quot;,&quot;args&quot;:[&quot;mcp&quot;]}}}">Copy</button>
+              <span>Compile from GitHub Source (.NET 10 + Rust 1.89)</span>
+              <button class="copy-btn" data-copy="git clone https://github.com/simoneggert16-png/opal.git; cd opal; powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1">Copy</button>
+            </div>
+            <pre class="code-pre">git clone https://github.com/simoneggert16-png/opal.git
+cd opal
+powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1</pre>
+          </div>
+
+          <div class="code-card">
+            <div class="code-head">
+              <span>$0 Local MCP Server (Claude Code / Codex / Cursor / Antigravity)</span>
+              <button class="copy-btn" data-copy="{&quot;mcpServers&quot;:{&quot;deskdive&quot;:{&quot;command&quot;:&quot;%LOCALAPPDATA%\\DeskDive\\bin\\deskdive.exe&quot;,&quot;args&quot;:[&quot;mcp&quot;]}}}">Copy</button>
             </div>
             <pre class="code-pre">{
   "mcpServers": {
@@ -109,72 +146,6 @@ Set-Content "$HOME\.config\deskdive\env" "GEMINI_API_KEY=your_key_here"</pre>
   }
 }</pre>
           </div>
-
-          <div class="code-card">
-            <div class="code-head">
-              <span>100% Offline $0 Profile (~/.config/deskdive/config.toml)</span>
-              <button class="copy-btn" data-copy="[routing]\nspeech = &quot;disabled&quot;\nbrain = &quot;ollama_local&quot;\nmotor = &quot;ollama_local&quot;\nverify = &quot;os&quot;\n\n[profiles.ollama_local]\nadapter = &quot;openai-compat&quot;\nbase_url = &quot;http://127.0.0.1:11434/v1&quot;\nmodel = &quot;qwen3-vl:8b&quot;">Copy</button>
-            </div>
-            <pre class="code-pre">[routing]
-speech = "disabled"
-brain = "ollama_local"
-motor = "ollama_local"
-verify = "os"
-
-[profiles.ollama_local]
-adapter = "openai-compat"
-base_url = "http://127.0.0.1:11434/v1"
-model = "qwen3-vl:8b"</pre>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- ==================== SHORTCUTS & LOCAL INBOX API ==================== -->
-    <section class="section" id="shortcuts">
-      <div class="container">
-        <div class="section-head">
-          <span class="eyebrow">03 / Hardware Controls &amp; Local Inbox IPC</span>
-          <h2 class="section-h2">Instant controls and <em>scriptable</em> local inbox.</h2>
-        </div>
-
-        <div class="table-wrap">
-          <table class="data-table">
-            <thead>
-              <tr>
-                <th>Trigger / Interface</th>
-                <th>Binding / Path</th>
-                <th>Behavior</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td>1-Tap Push-to-Talk &amp; Barge-In</td>
-                <td><code>Rear Mouse Side Button (XBUTTON1)</code></td>
-                <td>Starts Opal Voice anywhere on Windows; tapping while Opal is speaking sends <code>/interrupt</code> immediately. Automatically disabled in fullscreen games.</td>
-              </tr>
-              <tr>
-                <td>Global Voice Hotkey</td>
-                <td><code>Ctrl + Alt + Space</code></td>
-                <td>Starts, interrupts, or stops Opal Voice from keyboard without stealing active window focus.</td>
-              </tr>
-              <tr>
-                <td>Show / Hide Dynamic Island</td>
-                <td><code>Ctrl + Shift + Space</code></td>
-                <td>Slides the Liquid Glass Dynamic Island out of sight or peeks it over fullscreen apps.</td>
-              </tr>
-              <tr>
-                <td>Instant Human Cursor Takeover</td>
-                <td><code>Move Physical Mouse</code> or <code>2× Escape</code></td>
-                <td>Invalidates the active DeskDive motor generation fence and yields control in <code>10.74 ms</code>.</td>
-              </tr>
-              <tr>
-                <td>Zero-Window Scriptable Inbox</td>
-                <td><code>%LOCALAPPDATA%\Opal\inbox.txt</code></td>
-                <td>Write <code>!start</code>, <code>!stop</code>, <code>!expand 5</code>, <code>!collapse</code>, or any plain-text desktop command to trigger Opal programmatically.</td>
-              </tr>
-            </tbody>
-          </table>
         </div>
       </div>
     </section>
@@ -184,23 +155,23 @@ model = "qwen3-vl:8b"</pre>
       <div class="container">
         <div class="credit-banner">
           <div style="display:flex;flex-direction:column;gap:14px;max-width:760px;">
-            <span class="eyebrow">04 / Credits, Upstream Attribution &amp; Dual License</span>
+            <span class="eyebrow">04 / Credits, Upstream Attribution &amp; Open-Source License</span>
             <h2 class="section-h2">Original Core Engine by <em>@lymvista</em>.</h2>
             <p style="color:var(--fg-sec);font-size:15.5px;line-height:1.65;">
-              Opal stands directly on the shoulders of <strong>DeskDive</strong> (<a href="https://github.com/lymvista/DeskDive" target="_blank" rel="noopener" style="color:#FFF;text-decoration:underline;">github.com/lymvista/DeskDive</a>), originally designed, engineered in pure Rust, and open-sourced by <strong>@lymvista</strong> under dual <code>MIT OR Apache-2.0</code> licenses.
+              Opal is built directly upon <strong>DeskDive</strong> (<a href="https://github.com/lymvista/DeskDive" target="_blank" rel="noopener" style="color:#FFF;text-decoration:underline;">github.com/lymvista/DeskDive</a>), originally designed, engineered in pure Rust, and open-sourced by <strong>@lymvista</strong> under dual <code>MIT OR Apache-2.0</code> licenses.
             </p>
             <p style="color:var(--fg-sec);font-size:15px;line-height:1.65;">
-              <strong>Upstream by @lymvista:</strong> Rust cross-platform desktop driver foundation, Owner/Envelope safety fence architecture, native GDI/DWM screen capture &amp; exclusion foundations, local JSON-RPC MCP computer-use server, and model routing core.<br/>
-              <strong>Opal HUD &amp; Extensions:</strong> .NET 10 WPF Dark Liquid Glass Dynamic Island (60 FPS spring physics, optical pixel refraction, Windows SMTC Dual-Island Split, DirectX fullscreen auto-hide, <code>XBUTTON1</code> mouse hook, local inbox IPC), Gemini 4 Live 24 kHz bidirectional voice integration with speaker anti-echo &amp; <code>stay_silent</code> Ambient Room Shield, detached <code>&lt; 15 ms</code> fast-launch, and the <code>CREATE_NO_WINDOW</code> Universal Headless CLI Agent Bridge.
+              <strong>Created by @lymvista (DeskDive Core):</strong> Pure-Rust cross-platform desktop driver foundation, Owner/Envelope safety fence architecture, native GDI/DWM screen capture &amp; exclusion foundations, local JSON-RPC MCP computer-use server, and model routing core.<br/>
+              <strong>Opal Consumer &amp; Windows 11 Layer:</strong> 1-click <code>Opal-Setup.exe</code> installer &amp; 30-second visual onboarding popup, .NET 10 WPF Dark Liquid Glass Dynamic Island (60 FPS spring physics, optical pixel refraction, Spotify SMTC Dual-Island Split, DirectX fullscreen game auto-hide, <code>XBUTTON1</code> mouse hook), Gemini 4 Live 24 kHz voice with speaker anti-echo &amp; Ambient Room Shield, detached <code>&lt; 15 ms</code> fast-launch, and the zero-tab Headless CLI Bridge.
             </p>
           </div>
           <div style="display:flex;flex-direction:column;gap:12px;">
             <a href="https://github.com/lymvista/DeskDive" target="_blank" rel="noopener" class="btn btn-solid btn-lg">
-              <span>Visit github.com/lymvista/DeskDive</span>
+              <span>Star github.com/lymvista/DeskDive</span>
               <svg class="icon-svg" viewBox="0 0 24 24"><path d="M7 17L17 7M9 7h8v8"/></svg>
             </a>
-            <a href="https://lymvista.github.io/DeskDive/" target="_blank" rel="noopener" class="btn btn-glass btn-lg">
-              <span>Upstream DeskDive Docs</span>
+            <a href="https://github.com/simoneggert16-png/opal" target="_blank" rel="noopener" class="btn btn-glass btn-lg">
+              <span>Opal GitHub Repo</span>
             </a>
           </div>
         </div>
@@ -210,13 +181,13 @@ model = "qwen3-vl:8b"</pre>
 
   <footer class="site-footer">
     <div class="container footer-grid">
-      <div>Opal HUD &amp; Extensions · Dual-licensed MIT OR Apache-2.0 · Core Rust Engine: <a href="https://github.com/lymvista/DeskDive" target="_blank" rel="noopener" style="color:var(--fg);text-decoration:underline;">DeskDive by @lymvista</a></div>
+      <div>Opal for Windows 11 · Dual-licensed MIT OR Apache-2.0 · Core Rust Engine: <a href="https://github.com/lymvista/DeskDive" target="_blank" rel="noopener" style="color:var(--fg);text-decoration:underline;">DeskDive by @lymvista</a></div>
       <div class="footer-links">
         <a href="index.html">Overview</a>
-        <a href="use-cases.html">Use Cases</a>
-        <a href="architecture.html">Architecture</a>
-        <a href="pricing.html">$0 &amp; Costs</a>
-        <a href="docs.html">Docs &amp; Credits</a>
+        <a href="use-cases.html">Everyday &amp; Pro</a>
+        <a href="architecture.html">How It Works</a>
+        <a href="pricing.html">Free &amp; Costs</a>
+        <a href="docs.html">Setup &amp; Credits</a>
       </div>
     </div>
   </footer>

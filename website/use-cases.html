@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Use Cases — Opal Native Computer Use for Windows 11</title>
-  <meta name="description" content="Six real-world workflows normal browser chatbots cannot perform: multi-app native Win32 automation, $0 MCP visual testing for coding agents, zero-tab CLI and Obsidian vault orchestration, DWM clipboard pipelines, and real-room acoustics." />
+  <title>Everyday &amp; Pro Use Cases — Opal for Windows 11</title>
+  <meta name="description" content="Built for everyday people first—and supercharged for creators and developers. Clean messy Downloads, turn PDF receipts into spreadsheets, summarize lecture slides, control Spotify & gaming, or connect Claude Code & Codex for $0." />
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='2'%3E%3Ccircle cx='12' cy='12' r='8'/%3E%3Ccircle cx='12' cy='12' r='3' fill='white'/%3E%3C/svg%3E" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -20,18 +20,18 @@
       <a href="index.html" class="brand">
         <span class="brand-mark"><img src="assets/opal_logo.jpg" alt="Opal" /></span>
         <span>Opal</span>
-        <span class="brand-tag">Windows 11 · MIT / Apache-2.0</span>
+        <span class="brand-tag">For Windows 11 · Free &amp; Open Source</span>
       </a>
       <nav class="nav-pills" id="siteNav" aria-label="Primary">
         <a href="index.html" class="nav-link">Overview</a>
-        <a href="use-cases.html" class="nav-link is-active">Use Cases</a>
-        <a href="architecture.html" class="nav-link">Architecture</a>
-        <a href="pricing.html" class="nav-link">$0 &amp; Costs</a>
-        <a href="docs.html" class="nav-link">Docs &amp; Credits</a>
+        <a href="use-cases.html" class="nav-link is-active">Everyday &amp; Pro</a>
+        <a href="architecture.html" class="nav-link">How It Works</a>
+        <a href="pricing.html" class="nav-link">Free &amp; Costs</a>
+        <a href="docs.html" class="nav-link">Setup &amp; Credits</a>
       </nav>
       <div class="header-actions">
-        <a href="https://github.com/lymvista/DeskDive" target="_blank" rel="noopener" class="btn btn-glass btn-sm">DeskDive @lymvista</a>
-        <a href="docs.html#install" class="btn btn-solid btn-sm">Get Opal</a>
+        <a href="docs.html#install" class="btn btn-glass btn-sm">30s Setup Guide</a>
+        <a href="downloads/Opal-Setup.exe" download="Opal-Setup.exe" class="btn btn-solid btn-sm">Download Opal</a>
       </div>
       <button class="burger" id="burgerBtn" aria-label="Toggle navigation" aria-expanded="false" aria-controls="siteNav">
         <svg class="icon-svg" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
@@ -42,111 +42,122 @@
   <main>
     <section class="page-hero">
       <div class="container" style="display:flex;flex-direction:column;gap:20px;">
-        <span class="eyebrow"><span class="eyebrow-dot"></span>Real Desktop Workflows</span>
-        <h1 class="display-h1">Six jobs browser AIs <em>cannot</em> execute.</h1>
+        <span class="eyebrow"><span class="eyebrow-dot"></span>Built for Normal Humans &amp; Power Users</span>
+        <h1 class="display-h1">Made for <em>everyday</em> chores. Ready for pro workflows.</h1>
         <p class="lede">
-          Text generation is solved. Operating compiled desktop software, visually verifying your own app builds, and bridging voice to local repositories without window spam is where Opal lives.
+          Normal browser AIs like ChatGPT or Codex have no access to your local folders, open windows, receipts, or Windows settings. Opal handles the repetitive busywork you usually have to click through alone.
         </p>
       </div>
     </section>
 
+    <!-- PART 1: EVERYDAY PEOPLE -->
     <section class="section">
       <div class="container" style="display:flex;flex-direction:column;gap:32px;">
+        <div class="section-head" style="margin-bottom:8px;">
+          <span class="eyebrow">01 / Everyday Life · Zero Coding Needed</span>
+          <h2 class="section-h2">Six daily annoyances Opal solves <em>out loud</em>.</h2>
+        </div>
+
         <div class="bento-grid-2">
-          <!-- Use Case 1 -->
           <article class="card-tile">
             <div style="display:flex;justify-content:space-between;align-items:center;">
-              <span class="tile-index">USE CASE 01</span>
-              <span class="pill-free">$0 / mo via MCP</span>
+              <span class="tile-index">EVERYDAY 01</span>
+              <span class="pill-free">214 → 0 Unsorted</span>
             </div>
-            <h2 class="tile-title">Visual Build Verification for Claude Code, Codex &amp; Cursor</h2>
+            <h3 class="tile-title">Clean Up Messy Downloads &amp; Desktop Folders</h3>
             <p class="tile-body">
-              Coding agents normally write UI code blind: they pass unit tests, yet your compiled WPF, Win32, Tauri, Flutter, or Electron desktop window has clipped text or broken buttons. By registering <code>deskdive mcp</code>, your coding agent calls <code>desktop_observe</code> to see the live window in 147 ms, calls <code>desktop_act</code> to click through real flows, annotates defects on-screen via <code>overlay_annotate</code>, fixes the source, and re-verifies automatically.
-            </p>
-            <div class="code-card">
-              <div class="code-head"><span>JSON-RPC Tool Flow (Local Stdio · $0 API Cost)</span></div>
-              <pre class="code-pre">1. dotnet build / cargo run  -&gt; launches app window
-2. desktop_observe()         -&gt; 147 ms DWM frame + DPI metadata
-3. desktop_act(click, text)  -&gt; exercises real UI interactions
-4. desktop_observe()         -&gt; confirms pixel state before commit</pre>
-            </div>
-          </article>
-
-          <!-- Use Case 2 -->
-          <article class="card-tile">
-            <div style="display:flex;justify-content:space-between;align-items:center;">
-              <span class="tile-index">USE CASE 02</span>
-              <span class="pill-muted">CREATE_NO_WINDOW</span>
-            </div>
-            <h2 class="tile-title">Zero-Tab Voice Bridge to Local Git Repos &amp; Obsidian Vaults</h2>
-            <p class="tile-body">
-              Cloud voice assistants cannot read your local git diff or private Markdown knowledge base. Tap your rear mouse button and say: <em>"Ask Antigravity what broke in our last commit and check my release notes in Obsidian."</em> Opal auto-detects installed CLIs (<code>agy</code>, <code>claude</code>, <code>codex</code>, <code>gemini</code>), spawns them invisibly via Win32 <code>CREATE_NO_WINDOW</code> pipes on your existing subscription, streams live step progress (<code>3 / 5</code>) in the top island, and speaks a concise summary back.
-            </p>
-            <div style="border-radius:14px;overflow:hidden;border:1px solid var(--border);">
-              <img src="assets/opal_dual_split.png" alt="Opal Dual-Island Split showing live agent step progress" style="width:100%;display:block;" />
-            </div>
-          </article>
-
-          <!-- Use Case 3 -->
-          <article class="card-tile">
-            <div style="display:flex;justify-content:space-between;align-items:center;">
-              <span class="tile-index">USE CASE 03</span>
-              <span class="pill-muted">PerMonitorV2 · 0.0 px</span>
-            </div>
-            <h2 class="tile-title">Multi-App Native Windows Pipelines Across Mixed-DPI Displays</h2>
-            <p class="tile-body">
-              Chain work across apps that have no REST API: pull figures from a legacy Win32 ERP or Scientific Calculator, organize exports in Windows File Explorer, draw annotations or crop assets in creative software, and paste structured summaries into local editors. DeskDive's Rust virtual-desktop mapper translates coordinates seamlessly across a <code>3440×1440 @ 100%</code> ultrawide and a <code>2880×1800 @ 200%</code> laptop screen with <code>0.0 px</code> drift—and detached <code>ShellExecuteW</code> spawning ensures closing Opal never terminates Photoshop or user apps.
+              Say: <em>"Sort my Downloads folder into Invoices, Photos, School PDFs, and Archives."</em> Opal organizes hundreds of loose files on your actual PC in seconds—something no web chat tab can ever reach.
             </p>
           </article>
 
-          <!-- Use Case 4 -->
           <article class="card-tile">
             <div style="display:flex;justify-content:space-between;align-items:center;">
-              <span class="tile-index">USE CASE 04</span>
-              <span class="pill-muted">147 ms · CF_DIB</span>
+              <span class="tile-index">EVERYDAY 02</span>
+              <span class="pill-free">18 min → 9 sec</span>
             </div>
-            <h2 class="tile-title">Self-Excluding Hardware DWM Capture Straight to Clipboard</h2>
+            <h3 class="tile-title">PDF Bills &amp; Receipts Straight Into Your Budget Table</h3>
             <p class="tile-body">
-              Standard screenshot scripts capture the AI's own floating HUD on top of your work or take over 1.2 seconds encoding disk files. Opal flags its overlay with Win32 <code>WDA_EXCLUDEFROMCAPTURE</code>, grabs clean hardware Desktop Window Manager frames in <code>147 ms</code>, saves timestamped PNGs, and writes raw <code>CF_DIB</code> bitmaps straight onto the Windows clipboard so any target app can <code>Ctrl+V</code> immediately.
+              Stop manually reading invoices on one side of your screen and typing vendor names, dates, and amounts into Excel or a table on the other. Opal reads the open invoice right off your display, fills every row, and checks the math in Calculator.
             </p>
           </article>
 
-          <!-- Use Case 5 -->
           <article class="card-tile">
             <div style="display:flex;justify-content:space-between;align-items:center;">
-              <span class="tile-index">USE CASE 05</span>
-              <span class="pill-muted">WH_MOUSE_LL · 10.74 ms</span>
+              <span class="tile-index">EVERYDAY 03</span>
+              <span class="pill-muted">School &amp; Uni</span>
             </div>
-            <h2 class="tile-title">1-Tap Rear Mouse Button Talk, Barge-In &amp; Instant Cursor Takeover</h2>
+            <h3 class="tile-title">Turn 80-Page Lecture Slides Into Clean Study Notes</h3>
             <p class="tile-body">
-              Alt-tabbing to click a microphone button breaks flow. Opal installs a low-level <code>WH_MOUSE_LL</code> hook on your rear mouse side button (<code>XBUTTON1</code>)—active on desktop, disabled automatically inside fullscreen games. One thumb tap starts listening; tapping while Opal speaks sends <code>/interrupt</code> immediately. Whenever Opal drives your cursor, moving your physical mouse or double-tapping <code>Escape</code> fences the active action envelope and returns control in <code>10.74 ms</code>.
+              Studying for an exam? Ask Opal to grab the diagram on your screen and write three bullet takeaways into your notes app. Its 147 ms hardware capture hides its own island automatically so your screenshots are spotless.
             </p>
           </article>
 
-          <!-- Use Case 6 -->
           <article class="card-tile">
             <div style="display:flex;justify-content:space-between;align-items:center;">
-              <span class="tile-index">USE CASE 06</span>
-              <span class="pill-free">0% Speaker Self-Echo</span>
+              <span class="tile-index">EVERYDAY 04</span>
+              <span class="pill-muted">Skip 12 Clicks</span>
             </div>
-            <h2 class="tile-title">Real-Room Acoustic Shield, SMTC Media &amp; Fullscreen Game Auto-Hide</h2>
+            <h3 class="tile-title">Change Windows 11 Settings Without Menu Diving</h3>
             <p class="tile-body">
-              Built as an always-on daily Windows 11 companion: Opal inspects active Windows audio endpoints to engage open-speaker anti-echo gating (<code>0%</code> self-interruption on laptop speakers) while preserving <code>100 ms</code> natural barge-in on headphones. Its <code>stay_silent</code> Ambient Room Shield ignores side conversations with roommates, displays live Windows SMTC Spotify controls, and slides completely out of sight via <code>SHQueryUserNotificationState</code> when you launch a DirectX game or fullscreen video.
+              Switch audio to your wireless headphones, turn on warm Night Light, mute notifications for an hour, or launch any installed Windows app in under 15 milliseconds—just by tapping your mouse button and saying it.
+            </p>
+          </article>
+
+          <article class="card-tile">
+            <div style="display:flex;justify-content:space-between;align-items:center;">
+              <span class="tile-index">EVERYDAY 05</span>
+              <span class="pill-free">Spotify + Game Safe</span>
+            </div>
+            <h3 class="tile-title">Live Music Dynamic Island, Room Shield &amp; Gaming Auto-Hide</h3>
+            <p class="tile-body">
+              Control Spotify or YouTube playback right at the top of your monitor. Talk freely with friends or family in your room without Opal interrupting, and enjoy 100% unobstructed fullscreen gaming the moment you launch a game or movie.
+            </p>
+          </article>
+
+          <article class="card-tile">
+            <div style="display:flex;justify-content:space-between;align-items:center;">
+              <span class="tile-index">EVERYDAY 06</span>
+              <span class="pill-muted">10.7 ms Stop</span>
+            </div>
+            <h3 class="tile-title">1-Tap Thumb Button &amp; Instant Human Takeover</h3>
+            <p class="tile-body">
+              Start talking or interrupt Opal mid-sentence with a single tap on your rear mouse side button. Move your mouse or press Escape twice anytime and Opal hands your cursor back in 10.7 milliseconds—without ever closing your open apps.
             </p>
           </article>
         </div>
       </div>
     </section>
 
+    <!-- PART 2: CREATORS & DEVELOPERS -->
     <section class="section" style="border-bottom:none;">
-      <div class="container" style="display:flex;align-items:center;justify-content:space-between;gap:24px;flex-wrap:wrap;">
-        <div>
-          <span class="eyebrow">Next Chapter</span>
-          <h2 class="section-h2" style="margin-top:8px;">See how the 2-layer <em>Rust + .NET 10</em> engine works.</h2>
+      <div class="container" style="display:flex;flex-direction:column;gap:32px;">
+        <div class="section-head" style="margin-bottom:8px;">
+          <span class="eyebrow">02 / Optional Superpowers for Creators &amp; Builders</span>
+          <h2 class="section-h2">And when you build software, Opal goes <em>deeper</em>.</h2>
         </div>
-        <div style="display:flex;gap:12px;flex-wrap:wrap;">
-          <a href="architecture.html" class="btn btn-solid btn-lg">Read Systems Architecture</a>
-          <a href="pricing.html" class="btn btn-glass btn-lg">View $0 Operating Modes</a>
+
+        <div class="bento-grid-2">
+          <article class="card-tile">
+            <div style="display:flex;justify-content:space-between;align-items:center;">
+              <span class="tile-index">PRO WORKFLOW 01</span>
+              <span class="pill-free">$0 / mo Local MCP</span>
+            </div>
+            <h3 class="tile-title">Give Claude Code, Codex &amp; Cursor Real Eyes &amp; Hands</h3>
+            <p class="tile-body">
+              One config connects DeskDive's local Rust MCP server (`deskdive mcp`) to your coding agent so it can launch your real desktop app build, inspect UI pixels, click buttons, and verify fixes visually at $0 extra API cost.
+            </p>
+          </article>
+
+          <article class="card-tile">
+            <div style="display:flex;justify-content:space-between;align-items:center;">
+              <span class="tile-index">PRO WORKFLOW 02</span>
+              <span class="pill-muted">0 Terminal Popups</span>
+            </div>
+            <h3 class="tile-title">Zero-Tab Voice Bridge to Obsidian &amp; Git Repositories</h3>
+            <p class="tile-body">
+              Have Antigravity, Claude Code, OpenAI Codex, or Gemini CLI installed? Opal routes complex codebase and Obsidian Second Brain questions to them invisibly in the background (`CREATE_NO_WINDOW`) and reads the answer aloud.
+            </p>
+          </article>
         </div>
       </div>
     </section>
@@ -154,13 +165,13 @@
 
   <footer class="site-footer">
     <div class="container footer-grid">
-      <div>Opal HUD &amp; Extensions · Dual-licensed MIT OR Apache-2.0 · Core Rust Engine: <a href="https://github.com/lymvista/DeskDive" target="_blank" rel="noopener" style="color:var(--fg);text-decoration:underline;">DeskDive by @lymvista</a></div>
+      <div>Opal for Windows 11 · Dual-licensed MIT OR Apache-2.0 · Core Rust Engine: <a href="https://github.com/lymvista/DeskDive" target="_blank" rel="noopener" style="color:var(--fg);text-decoration:underline;">DeskDive by @lymvista</a></div>
       <div class="footer-links">
         <a href="index.html">Overview</a>
-        <a href="use-cases.html">Use Cases</a>
-        <a href="architecture.html">Architecture</a>
-        <a href="pricing.html">$0 &amp; Costs</a>
-        <a href="docs.html">Docs &amp; Credits</a>
+        <a href="use-cases.html">Everyday &amp; Pro</a>
+        <a href="architecture.html">How It Works</a>
+        <a href="pricing.html">Free &amp; Costs</a>
+        <a href="docs.html">Setup &amp; Credits</a>
       </div>
     </div>
   </footer>

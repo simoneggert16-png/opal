@@ -668,10 +668,10 @@ button, input, select {
   display: block;
 }
 
-/* 10-Episode Video Reel Selector */
+/* 10-Episode Video Reel Selector with Visual Thumbnails */
 .reel-showcase {
   display: grid;
-  grid-template-columns: 380px 1fr;
+  grid-template-columns: 380px minmax(0, 1fr);
   gap: 40px;
   align-items: start;
 }
@@ -679,7 +679,7 @@ button, input, select {
 .ep-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
+  gap: 14px;
 }
 
 .ep-card {
@@ -687,22 +687,135 @@ button, input, select {
   background: var(--bg-card);
   border: 1px solid var(--border);
   border-radius: 16px;
-  padding: 16px 20px;
+  padding: 12px 14px;
   cursor: pointer;
+  display: grid;
+  grid-template-columns: 62px minmax(0, 1fr);
+  gap: 14px;
+  align-items: center;
+  transition: border-color 0.2s var(--ease-ui), background 0.2s var(--ease-ui), transform 0.2s var(--ease-ui);
+}
+
+.ep-thumb {
+  width: 62px;
+  height: 110px;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: #050608;
+  flex-shrink: 0;
+}
+
+.ep-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.ep-meta {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  transition: border-color 0.2s var(--ease-ui), background 0.2s var(--ease-ui);
+  gap: 5px;
+  min-width: 0;
 }
 
 .ep-card:hover {
-  border-color: rgba(255, 255, 255, 0.26);
+  border-color: rgba(255, 255, 255, 0.28);
   background: #10131B;
 }
 
 .ep-card.is-playing {
   border-color: #FFFFFF;
-  background: rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.09);
+}
+
+/* ==================== INTERACTIVE SETUP WIZARD POPUP MODAL ==================== */
+.setup-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  background: rgba(0, 0, 0, 0.76);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.setup-modal-backdrop.is-open {
+  display: flex;
+}
+
+.setup-popup-card {
+  width: 100%;
+  max-width: 540px;
+  background: linear-gradient(180deg, #10131C 0%, #0A0C11 100%);
+  border: 1.25px solid rgba(255, 255, 255, 0.22);
+  border-radius: 28px;
+  padding: 28px 30px;
+  box-shadow: 0 36px 110px rgba(0, 0, 0, 0.92), inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.setup-mode-option {
+  border: 1.25px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.03);
+  border-radius: 16px;
+  padding: 14px 16px;
+  cursor: pointer;
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: start;
+  transition: border-color 0.2s var(--ease-ui), background 0.2s var(--ease-ui);
+}
+
+.setup-mode-option.is-selected {
+  border-color: rgba(255, 255, 255, 0.65);
+  background: rgba(255, 255, 255, 0.09);
+}
+
+.setup-radio {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 1.5px solid #8E8E93;
+  margin-top: 2px;
+}
+
+.setup-mode-option.is-selected .setup-radio {
+  background: #FFFFFF;
+  border-color: #FFFFFF;
+}
+
+.live-demo-toast {
+  position: fixed;
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%) translateY(-80px);
+  z-index: 250;
+  height: 40px;
+  padding: 0 18px;
+  border-radius: 20px;
+  background: rgba(10, 12, 18, 0.94);
+  border: 1.25px solid rgba(255, 255, 255, 0.28);
+  box-shadow: 0 16px 44px rgba(0, 0, 0, 0.8);
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: #FFFFFF;
+  transition: transform 0.45s var(--ease-out);
+  pointer-events: none;
+}
+
+.live-demo-toast.is-visible {
+  transform: translateX(-50%) translateY(0);
 }
 
 .ep-card-top {

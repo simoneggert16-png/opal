@@ -63,6 +63,40 @@ public partial class App : System.Windows.Application
             return;
         }
 
+        // Render 2x Retina screenshots of the real SetupWizardWindow popup (--render-wizard-shots <dir>)
+        if (e.Args.Length >= 2 && string.Equals(e.Args[0], "--render-wizard-shots", StringComparison.OrdinalIgnoreCase))
+        {
+            try
+            {
+                Directory.CreateDirectory(e.Args[1]);
+                RenderSetupWizardSnapshots(e.Args[1]);
+                Shutdown(0);
+            }
+            catch (Exception ex)
+            {
+                File.WriteAllText(Path.Combine(e.Args[1], "error.txt"), ex.ToString());
+                Shutdown(1);
+            }
+            return;
+        }
+
+        // Render native WPF Windows 11 everyday consumer workflow scenes (--render-consumer-scenes <dir> <wallpaperPath>)
+        if (e.Args.Length >= 3 && string.Equals(e.Args[0], "--render-consumer-scenes", StringComparison.OrdinalIgnoreCase))
+        {
+            try
+            {
+                Directory.CreateDirectory(e.Args[1]);
+                ConsumerScenes.RenderAll(e.Args[1], e.Args[2]);
+                Shutdown(0);
+            }
+            catch (Exception ex)
+            {
+                File.WriteAllText(Path.Combine(e.Args[1], "error.txt"), ex.ToString());
+                Shutdown(1);
+            }
+            return;
+        }
+
         // Real live desktop Liquid Glass showcase choreography (--showcase)
         bool showcaseMode = e.Args.Any(a => string.Equals(a, "--showcase", StringComparison.OrdinalIgnoreCase));
         if (showcaseMode)
@@ -83,6 +117,63 @@ public partial class App : System.Windows.Application
         _mainWindow = new MainWindow(showcaseMode: false);
         _mainWindow.Show();
         SetupTrayIcon();
+
+        bool forceSetup = e.Args.Any(a => string.Equals(a, "--setup", StringComparison.OrdinalIgnoreCase));
+        string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        bool firstRun = !File.Exists(Path.Combine(home, ".config", "deskdive", "env")) &&
+                        !File.Exists(Path.Combine(home, ".config", "deskdive", "opal_onboarded.json"));
+        if (forceSetup || firstRun)
+        {
+            ShowSetupWizard();
+        }
+    }
+
+    private SetupWizardWindow? _wizard;
+    private void ShowSetupWizard()
+    {
+        if (_wizard is not null && _wizard.IsLoaded) { _wizard.Activate(); return; }
+        _wizard = new SetupWizardWindow((rearMouse, fsHide) =>
+        {
+            if (_mainWindow is not null)
+            {
+                _mainWindow.RearSideButtonForVoice = rearMouse;
+                _mainWindow.AutoHideOnFullscreen = fsHide;
+            }
+        });
+        _wizard.Closed += (_, _) => _wizard = null;
+        _wizard.Show();
+        _wizard.Activate();
+    }
+
+    private static void RenderSetupWizardSnapshots(string outDir)
+    {
+        const double dpi = 192.0;
+        var states = new (string file, bool voice, string key, string status)[]
+        {
+            ("wizard_01_voice.png", true, "", "Open Source · MIT / Apache-2.0"),
+            ("wizard_02_key_ready.png", true, "AIzaSy••••••••••••••••9K2Q", "✓ Key verified · Ready to launch Opal"),
+            ("wizard_03_free_mode.png", false, "", "✓ $0.00 Free Local Mode selected — zero API costs")
+        };
+
+        foreach (var st in states)
+        {
+            var wiz = new SetupWizardWindow();
+            wiz.SetDemoState(st.voice, st.key, st.status);
+            var root = (System.Windows.FrameworkElement)wiz.Content;
+            root.Width = 580;
+            root.Height = 668;
+            root.Measure(new System.Windows.Size(580, 668));
+            root.Arrange(new System.Windows.Rect(0, 0, 580, 668));
+            root.UpdateLayout();
+
+            var rtb = new System.Windows.Media.Imaging.RenderTargetBitmap(
+                (int)(580 * dpi / 96.0), (int)(668 * dpi / 96.0), dpi, dpi, System.Windows.Media.PixelFormats.Pbgra32);
+            rtb.Render(root);
+            var enc = new System.Windows.Media.Imaging.PngBitmapEncoder();
+            enc.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(rtb));
+            using var fs = File.Create(Path.Combine(outDir, st.file));
+            enc.Save(fs);
+        }
     }
 
     private void SetupTrayIcon()
@@ -96,6 +187,10 @@ public partial class App : System.Windows.Application
         var voiceItem = new Forms.ToolStripMenuItem("Start / Stop Opal Voice (Gemini 4 Live)  (Ctrl+Alt+Space)");
         voiceItem.Click += (_, _) => Dispatcher.Invoke(() => _mainWindow?.ToggleVoiceFromHotkey());
         menu.Items.Add(voiceItem);
+
+        var setupItem = new Forms.ToolStripMenuItem("Opal Setup & Preferences...");
+        setupItem.Click += (_, _) => Dispatcher.Invoke(ShowSetupWizard);
+        menu.Items.Add(setupItem);
 
         menu.Items.Add(new Forms.ToolStripSeparator());
 

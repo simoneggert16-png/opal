@@ -15,5 +15,6 @@ env
 **/session.jsonl
 *.log
 
-# Large local 60fps video renders (served locally or via GitHub Releases)
+# Large local 60fps video renders & compiled installer binary (served locally & via GitHub Releases)
 website/videos/*.mp4
+website/downloads/*.exe

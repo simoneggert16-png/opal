@@ -5,8 +5,12 @@
 <h1 align="center">Opal</h1>
 
 <p align="center">
-  <strong>Native Dark Liquid Glass Dynamic Island (<code>.NET 10</code>) &amp; Pure-Rust Computer-Use Engine for Windows 11</strong><br/>
-  <sub>Powered by the open-source <a href="https://github.com/lymvista/DeskDive">DeskDive</a> Rust engine originally created by <a href="https://github.com/lymvista"><strong>@lymvista</strong></a> · Dual-licensed <code>MIT OR Apache-2.0</code></sub>
+  <strong>Voice &amp; Dark Liquid Glass Dynamic Island (<code>.NET 10</code>) That Actually Uses Your Windows 11 PC — Built for Everyone</strong><br/>
+  <sub>30-Second 1-Click Popup Setup · <code>$0.00 / mo</code> Free Modes · Core Rust Engine: <a href="https://github.com/lymvista/DeskDive">DeskDive</a> by <a href="https://github.com/lymvista"><strong>@lymvista</strong></a> · Dual-licensed <code>MIT OR Apache-2.0</code></sub>
+</p>
+
+<p align="center">
+  <a href="https://github.com/simoneggert16-png/opal/releases/latest"><strong>⬇ Download Opal-Setup.exe for Windows 11 (1-Click Popup Setup)</strong></a>
 </p>
 
 <p align="center">
@@ -62,10 +66,13 @@ opal/
 
 ## Quickstart (Windows 11)
 
-### Prerequisites
-- Windows 11 (`x64`)
-- [.NET 10 SDK](https://dotnet.microsoft.com/) (for `opal-hud`)
-- [Rust 1.89+ (`cargo`)](https://rustup.rs/) (for `deskdive-core`)
+### Option A — For Everyone (30-Second 1-Click Installer, Zero Terminal)
+1. Download **`Opal-Setup.exe`** from [**GitHub Releases**](https://github.com/simoneggert16-png/opal/releases/latest) and open it.
+2. The **Opal Setup** popup opens automatically: choose **`$0.00` Free Local Mode** or paste a free Google AI Studio key for real-time Gemini Live voice.
+3. Click **Finish & Start Opal** — the Dynamic Island glides to the top of your screen, ready to clean up messy `Downloads`, type PDF bills into spreadsheets, summarize lecture slides, and control Spotify while auto-hiding in fullscreen games.
+
+### Option B — Build from Source (Developers)
+- Windows 11 (`x64`), [.NET 10 SDK](https://dotnet.microsoft.com/), and [Rust 1.89+ (`cargo`)](https://rustup.rs/) (for `deskdive-core`)
 
 ### Build & Launch
 ```powershell
