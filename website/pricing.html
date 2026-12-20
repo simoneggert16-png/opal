@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Operating Costs &amp; $0 Free Modes — Opal for Windows 11</title>
+  <meta name="description" content="Can you run Opal for free? Yes. Complete operating cost breakdown comparing $0/month local Rust MCP, $0/month 100% offline Ollama + local Whisper, $0 markup headless CLI bridge, and pennies BYOK Gemini 4 Live." />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='2'%3E%3Ccircle cx='12' cy='12' r='8'/%3E%3Ccircle cx='12' cy='12' r='3' fill='white'/%3E%3C/svg%3E" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@1&family=Inter:wght@400;450;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body style="background:#000;color:#F5F5F7">
+  <div class="grain" aria-hidden="true"></div>
+  <div class="arch-guides" aria-hidden="true"></div>
+
+  <header class="site-header">
+    <div class="header-inner">
+      <a href="index.html" class="brand">
+        <span class="brand-mark"><img src="assets/opal_logo.jpg" alt="Opal" /></span>
+        <span>Opal</span>
+        <span class="brand-tag">Windows 11 · MIT / Apache-2.0</span>
+      </a>
+      <nav class="nav-pills" id="siteNav" aria-label="Primary">
+        <a href="index.html" class="nav-link">Overview</a>
+        <a href="use-cases.html" class="nav-link">Use Cases</a>
+        <a href="architecture.html" class="nav-link">Architecture</a>
+        <a href="pricing.html" class="nav-link is-active">$0 &amp; Costs</a>
+        <a href="docs.html" class="nav-link">Docs &amp; Credits</a>
+      </nav>
+      <div class="header-actions">
+        <a href="https://github.com/lymvista/DeskDive" target="_blank" rel="noopener" class="btn btn-glass btn-sm">DeskDive @lymvista</a>
+        <a href="docs.html#install" class="btn btn-solid btn-sm">Get Opal</a>
+      </div>
+      <button class="burger" id="burgerBtn" aria-label="Toggle navigation" aria-expanded="false" aria-controls="siteNav">
+        <svg class="icon-svg" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <main>
+    <section class="page-hero">
+      <div class="container" style="display:flex;flex-direction:column;gap:20px;">
+        <span class="eyebrow"><span class="eyebrow-dot"></span>Transparent Operating Economics</span>
+        <h1 class="display-h1">Run Opal for <em>$0.00</em> a month.</h1>
+        <p class="lede">
+          Opal and DeskDive have no SaaS account, no middleman proxy, and no telemetry server. You can operate it 100% free via local MCP or offline models, or plug in your own Gemini API key directly at raw token cost.
+        </p>
+      </div>
+    </section>
+
+    <!-- ==================== 3 FREE MODES + OPTIONAL BYOK ==================== -->
+    <section class="section">
+      <div class="container">
+        <div class="bento-grid-2">
+          <article class="card-tile">
+            <div style="display:flex;justify-content:space-between;align-items:center;">
+              <span class="tile-index">MODE 01 · RECOMMENDED FOR DEVELOPERS</span>
+              <span class="pill-free">$0.00 / month</span>
+            </div>
+            <h2 class="tile-title">Local Rust MCP Computer-Use Server</h2>
+            <p class="tile-body">
+              <code>deskdive.exe mcp</code> runs 100% locally in ~17 MB of Rust and exposes <code>desktop_observe</code>, <code>desktop_act</code>, and <code>overlay_annotate</code> over standard I/O. It requires <strong>no extra API key and costs $0</strong>—your existing Claude Code, OpenAI Codex, Cursor, or Antigravity subscription provides all reasoning while DeskDive provides native Windows eyes and hands.
+            </p>
+          </article>
+
+          <article class="card-tile">
+            <div style="display:flex;justify-content:space-between;align-items:center;">
+              <span class="tile-index">MODE 02 · MAXIMUM PRIVACY</span>
+              <span class="pill-free">$0.00 / month</span>
+            </div>
+            <h2 class="tile-title">100% Offline Local GPU / CPU Stack</h2>
+            <p class="tile-body">
+              Point <code>deskdive.toml</code> to a local <code>Ollama</code> vision model (such as <code>qwen3-vl:8b</code>), optional local CUDA pointer worker (<code>Dexter-1-0.8B</code> at ~40 steps/s), and local Whisper transcription. Zero screen pixels or microphone audio ever leave your Windows PC, and your monthly cloud bill is permanently <strong>$0.00</strong>.
+            </p>
+          </article>
+
+          <article class="card-tile">
+            <div style="display:flex;justify-content:space-between;align-items:center;">
+              <span class="tile-index">MODE 03 · ZERO TOKEN BURN ON HEAVY TASKS</span>
+              <span class="pill-free">$0 extra markup</span>
+            </div>
+            <h2 class="tile-title">Headless CLI Subscription Bridge</h2>
+            <p class="tile-body">
+              Instead of burning per-token API credits on large repository refactors or Obsidian Second Brain searches, Opal's <code>CREATE_NO_WINDOW</code> bridge delegates heavy tasks directly to your already-installed <code>agy</code>, <code>claude</code>, <code>codex</code>, or <code>gemini</code> CLI on its flat-rate plan.
+            </p>
+          </article>
+
+          <article class="card-tile">
+            <div style="display:flex;justify-content:space-between;align-items:center;">
+              <span class="tile-index">MODE 04 · REAL-TIME GEMINI 4 LIVE VOICE</span>
+              <span class="pill-muted">~$0.003 / voice task</span>
+            </div>
+            <h2 class="tile-title">Direct BYOK Google AI Studio Key</h2>
+            <p class="tile-body">
+              Want instant bidirectional 24 kHz Gemini 4 Live voice + fast <code>gemini-4-hydrogen</code> visual planning? Drop your own Google AI Studio key into <code>~/.config/deskdive/env</code>. Pure app-open commands use <strong>0 LLM calls</strong> (Rust fast-launch); full multi-step visual tasks average fractions of a cent—keeping even heavy daily use (~300 tasks/month) around ~$0.90/month, well below a $5 or $45 monthly cap.
+            </p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== INTERACTIVE COST CALCULATOR ==================== -->
+    <section class="section" style="border-bottom:none;">
+      <div class="container">
+        <div class="glass-panel" style="padding:40px;">
+          <div style="display:flex;flex-direction:column;gap:24px;">
+            <div style="display:flex;align-items:flex-end;justify-content:space-between;gap:16px;flex-wrap:wrap;">
+              <div>
+                <span class="eyebrow">Interactive Monthly Estimator</span>
+                <h2 class="section-h2" style="margin-top:8px;">Estimate your <em>real</em> monthly spend.</h2>
+              </div>
+              <div id="taskCountVal" class="tabular" style="font-size:24px;font-weight:600;color:#FFF;">300 tasks / month</div>
+            </div>
+
+            <div style="display:flex;flex-direction:column;gap:8px;">
+              <label for="taskSlider" style="font-size:13.5px;color:var(--fg-sec);">Drag to adjust monthly desktop tasks (0 – 3,000 tasks/month)</label>
+              <input id="taskSlider" type="range" min="0" max="3000" step="50" value="300" style="width:100%;accent-color:#FFFFFF;height:8px;cursor:pointer;" />
+            </div>
+
+            <div class="bento-grid-2" style="margin-top:8px;">
+              <div class="card-tile" style="padding:24px;">
+                <span class="tile-index">LOCAL MCP SERVER (CLAUDE / CODEX / ANTIGRAVITY)</span>
+                <div id="costMcpVal" class="tabular" style="font-size:36px;font-weight:600;color:#30D158;">$0.00</div>
+                <div class="tile-body">Runs locally in Rust over stdio. Zero API key needed.</div>
+              </div>
+              <div class="card-tile" style="padding:24px;">
+                <span class="tile-index">100% OFFLINE MODE (OLLAMA + LOCAL WHISPER)</span>
+                <div id="costOfflineVal" class="tabular" style="font-size:36px;font-weight:600;color:#30D158;">$0.00</div>
+                <div class="tile-body">Runs entirely on your local GPU/CPU. Zero cloud packets.</div>
+              </div>
+              <div class="card-tile" style="padding:24px;">
+                <span class="tile-index">BYOK GEMINI 4 LIVE VOICE + HYDROGEN MOTOR</span>
+                <div id="costByokVal" class="tabular" style="font-size:36px;font-weight:600;color:#F5F5F7;">$0.90</div>
+                <div class="tile-body">Direct Google AI Studio billing (~$0.003 avg per visual voice task; pure app launches = $0).</div>
+              </div>
+              <div class="card-tile" style="padding:24px;">
+                <span class="tile-index">TYPICAL PROPRIETARY COMPUTER-USE SAAS</span>
+                <div id="costSaasVal" class="tabular" style="font-size:36px;font-weight:600;color:#86868B;">$20.00 – $200.00</div>
+                <div class="tile-body">Recurring seat lock-in, browser-only limits, and cloud screenshot logging.</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-grid">
+      <div>Opal HUD &amp; Extensions · Dual-licensed MIT OR Apache-2.0 · Core Rust Engine: <a href="https://github.com/lymvista/DeskDive" target="_blank" rel="noopener" style="color:var(--fg);text-decoration:underline;">DeskDive by @lymvista</a></div>
+      <div class="footer-links">
+        <a href="index.html">Overview</a>
+        <a href="use-cases.html">Use Cases</a>
+        <a href="architecture.html">Architecture</a>
+        <a href="pricing.html">$0 &amp; Costs</a>
+        <a href="docs.html">Docs &amp; Credits</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>

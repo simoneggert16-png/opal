@@ -1,0 +1,18 @@
+# .NET build and publish artifacts
+bin/
+obj/
+publish*/
+*.user
+*.suo
+*.log
+
+# Local secrets & environment
+.env
+*.env
+.env.*
+*.key
+*.pem
+
+# OS metadata
+.DS_Store
+Thumbs.db

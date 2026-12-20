@@ -1,0 +1,19 @@
+# Build artifacts
+**/bin/
+**/obj/
+**/publish_win64/
+**/qa_preview/
+**/target/
+.vs/
+.idea/
+
+# Secrets & local environment (NEVER commit credentials)
+.env
+*.env
+env
+**/autonomy_mode.json
+**/session.jsonl
+*.log
+
+# Large local 60fps video renders (served locally or via GitHub Releases)
+website/videos/*.mp4

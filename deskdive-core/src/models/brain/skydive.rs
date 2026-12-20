@@ -1,0 +1,865 @@
+//! Skydive autonomous desktop task executor invoked from Gemini Live Voice Mode.
+//!
+//! Splits real-time voice conversation (`gemini-4-live`) from multi-step visual
+//! desktop planning & verification (`gemini-4-hydrogen` + 2-stage `gemini-grounding`),
+//! while routing every physical desktop action through DeskDive's normal `Owner`
+//! pipeline (grounded motor, confirmation gate, HUD cues, and 2x Escape cancel).
+use std::collections::VecDeque;
+use std::sync::Arc;
+
+use futures::{FutureExt, StreamExt, stream};
+use serde_json::json;
+use tokio::sync::mpsc;
+
+use super::{
+    Brain, BrainEvent, BrainInput, Ctx, Input, ModelError, chat,
+    gemini_live::LivePool,
+    transport::{Events, Socket, receive},
+};
+use crate::{
+    control::{Action, Envelope, ResultMsg, Update},
+    desktop::Observation,
+};
+
+pub(super) enum TaskOutcome {
+    Completed {
+        report: String,
+        steps: usize,
+        socket_closed: bool,
+    },
+    Cancelled,
+}
+
+struct FastLaunch {
+    intent: &'static str,
+    target: String,
+    window_hint: String,
+    display_name: String,
+    is_only_open: bool,
+}
+
+/// Extract a dynamic app name from a pure open command like "Öffne bitte Blender." or
+/// "Starte Visual Studio Code" so ANY installed Windows app opens in <0.5s with 0 LLM calls.
+fn extract_dynamic_app_name(goal: &str) -> Option<String> {
+    let trimmed = goal.trim();
+    if trimmed.is_empty() || trimmed.len() > 72 {
+        return None;
+    }
+    let lower = trimmed.to_lowercase();
+    let prefixes = [
+        "öffne bitte ",
+        "oeffne bitte ",
+        "öffne mal ",
+        "oeffne mal ",
+        "öffne mir ",
+        "oeffne mir ",
+        "öffne ",
+        "oeffne ",
+        "starte bitte ",
+        "starte mal ",
+        "starte ",
+        "open please ",
+        "please open ",
+        "open ",
+        "launch ",
+        "start ",
+        "mach bitte ",
+        "mach mal ",
+        "mach ",
+    ];
+    let mut rest: Option<String> = None;
+    for p in prefixes {
+        if let Some(idx) = lower.find(p) {
+            // Only match when the verb is near the start of the goal.
+            if lower[..idx].chars().count() <= 20 {
+                let after_chars = lower[..idx + p.len()].chars().count();
+                let tail: String = trimmed.chars().skip(after_chars).collect();
+                rest = Some(tail.trim().to_owned());
+                break;
+            }
+        }
+    }
+    let mut candidate = rest?
+        .trim_end_matches(|c: char| matches!(c, '.' | '!' | '?' | ',' | '"' | '\''))
+        .trim()
+        .to_owned();
+    // Strip trailing German separable verb / politeness suffixes ("auf", "bitte", "please", "app", "programm").
+    for suffix in [
+        " auf", " bitte", " mal", " please", " app", " application", " programm", " program",
+    ] {
+        if candidate.to_lowercase().ends_with(suffix) {
+            let suffix_chars = suffix.chars().count();
+            let total_chars = candidate.chars().count();
+            candidate = candidate
+                .chars()
+                .take(total_chars.saturating_sub(suffix_chars))
+                .collect::<String>()
+                .trim()
+                .to_owned();
+        }
+    }
+    // Strip leading articles/politeness words ("bitte", "mal", "mir", "die", "das", "den", "the", "app").
+    loop {
+        let low = candidate.to_lowercase();
+        let mut stripped = false;
+        for lead in [
+            "bitte ", "mal ", "mir ", "doch ", "die ", "das ", "den ", "the ", "app ",
+            "application ", "programm ", "program ",
+        ] {
+            if low.starts_with(lead) {
+                let lead_chars = lead.chars().count();
+                candidate = candidate
+                    .chars()
+                    .skip(lead_chars)
+                    .collect::<String>()
+                    .trim()
+                    .to_owned();
+                stripped = true;
+                break;
+            }
+        }
+        if !stripped {
+            break;
+        }
+    }
+    let words: Vec<&str> = candidate.split_whitespace().collect();
+    if words.is_empty() || words.len() > 4 {
+        return None;
+    }
+    if candidate.len() < 2
+        || candidate.len() > 36
+        || candidate.contains(['/', '\\', ':', '?'])
+        || candidate.starts_with('-')
+    {
+        return None;
+    }
+    let c_lower = candidate.to_ascii_lowercase();
+    const NON_APP_NOUNS: &[&str] = &[
+        "tab",
+        "fenster",
+        "window",
+        "post",
+        "video",
+        "link",
+        "seite",
+        "page",
+        "website",
+        "webseite",
+        "bild",
+        "image",
+        "dokument",
+        "document",
+        "datei",
+        "file",
+        "ordner",
+        "folder",
+        "email",
+        "e-mail",
+        "mail",
+        "chat",
+        "nachricht",
+        "message",
+        "profil",
+        "profile",
+        "kanal",
+        "channel",
+        "menü",
+        "menu",
+        "suche",
+        "search",
+        "erste",
+        "ersten",
+        "first",
+        "second",
+        "zweite",
+        "letzte",
+        "browser",
+    ];
+    if words
+        .iter()
+        .any(|w| NON_APP_NOUNS.contains(&w.to_ascii_lowercase().as_str()))
+        || c_lower.contains("http")
+        || c_lower.contains(".com")
+        || c_lower.contains(".de")
+        || c_lower.contains(".ch")
+        || c_lower.contains(".org")
+    {
+        return None;
+    }
+    Some(candidate)
+}
+
+/// Zero-LLM 5ms fast-launch pre-pass: if the user's goal starts by opening a website or
+/// Windows app that is not yet focused, launch it immediately BEFORE waiting for an LLM turn!
+/// If the goal is purely opening that app/URL (no follow-up task), skip the LLM completely.
+fn detect_fast_launch(goal: &str, active_window: Option<&str>) -> Option<FastLaunch> {
+    let lower = goal.to_lowercase();
+    // Instant native screenshot (saves PNG + copies to Windows Clipboard for immediate Ctrl+V!)
+    let wants_screenshot = lower.contains("screenshot")
+        || lower.contains("bildschirmfoto")
+        || lower.contains("screenshotten");
+    if wants_screenshot {
+        let has_send_or_followup = [
+            "send", "schick", "attach", "anhäng", "paste", "einfüg", "whatsapp", "discord",
+            "chat", "mail", "email", "max", "gruppe", "group", "post", "upload",
+        ]
+        .iter()
+        .any(|kw| lower.contains(kw));
+        let target = if lower.contains("whole screen")
+            || lower.contains("full screen")
+            || lower.contains("ganzen bildschirm")
+            || lower.contains("monitor")
+            || lower.contains("desktop")
+        {
+            "screen"
+        } else {
+            "window"
+        };
+        return Some(FastLaunch {
+            intent: "take_screenshot",
+            target: target.into(),
+            window_hint: String::new(),
+            display_name: "Screenshot".into(),
+            is_only_open: !has_send_or_followup,
+        });
+    }
+    let wants_open = [
+        "open ", "launch ", "start ", "öffne ", "oeffne ", "starte ", "geh auf ", "gehe auf ",
+        "mach ", "show ",
+    ]
+    .iter()
+    .any(|kw| lower.contains(kw))
+        || lower.starts_with("http://")
+        || lower.starts_with("https://");
+    if !wants_open {
+        return None;
+    }
+    // Strip harmless paraphrased open phrases ("open the browser and navigate to X.com") so
+    // pure open commands NEVER trigger an unnecessary 2-second Helium follow-up turn!
+    let mut normalized_for_followup = lower.clone();
+    for boilerplate in [
+        "open the browser and navigate to ",
+        "open browser and navigate to ",
+        "open chrome and navigate to ",
+        "open the browser and go to ",
+        "open browser and go to ",
+        "open chrome and go to ",
+        "open the browser and open ",
+        "öffne den browser und geh auf ",
+        "öffne den browser und gehe auf ",
+        "öffne chrome und geh auf ",
+        "öffne chrome und öffne ",
+        " and navigate to ",
+        " and go to ",
+        " and open ",
+        " und geh auf ",
+        " und gehe auf ",
+        " und öffne ",
+    ] {
+        normalized_for_followup = normalized_for_followup.replace(boilerplate, " ");
+    }
+    let has_followup = [
+        " and ", " und ", " then ", " dann ", "draw", "zeichne", "mal ", "male ", "search",
+        "suche", "find", "finde", "type", "schreib", "tipp", "click", "klick", "play", "spiel",
+        "chat", "message", "nachricht", "scroll", "login", "sign in", "anmeld", "fazit",
+        "conclusion", "verdict", "skip", "vorspul", "review", "video", "kapitel", "chapter",
+    ]
+    .iter()
+    .any(|kw| normalized_for_followup.contains(kw));
+
+    // Check explicit URL first
+    if let Some(url) = goal
+        .split_whitespace()
+        .find(|w| w.starts_with("https://") || w.starts_with("http://"))
+    {
+        let clean = url.trim_end_matches(|c: char| matches!(c, '.' | ',' | ')' | '"' | '\''));
+        return Some(FastLaunch {
+            intent: "open_url",
+            target: clean.to_owned(),
+            window_hint: String::new(),
+            display_name: "die Website".into(),
+            is_only_open: !has_followup,
+        });
+    }
+
+    let sites: &[(&[&str], &str, &str)] = &[
+        (&["youtube"], "https://www.youtube.com", "YouTube"),
+        (&["x.com", "twitter"], "https://x.com", "X"),
+        (&["twitch"], "https://www.twitch.tv", "Twitch"),
+        (&["chatgpt"], "https://chatgpt.com", "ChatGPT"),
+        (&["gmail"], "https://mail.google.com", "Gmail"),
+        (&["netflix"], "https://www.netflix.com", "Netflix"),
+        (&["github"], "https://github.com", "GitHub"),
+        (&["reddit"], "https://www.reddit.com", "Reddit"),
+        (&["google.com", "google.de", "google.ch"], "https://www.google.com", "Google"),
+    ];
+    for (keys, url, label) in sites {
+        if keys.iter().any(|k| lower.contains(k)) {
+            return Some(FastLaunch {
+                intent: "open_url",
+                target: (*url).into(),
+                window_hint: String::new(),
+                display_name: (*label).into(),
+                is_only_open: !has_followup,
+            });
+        }
+    }
+    if lower
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|tok| tok == "x")
+        && !active_window
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+            .contains("/ x")
+    {
+        return Some(FastLaunch {
+            intent: "open_url",
+            target: "https://x.com".into(),
+            window_hint: String::new(),
+            display_name: "X".into(),
+            is_only_open: !has_followup,
+        });
+    }
+
+    let apps: &[(&[&str], &str, &str, &str)] = &[
+        (&["mspaint", "ms paint", "paint"], "mspaint", "paint", "Microsoft Paint"),
+        (&["steam"], "Steam", "steam", "Steam"),
+        (&["notepad", "editor"], "Notepad", "editor", "Editor"),
+        (&["calculator", "rechner"], "Calculator", "rechner", "Rechner"),
+        (&["chrome"], "Google Chrome", "chrome", "Google Chrome"),
+        (&["firefox"], "Firefox", "firefox", "Firefox"),
+        (&["spotify"], "Spotify", "spotify", "Spotify"),
+        (&["discord"], "Discord", "discord", "Discord"),
+        (&["obsidian"], "Obsidian", "obsidian", "Obsidian"),
+        (&["notion"], "Notion", "notion", "Notion"),
+        (&["visual studio code", "vs code", "vscode"], "Visual Studio Code", "visual studio code", "Visual Studio Code"),
+        (&["whatsapp"], "WhatsApp", "whatsapp", "WhatsApp"),
+        (&["onenote"], "OneNote", "onenote", "OneNote"),
+        (&["settings", "einstellungen"], "Settings", "einstellungen", "Einstellungen"),
+        (&["explorer", "datei-explorer"], "Explorer", "explorer", "Explorer"),
+    ];
+    let active_lower = active_window.unwrap_or_default().to_ascii_lowercase();
+    for (keys, target, hint, label) in apps {
+        if keys.iter().any(|k| lower.contains(k)) {
+            if !hint.is_empty() && active_lower.contains(hint) {
+                // Already open & focused!
+                return None;
+            }
+            return Some(FastLaunch {
+                intent: "launch_app",
+                target: (*target).into(),
+                window_hint: (*hint).into(),
+                display_name: (*label).into(),
+                is_only_open: !has_followup,
+            });
+        }
+    }
+
+    // Universal dynamic app open: "Öffne Blender", "Starte CapCut", "Open Kdenlive", etc.
+    if !has_followup
+        && let Some(app_name) = extract_dynamic_app_name(goal)
+    {
+        let hint = app_name.to_ascii_lowercase();
+        if !hint.is_empty() && active_lower.contains(&hint) {
+            return None;
+        }
+        return Some(FastLaunch {
+            intent: "launch_app",
+            target: app_name.clone(),
+            window_hint: hint,
+            display_name: app_name,
+            is_only_open: true,
+        });
+    }
+
+    None
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn execute_task(
+    executor: Arc<chat::Chat>,
+    ctx: Ctx,
+    task_seq: u64,
+    live_call_id: String,
+    goal: String,
+    input: &mut Input<BrainInput>,
+    open: &mut bool,
+    socket: &mut Socket,
+    events: &Events<BrainEvent>,
+    live_seq: &mut u64,
+    last_observation: &mut Option<(Observation, u64)>,
+    pool: &Arc<LivePool>,
+    resumption_handle: &mut Option<String>,
+) -> Result<TaskOutcome, ModelError> {
+    let active_window = last_observation
+        .as_ref()
+        .and_then(|(o, _)| o.active_window.as_ref())
+        .map(|w| w.title.clone());
+    crate::session_log::record(
+        "skydive_task_start",
+        json!({
+            "task_seq": task_seq,
+            "live_call_id": live_call_id,
+            "goal": goal,
+            "active_window": active_window,
+        }),
+    );
+
+    // Emit a brief status line to console/HUD and refresh Owner's deadline.
+    let _ = events
+        .emit(BrainEvent::TextDelta(format!("[Skydive] {goal}\n")))
+        .await;
+
+    let mut steps = 0usize;
+    let mut socket_closed = false;
+
+    // If `last_observation` was invalidated (e.g., right after a voice barge-in bumped
+    // Owner::scene_revision), pull a guaranteed fresh Observation + live scene_revision first
+    // so NO tool call can ever fail with `Stale scene revision`!
+    if last_observation.is_none() {
+        *live_seq += 1;
+        let sync_id = format!("skydive_sync_{task_seq}_{}", *live_seq);
+        events
+            .emit(BrainEvent::Update {
+                envelope: Envelope {
+                    session_id: ctx.session_id.clone(),
+                    generation_id: ctx.generation_id,
+                    seq: *live_seq,
+                    command_id: sync_id.clone(),
+                    observation_id: None,
+                    scene_revision: 0,
+                },
+                update: Update::Ready(Action::Inspect { target: None }),
+            })
+            .await?;
+        let mut synced = false;
+        while !synced {
+            tokio::select! {
+                biased;
+                _ = ctx.cancellation_token.cancelled() => {
+                    return Ok(TaskOutcome::Cancelled);
+                }
+                item = input.next(), if *open => match item {
+                    None => {
+                        *open = false;
+                        return Ok(TaskOutcome::Cancelled);
+                    }
+                    Some(BrainInput::Observation { observation, scene_revision }) => {
+                        *last_observation = Some((observation, scene_revision));
+                    }
+                    Some(BrainInput::ToolResult { command_id, .. }) if command_id == sync_id => {
+                        while let Some(next_item) = tokio::task::unconstrained(input.next()).now_or_never() {
+                            if let Some(BrainInput::Observation { observation, scene_revision }) = next_item {
+                                *last_observation = Some((observation, scene_revision));
+                            } else if next_item.is_none() {
+                                *open = false;
+                                break;
+                            }
+                        }
+                        synced = true;
+                    }
+                    Some(_) => {}
+                },
+                live_msg = receive(socket), if !socket_closed => match live_msg {
+                    Ok(Some(value)) => {
+                        if let Some(h) = value["sessionResumptionUpdate"]["newHandle"].as_str()
+                            && value["sessionResumptionUpdate"]["resumable"] == true
+                            && !h.is_empty()
+                        {
+                            *resumption_handle = Some(h.to_owned());
+                            pool.save_handle(&ctx.session_id, h).await;
+                        }
+                    }
+                    Ok(None) | Err(_) => socket_closed = true,
+                }
+            }
+        }
+    }
+
+    // 0-LLM instant fast-launch pre-pass: launch known apps/URLs or capture screenshots BEFORE calling Helium!
+    let mut prepass_note: Option<String> = None;
+    if let Some(fast) = detect_fast_launch(&goal, active_window.as_deref()) {
+        *live_seq += 1;
+        steps += 1;
+        let cmd_id = format!("skydive_fast_{task_seq}_{}", *live_seq);
+        let (obs_id, scene_rev) = last_observation
+            .as_ref()
+            .map(|(o, rev)| (Some(o.observation_id), *rev))
+            .unwrap_or((None, 0));
+        crate::session_log::record(
+            "skydive_fast_launch",
+            json!({
+                "intent": fast.intent,
+                "target": fast.target,
+                "only_open": fast.is_only_open,
+            }),
+        );
+        events
+            .emit(BrainEvent::Update {
+                envelope: Envelope {
+                    session_id: ctx.session_id.clone(),
+                    generation_id: ctx.generation_id,
+                    seq: *live_seq,
+                    command_id: cmd_id.clone(),
+                    observation_id: obs_id,
+                    scene_revision: scene_rev,
+                },
+                update: Update::SemanticAction {
+                    intent: fast.intent.into(),
+                    target: fast.target.clone(),
+                    expected_effect: format!("{} opens", fast.display_name),
+                },
+            })
+            .await?;
+
+        // Wait for Owner's ToolResult + fresh post-launch Observation.
+        let mut launch_done = false;
+        let mut launch_result: Option<ResultMsg> = None;
+        while !launch_done {
+            tokio::select! {
+                biased;
+                _ = ctx.cancellation_token.cancelled() => {
+                    return Ok(TaskOutcome::Cancelled);
+                }
+                item = input.next(), if *open => match item {
+                    None => {
+                        *open = false;
+                        return Ok(TaskOutcome::Cancelled);
+                    }
+                    Some(BrainInput::Observation { observation, scene_revision }) => {
+                        *last_observation = Some((observation, scene_revision));
+                    }
+                    Some(BrainInput::ToolResult { command_id, result }) if command_id == cmd_id => {
+                        launch_result = Some(result);
+                        while let Some(next_item) = tokio::task::unconstrained(input.next()).now_or_never() {
+                            if let Some(BrainInput::Observation { observation, scene_revision }) = next_item {
+                                *last_observation = Some((observation, scene_revision));
+                            } else if next_item.is_none() {
+                                *open = false;
+                                break;
+                            }
+                        }
+                        launch_done = true;
+                    }
+                    Some(_) => {}
+                },
+                live_msg = receive(socket), if !socket_closed => match live_msg {
+                    Ok(Some(value)) => {
+                        if let Some(h) = value["sessionResumptionUpdate"]["newHandle"].as_str()
+                            && value["sessionResumptionUpdate"]["resumable"] == true
+                            && !h.is_empty()
+                        {
+                            *resumption_handle = Some(h.to_owned());
+                            pool.save_handle(&ctx.session_id, h).await;
+                        }
+                    }
+                    Ok(None) | Err(_) => socket_closed = true,
+                }
+            }
+        }
+        // Pure open/screenshot request -> DONE in <0.5s with ZERO LLM call!
+        if fast.is_only_open {
+            match launch_result {
+                Some(ResultMsg::Failed(reason)) => {
+                    if reason.to_ascii_lowercase().contains("not installed") {
+                        let report = format!(
+                            "Die Anwendung '{}' wurde auf diesem PC nicht gefunden und scheint nicht installiert zu sein.",
+                            fast.display_name
+                        );
+                        crate::session_log::record(
+                            "skydive_task_complete",
+                            json!({
+                                "task_seq": task_seq,
+                                "steps": steps,
+                                "fast_only": true,
+                                "not_installed": true,
+                                "socket_closed": socket_closed,
+                                "report": report,
+                            }),
+                        );
+                        return Ok(TaskOutcome::Completed {
+                            report,
+                            steps,
+                            socket_closed,
+                        });
+                    }
+                    // Other failure: fall through to Helium visual executor cleanly.
+                }
+                Some(ResultMsg::Nack { .. }) => {
+                    // Fall through to Helium visual executor cleanly.
+                }
+                Some(ResultMsg::Verified(ev)) if fast.intent == "take_screenshot" => {
+                    let detail = match ev.verdict {
+                        crate::models::Verdict::Confirmed { reason } => reason,
+                        _ => "Screenshot gespeichert und in die Zwischenablage kopiert.".into(),
+                    };
+                    crate::session_log::record(
+                        "skydive_task_complete",
+                        json!({
+                            "task_seq": task_seq,
+                            "steps": steps,
+                            "fast_only": true,
+                            "socket_closed": socket_closed,
+                            "report": detail,
+                        }),
+                    );
+                    return Ok(TaskOutcome::Completed {
+                        report: detail,
+                        steps,
+                        socket_closed,
+                    });
+                }
+                _ => {
+                    let report = if fast.intent == "take_screenshot" {
+                        "Der Screenshot wurde aufgenommen, gespeichert und in die Zwischenablage kopiert.".into()
+                    } else {
+                        format!("{} wurde geöffnet.", fast.display_name)
+                    };
+                    crate::session_log::record(
+                        "skydive_task_complete",
+                        json!({
+                            "task_seq": task_seq,
+                            "steps": steps,
+                            "fast_only": true,
+                            "socket_closed": socket_closed,
+                            "report": report,
+                        }),
+                    );
+                    return Ok(TaskOutcome::Completed {
+                        report,
+                        steps,
+                        socket_closed,
+                    });
+                }
+            }
+        } else if fast.intent == "take_screenshot"
+            && matches!(launch_result, Some(ResultMsg::Verified(_) | ResultMsg::Executed { .. }))
+        {
+            prepass_note = Some(
+                "[Pre-pass completed] Screenshot of the active window is ALREADY captured, saved to Pictures\\Screenshots, and copied to the Windows Clipboard! Do NOT press PrintScreen or take another screenshot — simply click the chat/message input box, press key([\"Ctrl\",\"v\"]) to paste the screenshot, wait for the image preview, and press key([\"Enter\"]) to send it.".into(),
+            );
+        }
+        let _ = fast.window_hint;
+    }
+
+    let exec_cancel = ctx.cancellation_token.child_token();
+    let exec_ctx = Ctx {
+        session_id: format!("{}-skydive-{task_seq}", ctx.session_id),
+        generation_id: ctx.generation_id,
+        deadline: ctx.deadline,
+        cancellation_token: exec_cancel.clone(),
+    };
+    let (exec_tx, mut exec_rx) = mpsc::channel::<BrainInput>(64);
+    if let Some((obs, rev)) = last_observation.clone() {
+        let _ = exec_tx
+            .send(BrainInput::Observation {
+                observation: obs,
+                scene_revision: rev,
+            })
+            .await;
+    }
+    let exec_goal = match prepass_note {
+        Some(note) => format!("{goal}\n\n{note}"),
+        None => goal.clone(),
+    };
+    let _ = exec_tx.send(BrainInput::Text(exec_goal)).await;
+
+    let mut exec_events = executor.open(
+        exec_ctx,
+        stream::poll_fn(move |cx| exec_rx.poll_recv(cx)).boxed(),
+    );
+
+    let mut report = String::new();
+
+    loop {
+        tokio::select! {
+            biased;
+            _ = ctx.cancellation_token.cancelled() => {
+                exec_cancel.cancel();
+                crate::session_log::record("skydive_task_cancelled", json!({ "task_seq": task_seq, "reason": "ctx_cancelled", "steps": steps }));
+                return Ok(TaskOutcome::Cancelled);
+            }
+            ev = exec_events.next() => {
+                match ev {
+                    Some(Ok(BrainEvent::Update { mut envelope, update })) => {
+                        steps += 1;
+                        *live_seq += 1;
+                        envelope.session_id = ctx.session_id.clone();
+                        envelope.generation_id = ctx.generation_id;
+                        envelope.seq = *live_seq;
+                        events.emit(BrainEvent::Update { envelope, update }).await?;
+                    }
+                    Some(Ok(BrainEvent::TextDelta(delta))) => {
+                        report.push_str(&delta);
+                    }
+                    Some(Ok(BrainEvent::Finished)) | None => {
+                        break;
+                    }
+                    Some(Ok(BrainEvent::Audio(_))) | Some(Ok(BrainEvent::Interrupted)) => {}
+                    Some(Err(err)) => {
+                        crate::session_log::record("skydive_task_error", json!({ "task_seq": task_seq, "steps": steps, "error": err.to_string() }));
+                        if report.trim().is_empty() {
+                            report = format!("Ausführungsfehler nach {steps} Schritten: {err}");
+                        }
+                        break;
+                    }
+                }
+            }
+            item = input.next(), if *open => {
+                match item {
+                    None => {
+                        *open = false;
+                        exec_cancel.cancel();
+                        crate::session_log::record("skydive_task_cancelled", json!({ "task_seq": task_seq, "reason": "input_closed", "steps": steps }));
+                        return Ok(TaskOutcome::Cancelled);
+                    }
+                    Some(BrainInput::Observation { observation, scene_revision }) => {
+                        *last_observation = Some((observation.clone(), scene_revision));
+                        let _ = exec_tx.send(BrainInput::Observation { observation, scene_revision }).await;
+                    }
+                    Some(BrainInput::ToolResult { command_id, result }) => {
+                        // Owner::respond enqueues Observation synchronously right behind ToolResult.
+                        // Forward immediately queued Observations BEFORE this ToolResult, while
+                        // preserving strict FIFO order for any subsequent ToolResult/Text items
+                        // (so back-to-back Nacks NEVER get inverted into `Unexpected tool result`!).
+                        let mut trailing = VecDeque::new();
+                        while let Some(next_item) = tokio::task::unconstrained(input.next()).now_or_never() {
+                            match next_item {
+                                Some(BrainInput::Observation { observation, scene_revision }) => {
+                                    *last_observation = Some((observation.clone(), scene_revision));
+                                    let _ = exec_tx.send(BrainInput::Observation { observation, scene_revision }).await;
+                                }
+                                Some(BrainInput::Audio(_)) => {}
+                                Some(other) => {
+                                    trailing.push_back(other);
+                                    break;
+                                }
+                                None => {
+                                    *open = false;
+                                    break;
+                                }
+                            }
+                        }
+                        let _ = exec_tx.send(BrainInput::ToolResult { command_id, result }).await;
+                        while let Some(other) = trailing.pop_front() {
+                            let _ = exec_tx.send(other).await;
+                        }
+                    }
+                    Some(BrainInput::Audio(_)) => {
+                        // Ignore ambient mic audio while the autonomous executor is clicking/typing.
+                    }
+                    Some(BrainInput::Text(extra)) => {
+                        // Treat unexpected typed text during a task as an interruption hint.
+                        let _ = exec_tx.send(BrainInput::Text(extra)).await;
+                    }
+                }
+            }
+            live_msg = receive(socket), if !socket_closed => {
+                match live_msg {
+                    Ok(Some(value)) => {
+                        if let Some(h) = value["sessionResumptionUpdate"]["newHandle"].as_str()
+                            && value["sessionResumptionUpdate"]["resumable"] == true
+                            && !h.is_empty()
+                        {
+                            *resumption_handle = Some(h.to_owned());
+                            pool.save_handle(&ctx.session_id, h).await;
+                        }
+                        if let Some(ids) = value["toolCallCancellation"]["ids"].as_array()
+                            && ids.iter().any(|v| v.as_str() == Some(live_call_id.as_str()))
+                        {
+                            exec_cancel.cancel();
+                            crate::session_log::record("skydive_task_cancelled", json!({ "task_seq": task_seq, "reason": "live_tool_cancelled", "steps": steps }));
+                            return Ok(TaskOutcome::Cancelled);
+                        }
+                    }
+                    Ok(None) | Err(_) => {
+                        // Keep finishing the desktop task even if the Live WebSocket timed out;
+                        // caller will reconnect via sessionResumption to speak the final summary.
+                        socket_closed = true;
+                        crate::session_log::record("skydive_live_socket_closed_mid_task", json!({ "task_seq": task_seq, "steps": steps }));
+                    }
+                }
+            }
+        }
+    }
+
+    exec_cancel.cancel();
+    let final_report = if report.trim().is_empty() {
+        format!("Aufgabe nach {steps} Schritten abgeschlossen.")
+    } else {
+        report.trim().to_owned()
+    };
+    crate::session_log::record(
+        "skydive_task_complete",
+        json!({
+            "task_seq": task_seq,
+            "steps": steps,
+            "socket_closed": socket_closed,
+            "report": final_report,
+        }),
+    );
+    Ok(TaskOutcome::Completed {
+        report: final_report,
+        steps,
+        socket_closed,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fast_launch_handles_paraphrased_open_url_without_followup() {
+        let fast = detect_fast_launch("Open the browser and navigate to X.com", None)
+            .expect("should fast launch X.com");
+        assert_eq!(fast.intent, "open_url");
+        assert_eq!(fast.target, "https://x.com");
+        assert!(fast.is_only_open);
+    }
+
+    #[test]
+    fn fast_launch_handles_dynamic_apps_like_blender_and_obsidian() {
+        let blender = detect_fast_launch("Öffne bitte Blender.", None).expect("Blender fast launch");
+        assert_eq!(blender.intent, "launch_app");
+        assert_eq!(blender.target, "Blender");
+        assert!(blender.is_only_open);
+
+        let obsidian = detect_fast_launch("Starte Obsidian", None).expect("Obsidian fast launch");
+        assert_eq!(obsidian.intent, "launch_app");
+        assert_eq!(obsidian.target, "Obsidian");
+        assert!(obsidian.is_only_open);
+
+        // Multi-step goal must NOT short-circuit as only_open
+        let paint_draw = detect_fast_launch("Öffne Paint und zeichne ein Strichmännchen", None)
+            .expect("Paint pre-launch");
+        assert!(!paint_draw.is_only_open);
+
+        // Non-app UI click must NOT trigger dynamic launch_app
+        assert!(detect_fast_launch("Öffne den ersten Post", None).is_none());
+    }
+
+    #[test]
+    fn fast_launch_handles_pure_and_attach_screenshot_goals() {
+        let pure = detect_fast_launch("Mach einen Screenshot bitte", None)
+            .expect("pure screenshot fast-path");
+        assert_eq!(pure.intent, "take_screenshot");
+        assert_eq!(pure.target, "window");
+        assert!(pure.is_only_open);
+
+        let full = detect_fast_launch("Mach einen Screenshot vom ganzen Bildschirm", None)
+            .expect("full monitor screenshot");
+        assert_eq!(full.intent, "take_screenshot");
+        assert_eq!(full.target, "screen");
+        assert!(full.is_only_open);
+
+        let attach = detect_fast_launch(
+            "Take a screenshot of the current WhatsApp window, save it, and attach/send it in the current group chat to Max.",
+            None,
+        )
+        .expect("screenshot + send pre-pass");
+        assert_eq!(attach.intent, "take_screenshot");
+        assert_eq!(attach.target, "window");
+        assert!(!attach.is_only_open);
+    }
+}

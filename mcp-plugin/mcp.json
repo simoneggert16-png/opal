@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "deskdive": {
+      "command": "%LOCALAPPDATA%\\DeskDive\\bin\\deskdive.exe",
+      "args": ["mcp"]
+    }
+  }
+}

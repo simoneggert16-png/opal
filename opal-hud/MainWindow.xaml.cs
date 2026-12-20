@@ -1,0 +1,1239 @@
+using System.Diagnostics;
+using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using Microsoft.Win32;
+using Opal.Services;
+using Brushes = System.Windows.Media.Brushes;
+using Color = System.Windows.Media.Color;
+using KeyEventArgs = System.Windows.Input.KeyEventArgs;
+using MouseEventArgs = System.Windows.Input.MouseEventArgs;
+using Point = System.Windows.Point;
+using Size = System.Windows.Size;
+
+namespace Opal;
+
+public partial class MainWindow : Window
+{
+    private const int HotkeyToggleIsland = 0x5201; // Ctrl + Shift + Space
+    private const int HotkeyToggleVoice = 0x5202;  // Ctrl + Alt + Space
+
+    private readonly MediaMonitor _mediaMonitor = new();
+    private readonly AntigravityMonitor _agMonitor = new();
+    private readonly FullscreenWatcher _fullscreenWatcher = new();
+    private readonly OpalBridge _voice = new();
+    private readonly LiquidBackdropSampler _backdropSampler = new();
+    private MouseButtonHook? _mouseHook;
+
+    private readonly DispatcherTimer _localTimer;
+    private readonly DispatcherTimer _hoverExpandTimer;
+    private readonly Stopwatch _animClock = Stopwatch.StartNew();
+    private CancellationTokenSource? _mediaLoopCts;
+
+    private IntPtr _hwnd;
+    private HwndSource? _hwndSource;
+    private double _lastFrameSec;
+    private double _lastCursorInsideSec;
+    private double _lastSubAnimSec;
+    private double _lastBackdropSec = -10.0;
+    private double _sheenTriggerSec = -10.0;
+    private double _lastRenderedW = -1, _lastRenderedH = -1, _lastRenderedR = -1;
+    private double _lastRenderedSlideY = double.NaN, _lastRenderedOpacity = double.NaN;
+    private double _lastRenderedSplit = double.NaN, _lastRenderedExpBlend = double.NaN;
+    private double _lastRenderedAgArcSweep = -1;
+    private string _lastClockText = string.Empty;
+    private string _lastMorphKey = string.Empty;
+    private bool _uiDirty = true;
+
+    private MediaSnapshot _media = MediaMonitor.Empty;
+    private AntigravitySnapshot _ag = AntigravityMonitor.Empty;
+    private VoiceSnapshot _voiceSnap = new(false, VoicePhase.Stopped, "Opal ready", "Gemini 4 Live · DeskDive Core (@lymvista)", "");
+
+    private bool _isExpanded;
+    private bool _manualHidden;
+    private bool _fullscreenHidden;
+    private bool _fullscreenOverridePeek;
+    private bool _allowTemporaryActivation;
+    private bool _previewMode;
+    private readonly bool _showcaseMode;
+    private BitmapSource? _showcaseArt;
+    private int _agPollCounter;
+
+    private static readonly SolidColorBrush BrushGreen = Freeze(Color.FromRgb(48, 209, 88));
+    private static readonly SolidColorBrush BrushRed = Freeze(Color.FromArgb(224, 255, 69, 58));
+    private static readonly SolidColorBrush BrushWhite = Freeze(Color.FromArgb(238, 255, 255, 255));
+    private static readonly SolidColorBrush BrushPureWhite = Freeze(Color.FromRgb(255, 255, 255));
+    private static readonly SolidColorBrush BrushObsidian = Freeze(Color.FromRgb(10, 12, 18));
+    private static readonly SolidColorBrush BrushMutedLight = Freeze(Color.FromArgb(215, 255, 255, 255));
+    private static readonly SolidColorBrush BrushMutedMid = Freeze(Color.FromArgb(185, 255, 255, 255));
+
+    private static SolidColorBrush Freeze(Color c) { var b = new SolidColorBrush(c); b.Freeze(); return b; }
+
+    public bool AutoHideOnFullscreen { get; set; } = true;
+    public bool RearSideButtonForVoice { get; set; } = true;
+
+    private SpringValue _widthSpring = new(172);
+    private SpringValue _heightSpring = new(38);
+    private SpringValue _radiusSpring = new(19);
+    private SpringValue _slideYSpring = new(0);
+    private SpringValue _opacitySpring = new(1);
+    private SpringValue _splitSpring = new(0);
+    private SpringValue _expandBlendSpring = new(0);
+
+    public MainWindow(bool showcaseMode = false)
+    {
+        _showcaseMode = showcaseMode;
+        InitializeComponent();
+
+        _localTimer = new DispatcherTimer(DispatcherPriority.Normal) { Interval = TimeSpan.FromMilliseconds(_showcaseMode ? 50 : 220) };
+        _localTimer.Tick += OnLocalTick;
+
+        _hoverExpandTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(150) };
+        _hoverExpandTimer.Tick += (_, _) =>
+        {
+            _hoverExpandTimer.Stop();
+            if (!_showcaseMode && IsRealCursorOverIsland(padPx: 6) && !IsCurrentlyHidden())
+            {
+                _lastCursorInsideSec = _animClock.Elapsed.TotalSeconds;
+                SetExpanded(true);
+            }
+        };
+
+        SourceInitialized += OnSourceInitialized;
+        Loaded += OnLoaded;
+        Deactivated += OnWindowDeactivated;
+        SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
+    }
+
+    private void OnSourceInitialized(object? sender, EventArgs e)
+    {
+        if (_previewMode) return;
+
+        _hwnd = new WindowInteropHelper(this).Handle;
+        _hwndSource = HwndSource.FromHwnd(_hwnd);
+        _hwndSource?.AddHook(WndProc);
+
+        int exStyle = NativeMethods.GetWindowLong(_hwnd, NativeMethods.GWL_EXSTYLE);
+        exStyle |= NativeMethods.WS_EX_TOOLWINDOW | NativeMethods.WS_EX_NOACTIVATE | NativeMethods.WS_EX_TOPMOST;
+        NativeMethods.SetWindowLong(_hwnd, NativeMethods.GWL_EXSTYLE, exStyle);
+
+        if (!_showcaseMode)
+        {
+            NativeMethods.RegisterHotKey(_hwnd, HotkeyToggleIsland, NativeMethods.MOD_CONTROL | NativeMethods.MOD_SHIFT | NativeMethods.MOD_NOREPEAT, NativeMethods.VK_SPACE);
+            NativeMethods.RegisterHotKey(_hwnd, HotkeyToggleVoice, NativeMethods.MOD_CONTROL | NativeMethods.MOD_ALT | NativeMethods.MOD_NOREPEAT, NativeMethods.VK_SPACE);
+
+            _mouseHook = new MouseButtonHook(
+                Dispatcher,
+                shouldIntercept: () => RearSideButtonForVoice && !(AutoHideOnFullscreen && _fullscreenHidden),
+                onRearSideButtonTap: ToggleVoiceFromHotkey);
+            _mouseHook.Install();
+        }
+    }
+
+    private void OnLoaded(object sender, RoutedEventArgs e)
+    {
+        if (_previewMode) return;
+
+        PositionTopCenter();
+        UpdateClockTexts();
+        RefreshLiquidBackdrop(force: true);
+        CompositionTarget.Rendering += OnRenderFrame;
+        _localTimer.Start();
+
+        if (_showcaseMode)
+        {
+            _showcaseArt = CreateRichEditorialArtwork();
+            _animClock.Restart();
+        }
+        else
+        {
+            StartBackgroundMediaLoop();
+        }
+
+        OnLocalTick(null, EventArgs.Empty);
+    }
+
+    private void RefreshLiquidBackdrop(bool force = false)
+    {
+        double now = _animClock.Elapsed.TotalSeconds;
+        if (!force && (now - _lastBackdropSec) < 0.22) return;
+        _lastBackdropSec = now;
+
+        int winLeft = (int)Math.Round(Left);
+        int winTop = (int)Math.Round(Top);
+        int winW = (int)Math.Round(Width);
+        int winH = (int)Math.Round(Height);
+
+        var (backdrop, lum) = _backdropSampler.CaptureBackdrop(_hwnd, winLeft, winTop, winW, winH);
+        if (backdrop is not null)
+        {
+            MainBackdropImage.Source = backdrop;
+            SplitBackdropImage.Source = backdrop;
+        }
+
+        // Deep Apple Obsidian Dark Liquid Glass adaptive tint:
+        // Rich smoked black capsule (~80-88% obsidian) with subtle refracted depth & crisp Apple glass rim!
+        byte topA = (byte)Math.Clamp(Math.Round(196 + lum * 28), 192, 224);
+        byte midA = (byte)Math.Clamp(Math.Round(216 + lum * 24), 210, 240);
+        byte botA = (byte)Math.Clamp(Math.Round(228 + lum * 18), 222, 246);
+
+        TintStopTop.Color = Color.FromArgb(topA, 10, 11, 16);
+        TintStopMid.Color = Color.FromArgb(midA, 6, 7, 11);
+        TintStopBot.Color = Color.FromArgb(botA, 4, 5, 8);
+    }
+
+    private void SyncBackdropOffsets(double capsuleW, double splitW, double splitMargin)
+    {
+        double totalAssemblyW = capsuleW + (splitW > 0.5 ? splitW + splitMargin : 0.0);
+        double mainLeftInWin = (Width - totalAssemblyW) * 0.5;
+        double topInWin = 10.0 + IslandSlideTransform.Y;
+
+        MainBackdropOffset.X = -mainLeftInWin;
+        MainBackdropOffset.Y = -topInWin;
+
+        if (splitW > 0.5)
+        {
+            double splitLeftInWin = mainLeftInWin + capsuleW + splitMargin;
+            SplitBackdropOffset.X = -splitLeftInWin;
+            SplitBackdropOffset.Y = -topInWin;
+        }
+    }
+
+    private void StartBackgroundMediaLoop()
+    {
+        _mediaLoopCts?.Cancel();
+        _mediaLoopCts = new CancellationTokenSource();
+        var ct = _mediaLoopCts.Token;
+
+        _ = Task.Run(async () =>
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                try
+                {
+                    var snap = await _mediaMonitor.PollAsync().ConfigureAwait(false);
+                    if (!ct.IsCancellationRequested)
+                    {
+                        _ = Dispatcher.BeginInvoke(() =>
+                        {
+                            if (!Equals(_media, snap))
+                            {
+                                _media = snap;
+                                _uiDirty = true;
+                                ApplyStateToUi();
+                                RecomputeTargets();
+                            }
+                        }, DispatcherPriority.Background);
+                    }
+                }
+                catch { }
+                try { await Task.Delay(750, ct).ConfigureAwait(false); }
+                catch (OperationCanceledException) { break; }
+            }
+        }, ct);
+    }
+
+    private void OnWindowDeactivated(object? sender, EventArgs e)
+    {
+        if (_allowTemporaryActivation)
+        {
+            _allowTemporaryActivation = false;
+            Keyboard.ClearFocus();
+            if (!IsRealCursorOverIsland(padPx: 12)) SetExpanded(false);
+        }
+    }
+
+    private void OnDisplaySettingsChanged(object? sender, EventArgs e) => Dispatcher.BeginInvoke(() => { PositionTopCenter(); RefreshLiquidBackdrop(true); });
+
+    private void PositionTopCenter()
+    {
+        double screenWidth = SystemParameters.PrimaryScreenWidth;
+        Left = Math.Round((screenWidth - Width) / 2.0);
+        Top = Math.Max(0.0, Math.Round(SystemParameters.WorkArea.Top));
+    }
+
+    private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        if (msg == NativeMethods.WM_MOUSEACTIVATE && !_allowTemporaryActivation)
+        {
+            handled = true;
+            return new IntPtr(NativeMethods.MA_NOACTIVATE);
+        }
+        if (msg == NativeMethods.WM_HOTKEY && !_showcaseMode)
+        {
+            int id = wParam.ToInt32();
+            if (id == HotkeyToggleIsland) { ToggleManualVisibility(); handled = true; }
+            else if (id == HotkeyToggleVoice) { ToggleVoiceFromHotkey(); handled = true; }
+        }
+        return IntPtr.Zero;
+    }
+
+    public void ToggleManualVisibility()
+    {
+        if (IsCurrentlyHidden())
+        {
+            _manualHidden = false;
+            if (_fullscreenHidden) _fullscreenOverridePeek = true;
+            EnsureTopmostNoActivate();
+        }
+        else
+        {
+            _manualHidden = true;
+            _fullscreenOverridePeek = false;
+            _allowTemporaryActivation = false;
+            Keyboard.ClearFocus();
+            _isExpanded = false;
+        }
+        ApplyStateToUi();
+        RecomputeTargets();
+    }
+
+    public void ToggleVoiceFromHotkey()
+    {
+        _voice.InterruptOrToggle();
+        _voiceSnap = _voice.Poll();
+        if (_voiceSnap.IsRunning) { _manualHidden = false; EnsureTopmostNoActivate(); }
+        ApplyStateToUi();
+        RecomputeTargets();
+    }
+
+    public void ForceToggleVoiceFromButton()
+    {
+        _voice.Toggle();
+        _voiceSnap = _voice.Poll();
+        if (_voiceSnap.IsRunning) { _manualHidden = false; EnsureTopmostNoActivate(); }
+        ApplyStateToUi();
+        RecomputeTargets();
+    }
+
+    public void ShutdownCleanly()
+    {
+        CompositionTarget.Rendering -= OnRenderFrame;
+        _localTimer.Stop();
+        _hoverExpandTimer.Stop();
+        _mediaLoopCts?.Cancel();
+        SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
+
+        if (_hwnd != IntPtr.Zero && !_showcaseMode)
+        {
+            NativeMethods.UnregisterHotKey(_hwnd, HotkeyToggleIsland);
+            NativeMethods.UnregisterHotKey(_hwnd, HotkeyToggleVoice);
+        }
+        _hwndSource?.RemoveHook(WndProc);
+        _mouseHook?.Dispose(); _mouseHook = null;
+        _voice.Dispose();
+        _backdropSampler.Dispose();
+    }
+
+    private bool IsCurrentlyHidden() => _manualHidden || (AutoHideOnFullscreen && _fullscreenHidden && !_fullscreenOverridePeek);
+
+    // ==================== LOCAL COMMAND INBOX ====================
+    // Lets local tools (Antigravity, scripts, CLI agents) prompt Opal without opening any window:
+    // write a line into %LOCALAPPDATA%\Opal\inbox.txt. Lines: plain text = task, !start, !stop, !expand <sec>, !collapse.
+    private double _forceExpandedUntilSec = -1;
+    private static readonly string InboxPath = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Opal", "inbox.txt");
+
+    private void PollCommandInbox(double nowSec)
+    {
+        try
+        {
+            if (!File.Exists(InboxPath)) return;
+            string[] lines = File.ReadAllLines(InboxPath);
+            File.Delete(InboxPath);
+            foreach (var raw in lines)
+            {
+                string cmd = raw.Trim();
+                if (cmd.Length == 0) continue;
+                if (cmd.Equals("!start", StringComparison.OrdinalIgnoreCase)) { _voice.Start(); _manualHidden = false; }
+                else if (cmd.Equals("!stop", StringComparison.OrdinalIgnoreCase)) { _voice.Stop(); }
+                else if (cmd.StartsWith("!expand", StringComparison.OrdinalIgnoreCase))
+                {
+                    double secs = 4.0;
+                    var parts = cmd.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                    if (parts.Length > 1) double.TryParse(parts[1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out secs);
+                    _forceExpandedUntilSec = nowSec + secs;
+                    SetExpanded(true);
+                }
+                else if (cmd.Equals("!collapse", StringComparison.OrdinalIgnoreCase)) { _forceExpandedUntilSec = -1; SetExpanded(false); }
+                else { _voice.SendTextCommand(cmd); _manualHidden = false; }
+            }
+            _voiceSnap = _voice.Poll();
+            _uiDirty = true;
+        }
+        catch { }
+    }
+
+    private void EnsureTopmostNoActivate()
+    {
+        if (_hwnd == IntPtr.Zero) return;
+        NativeMethods.SetWindowPos(_hwnd, NativeMethods.HWND_TOPMOST, 0, 0, 0, 0,
+            NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW);
+    }
+
+    private bool IsRealCursorOverIsland(double padPx)
+    {
+        if (_previewMode || !IsLoaded || !NativeMethods.GetCursorPos(out var pt)) return false;
+        try
+        {
+            var screenPt = new Point(pt.X, pt.Y);
+            if (MainCapsule.ActualWidth > 4 && MainCapsule.ActualHeight > 4)
+            {
+                var localMain = MainCapsule.PointFromScreen(screenPt);
+                if (localMain.X >= -padPx && localMain.X <= MainCapsule.ActualWidth + padPx &&
+                    localMain.Y >= -padPx && localMain.Y <= MainCapsule.ActualHeight + padPx)
+                    return true;
+            }
+            if (SplitCapsule.Visibility == Visibility.Visible && SplitCapsule.ActualWidth > 4)
+            {
+                var localSplit = SplitCapsule.PointFromScreen(screenPt);
+                if (localSplit.X >= -padPx && localSplit.X <= SplitCapsule.ActualWidth + padPx &&
+                    localSplit.Y >= -padPx && localSplit.Y <= SplitCapsule.ActualHeight + padPx)
+                    return true;
+            }
+        }
+        catch { }
+        return false;
+    }
+
+    private void StepShowcaseChoreography(double t)
+    {
+        // Silky 17.8s live real-WPF choreography on Simon's actual desktop for 60 FPS TikTok/Reels recording
+        var art = _showcaseArt;
+        var mediaLive = new MediaSnapshot(true, true, "Starboy", "The Weeknd · Daft Punk", "Spotify", art,
+            Color.FromRgb(120, 210, 255), TimeSpan.FromSeconds(84 + t), TimeSpan.FromSeconds(230), true, true);
+        var agLive = new AntigravitySnapshot(
+            AntigravityPhase.Working,
+            "Liquid Glass Shader · 60 FPS",
+            3, 5,
+            new[] { new AntigravityStep("Optical Refraction", "done"), new AntigravityStep("Dual-Island Split", "in_progress"), new AntigravityStep("MCP Live Bridge", "pending") },
+            "Gemini 4 Live",
+            DateTime.UtcNow);
+        var voiceLive = new VoiceSnapshot(
+            true, VoicePhase.Speaking,
+            "\"Audit the release build & sync notes\"",
+            "Gemini 4 Live · 24 kHz Aoede",
+            "Verified on 3440×1440 display. DeskDive Rust core active — 0.0 px drift.");
+
+        if (t < 2.2)
+        {
+            _media = MediaMonitor.Empty; _ag = AntigravityMonitor.Empty;
+            _voiceSnap = new VoiceSnapshot(false, VoicePhase.Stopped, "Opal ready", "Gemini 4 Live · DeskDive Core (@lymvista)", "");
+            _isExpanded = false;
+        }
+        else if (t < 5.4)
+        {
+            _media = mediaLive; _ag = AntigravityMonitor.Empty;
+            _voiceSnap = new VoiceSnapshot(false, VoicePhase.Stopped, "Opal ready", "Gemini 4 Live · DeskDive Core (@lymvista)", "");
+            _isExpanded = false;
+        }
+        else if (t < 8.8)
+        {
+            _media = mediaLive; _ag = agLive;
+            _voiceSnap = new VoiceSnapshot(false, VoicePhase.Stopped, "Opal ready", "Gemini 4 Live · DeskDive Core (@lymvista)", "");
+            _isExpanded = false;
+        }
+        else if (t < 11.8)
+        {
+            _media = mediaLive; _ag = agLive; _voiceSnap = voiceLive;
+            _isExpanded = false;
+        }
+        else if (t < 16.0)
+        {
+            _media = mediaLive; _ag = agLive; _voiceSnap = voiceLive;
+            _isExpanded = true;
+        }
+        else if (t < 17.8)
+        {
+            _media = mediaLive; _ag = AntigravityMonitor.Empty;
+            _voiceSnap = new VoiceSnapshot(false, VoicePhase.Stopped, "Opal ready", "Gemini 4 Live · DeskDive Core (@lymvista)", "");
+            _isExpanded = false;
+        }
+        else
+        {
+            ShutdownCleanly();
+            Close();
+            return;
+        }
+
+        ApplyStateToUi();
+        RecomputeTargets();
+    }
+
+    private void OnLocalTick(object? sender, EventArgs e)
+    {
+        UpdateClockTexts();
+        double nowSec = _animClock.Elapsed.TotalSeconds;
+
+        if (_showcaseMode)
+        {
+            StepShowcaseChoreography(nowSec);
+            RefreshLiquidBackdrop();
+            return;
+        }
+
+        bool cursorInside = !IsCurrentlyHidden() && IsRealCursorOverIsland(padPx: 14);
+        if (cursorInside)
+        {
+            _lastCursorInsideSec = nowSec;
+        }
+        else
+        {
+            _hoverExpandTimer.Stop();
+            if (_allowTemporaryActivation && NativeMethods.GetForegroundWindow() != _hwnd)
+            {
+                _allowTemporaryActivation = false;
+                Keyboard.ClearFocus();
+            }
+            if (_isExpanded && !_allowTemporaryActivation && _forceExpandedUntilSec <= nowSec && (nowSec - _lastCursorInsideSec) > 0.30)
+            {
+                SetExpanded(false);
+            }
+        }
+
+        bool fsNow = AutoHideOnFullscreen && _fullscreenWatcher.IsFullscreenActive(_hwnd);
+        if (fsNow != _fullscreenHidden)
+        {
+            if (!fsNow) _fullscreenOverridePeek = false;
+            else if (!_fullscreenOverridePeek) SetExpanded(false);
+            _fullscreenHidden = fsNow;
+            _uiDirty = true;
+        }
+
+        PollCommandInbox(nowSec);
+        if (_forceExpandedUntilSec > nowSec && !_isExpanded) SetExpanded(true);
+
+        var newVoice = _voice.Poll();
+        if (!Equals(newVoice, _voiceSnap)) { _voiceSnap = newVoice; _uiDirty = true; }
+
+        if ((++_agPollCounter % 3) == 1)
+        {
+            var newAg = _agMonitor.Poll();
+            if (!Equals(newAg, _ag)) { _ag = newAg; _uiDirty = true; }
+        }
+
+        if (_uiDirty)
+        {
+            _uiDirty = false;
+            ApplyStateToUi();
+            RecomputeTargets();
+        }
+
+        if (!IsCurrentlyHidden())
+        {
+            RefreshLiquidBackdrop();
+            if ((_agPollCounter % 10) == 0) EnsureTopmostNoActivate();
+        }
+    }
+
+    private void UpdateClockTexts()
+    {
+        string now = DateTime.Now.ToString("HH:mm");
+        if (now == _lastClockText) return;
+        _lastClockText = now;
+        IdleClockText.Text = now;
+        HeaderClockText.Text = now;
+    }
+
+    private void SetExpanded(bool expanded)
+    {
+        if (_isExpanded == expanded) { RecomputeTargets(); return; }
+        _isExpanded = expanded;
+        if (!expanded) { _allowTemporaryActivation = false; Keyboard.ClearFocus(); }
+        ApplyStateToUi();
+        RecomputeTargets();
+    }
+
+    private bool HasActiveAntigravity => _ag.Phase == AntigravityPhase.Working || _ag.Phase == AntigravityPhase.Done;
+    private bool HasActiveMedia => _media.HasSession && _media.IsPlaying;
+    private bool HasAnyMedia => _media.HasSession;
+    private bool ShowDualSplit => !_isExpanded && (_voiceSnap.IsRunning || HasActiveAntigravity) && HasActiveMedia;
+
+    private void ApplyStateToUi()
+    {
+        bool showVoiceCompact = _voiceSnap.IsRunning;
+        bool showAgCompact = !showVoiceCompact && HasActiveAntigravity;
+        bool showMediaCompact = !showVoiceCompact && !showAgCompact && HasAnyMedia;
+        bool showIdleCompact = !showVoiceCompact && !showAgCompact && !showMediaCompact;
+
+        string morphKey = $"{_isExpanded}|{showVoiceCompact}|{showAgCompact}|{showMediaCompact}|{ShowDualSplit}";
+        if (morphKey != _lastMorphKey)
+        {
+            _lastMorphKey = morphKey;
+            _sheenTriggerSec = _animClock.Elapsed.TotalSeconds;
+        }
+
+        CompactVoiceView.Visibility = showVoiceCompact ? Visibility.Visible : Visibility.Collapsed;
+        CompactAgView.Visibility = showAgCompact ? Visibility.Visible : Visibility.Collapsed;
+        CompactMediaView.Visibility = showMediaCompact ? Visibility.Visible : Visibility.Collapsed;
+        CompactIdleView.Visibility = showIdleCompact ? Visibility.Visible : Visibility.Collapsed;
+
+        if (HasAnyMedia)
+        {
+            CompactMediaTitle.Text = _media.Title;
+            ExpandedMediaTitle.Text = _media.Title;
+            ExpandedMediaSubtitle.Text = string.IsNullOrWhiteSpace(_media.Artist) ? _media.SourceApp : $"{_media.Artist} · {_media.SourceApp}";
+
+            CompactArtImage.Source = _media.AlbumArt;
+            ExpandedArtImage.Source = _media.AlbumArt;
+            SplitArtImage.Source = _media.AlbumArt;
+
+            bool hasArt = _media.AlbumArt is not null;
+            CompactArtFallback.Visibility = hasArt ? Visibility.Collapsed : Visibility.Visible;
+            ExpandedArtFallback.Visibility = hasArt ? Visibility.Collapsed : Visibility.Visible;
+            SplitArtFallback.Visibility = hasArt ? Visibility.Collapsed : Visibility.Visible;
+
+            var accentBrush = Freeze(_media.AccentColor);
+            CEq0.Background = CEq1.Background = CEq2.Background = CEq3.Background = accentBrush;
+            EEq0.Background = EEq1.Background = EEq2.Background = EEq3.Background = accentBrush;
+
+            PlayGlyph.Visibility = _media.IsPlaying ? Visibility.Collapsed : Visibility.Visible;
+            PauseGlyph.Visibility = _media.IsPlaying ? Visibility.Visible : Visibility.Collapsed;
+
+            MediaPosText.Text = FormatTime(_media.Position);
+            MediaDurText.Text = _media.Duration > TimeSpan.Zero ? FormatTime(_media.Duration) : "--:--";
+            double mediaRatio = _media.Duration.TotalSeconds > 0.5 ? Math.Clamp(_media.Position.TotalSeconds / _media.Duration.TotalSeconds, 0.0, 1.0) : 0.0;
+            MediaProgressScale.ScaleX = mediaRatio;
+            MediaProgressFill.Background = _media.IsPlaying ? accentBrush : BrushMutedLight;
+        }
+
+        bool showExpandedAg = HasActiveAntigravity;
+        if (showExpandedAg)
+        {
+            CompactAgFocus.Text = _ag.FocusText;
+            ExpandedAgFocusText.Text = _ag.FocusText;
+            bool isDone = _ag.Phase == AntigravityPhase.Done;
+
+            CompactAgDoneCircle.Visibility = isDone ? Visibility.Visible : Visibility.Collapsed;
+            CompactAgRingTrack.Visibility = isDone ? Visibility.Collapsed : Visibility.Visible;
+            CompactAgRingArc.Visibility = isDone ? Visibility.Collapsed : Visibility.Visible;
+            ExpandedAgDoneCircle.Visibility = isDone ? Visibility.Visible : Visibility.Collapsed;
+            ExpandedAgRingTrack.Visibility = isDone ? Visibility.Collapsed : Visibility.Visible;
+            ExpandedAgRingArc.Visibility = isDone ? Visibility.Collapsed : Visibility.Visible;
+
+            CompactAgCounter.Text = isDone ? "Done" : (_ag.TotalSteps > 0 ? $"{_ag.DoneSteps}/{_ag.TotalSteps}" : "Active");
+            CompactAgCounter.Foreground = isDone ? BrushGreen : BrushMutedLight;
+            ExpandedAgPhaseText.Text = isDone ? "Done" : (string.IsNullOrEmpty(_ag.ModelLabel) ? "Working" : _ag.ModelLabel);
+            ExpandedAgPhaseText.Foreground = isDone ? BrushGreen : BrushMutedMid;
+
+            ExpandedAgStepCount.Text = _ag.TotalSteps > 0 ? $"{_ag.DoneSteps} / {_ag.TotalSteps}" : (isDone ? "100%" : "");
+            ExpandedAgProgressScale.ScaleX = _ag.TotalSteps > 0 ? _ag.Progress : (isDone ? 1.0 : 0.35);
+            ExpandedAgProgressFill.Background = isDone ? BrushGreen : BrushPureWhite;
+
+            var activeStep = _ag.Steps.FirstOrDefault(s => string.Equals(s.Status, "in_progress", StringComparison.OrdinalIgnoreCase));
+            var nextPending = _ag.Steps.FirstOrDefault(s => string.Equals(s.Status, "pending", StringComparison.OrdinalIgnoreCase));
+            if (!isDone && activeStep is not null)
+            {
+                ExpandedAgNextStep.Text = nextPending is not null
+                    ? $"Now: {activeStep.Title}  ·  Next: {nextPending.Title}"
+                    : $"Now: {activeStep.Title}";
+                ExpandedAgNextStep.Visibility = Visibility.Visible;
+            }
+            else ExpandedAgNextStep.Visibility = Visibility.Collapsed;
+        }
+
+        string compactPrefix = _voiceSnap.Phase == VoicePhase.Agent ? "Agent" : "Opal";
+        CompactVoiceText.Text = $"{compactPrefix} · {_voiceSnap.StatusText}";
+        ExpandedVoiceStatus.Text = _voiceSnap.StatusText;
+        ExpandedVoiceDetail.Text = string.IsNullOrWhiteSpace(_voiceSnap.DetailText) ? "Gemini 4 Live · DeskDive Core (@lymvista)" : _voiceSnap.DetailText;
+
+        bool hasReply = !string.IsNullOrWhiteSpace(_voiceSnap.LastReplyText);
+        LiveReplyBorder.Visibility = hasReply ? Visibility.Visible : Visibility.Collapsed;
+        if (hasReply) LiveReplyText.Text = _voiceSnap.LastReplyText;
+
+        if (_voiceSnap.IsRunning)
+        {
+            ExpandedVoiceBtn.Background = BrushRed;
+            ExpandedVoiceBtn.Foreground = Brushes.White;
+            ExpandedVoiceMicIcon.Visibility = Visibility.Collapsed;
+            ExpandedVoiceStopIcon.Visibility = Visibility.Visible;
+            ExpandedVoiceLabel.Text = "Stop";
+        }
+        else
+        {
+            ExpandedVoiceBtn.Background = BrushWhite;
+            ExpandedVoiceBtn.Foreground = BrushObsidian;
+            ExpandedVoiceMicIcon.Visibility = Visibility.Visible;
+            ExpandedVoiceStopIcon.Visibility = Visibility.Collapsed;
+            ExpandedVoiceLabel.Text = "Opal Voice";
+        }
+
+        ExpandedMediaSection.Visibility = HasAnyMedia ? Visibility.Visible : Visibility.Collapsed;
+        ExpandedAgSection.Visibility = showExpandedAg ? Visibility.Visible : Visibility.Collapsed;
+        MediaAgDivider.Visibility = (HasAnyMedia && showExpandedAg) ? Visibility.Visible : Visibility.Collapsed;
+        ExpandedVoiceSection.Visibility = Visibility.Visible;
+
+        HeaderStatusDot.Fill = _voiceSnap.IsRunning ? BrushPureWhite
+            : HasActiveAntigravity ? (_ag.Phase == AntigravityPhase.Done ? BrushGreen : BrushPureWhite)
+            : HasActiveMedia ? Freeze(_media.AccentColor)
+            : BrushGreen;
+    }
+
+    private void RecomputeTargets()
+    {
+        bool hidden = IsCurrentlyHidden();
+        _slideYSpring.Target = hidden ? -72.0 : 0.0;
+        _opacitySpring.Target = hidden ? 0.0 : 1.0;
+
+        if (_isExpanded && !hidden)
+        {
+            _widthSpring.Target = 436.0;
+            _heightSpring.Target = ComputeExpandedHeight();
+            _radiusSpring.Target = 34.0;
+            _splitSpring.Target = 0.0;
+            _expandBlendSpring.Target = 1.0;
+        }
+        else
+        {
+            _expandBlendSpring.Target = 0.0;
+            if (_voiceSnap.IsRunning) { _widthSpring.Target = 334.0; _heightSpring.Target = 38.0; _radiusSpring.Target = 19.0; }
+            else if (HasActiveAntigravity) { _widthSpring.Target = 316.0; _heightSpring.Target = 38.0; _radiusSpring.Target = 19.0; }
+            else if (HasAnyMedia) { _widthSpring.Target = 294.0; _heightSpring.Target = 38.0; _radiusSpring.Target = 19.0; }
+            else { _widthSpring.Target = 172.0; _heightSpring.Target = 38.0; _radiusSpring.Target = 19.0; }
+            _splitSpring.Target = ShowDualSplit ? 1.0 : 0.0;
+        }
+    }
+
+    private double ComputeExpandedHeight()
+    {
+        var prevVis = ExpandedLayer.Visibility;
+        ExpandedLayer.Visibility = Visibility.Visible;
+        ExpandedLayer.Measure(new Size(436.0 - 4.0, double.PositiveInfinity));
+        double measured = ExpandedLayer.DesiredSize.Height + 6.0;
+        ExpandedLayer.Visibility = prevVis;
+        return Math.Clamp(Math.Ceiling(measured), 160.0, 520.0);
+    }
+
+    private void OnRenderFrame(object? sender, EventArgs e)
+    {
+        double now = _animClock.Elapsed.TotalSeconds;
+        double dt = _lastFrameSec > 0 ? now - _lastFrameSec : 0.016;
+        _lastFrameSec = now;
+        StepVisualFrame(dt, now);
+    }
+
+    private void StepVisualFrame(double dt, double t)
+    {
+        double w = Math.Max(44.0, _widthSpring.Step(dt, 310.0, 26.0));
+        double h = Math.Max(32.0, _heightSpring.Step(dt, 310.0, 26.0));
+        double r = Math.Clamp(_radiusSpring.Step(dt, 310.0, 26.0), 14.0, Math.Min(w, h) / 2.0);
+        double slideY = _slideYSpring.Step(dt, 240.0, 26.0);
+        double masterOpacity = Math.Clamp(_opacitySpring.Step(dt, 220.0, 25.0), 0.0, 1.0);
+        double split = Math.Clamp(_splitSpring.Step(dt, 300.0, 24.0), 0.0, 1.0);
+        double expBlend = Math.Clamp(_expandBlendSpring.Step(dt, 340.0, 28.0), 0.0, 1.0);
+
+        bool geomChanged = false;
+        if (Math.Abs(w - _lastRenderedW) > 0.05 || Math.Abs(h - _lastRenderedH) > 0.05 || Math.Abs(r - _lastRenderedR) > 0.05)
+        {
+            _lastRenderedW = w; _lastRenderedH = h; _lastRenderedR = r;
+            MainCapsule.Width = w;
+            MainCapsule.Height = h;
+            MainCapsule.CornerRadius = new CornerRadius(r);
+
+            double innerW = Math.Max(1.0, w - 2.7);
+            double innerH = Math.Max(1.0, h - 2.7);
+            double innerR = Math.Max(0.0, r - 1.35);
+            MainInnerClip.Rect = new Rect(0, 0, innerW, innerH);
+            MainInnerClip.RadiusX = innerR;
+            MainInnerClip.RadiusY = innerR;
+            MainInnerBevel.CornerRadius = new CornerRadius(innerR);
+            geomChanged = true;
+        }
+
+        if (double.IsNaN(_lastRenderedSlideY) || Math.Abs(slideY - _lastRenderedSlideY) > 0.05)
+        {
+            _lastRenderedSlideY = slideY;
+            IslandSlideTransform.Y = slideY;
+            geomChanged = true;
+        }
+
+        if (double.IsNaN(_lastRenderedOpacity) || Math.Abs(masterOpacity - _lastRenderedOpacity) > 0.005)
+        {
+            _lastRenderedOpacity = masterOpacity;
+            IslandAssembly.Opacity = masterOpacity;
+            IslandAssembly.IsHitTestVisible = masterOpacity > 0.15;
+        }
+
+        if (double.IsNaN(_lastRenderedExpBlend) || Math.Abs(expBlend - _lastRenderedExpBlend) > 0.005)
+        {
+            _lastRenderedExpBlend = expBlend;
+            double compactOp = Math.Clamp(1.0 - expBlend * 2.2, 0.0, 1.0);
+            double expandedOp = Math.Clamp((expBlend - 0.25) / 0.75, 0.0, 1.0);
+            CompactLayer.Opacity = compactOp;
+            CompactLayer.Visibility = compactOp > 0.02 ? Visibility.Visible : Visibility.Collapsed;
+            ExpandedLayer.Opacity = expandedOp;
+            ExpandedLayer.Visibility = expandedOp > 0.02 ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        double splitW = 0, splitM = 0;
+        if (double.IsNaN(_lastRenderedSplit) || Math.Abs(split - _lastRenderedSplit) > 0.005)
+        {
+            _lastRenderedSplit = split;
+            if (split > 0.01)
+            {
+                splitW = Math.Round(38.0 * split);
+                splitM = Math.Round(9.0 * split);
+                SplitCapsule.Visibility = Visibility.Visible;
+                SplitCapsule.Width = splitW;
+                SplitCapsule.Margin = new Thickness(splitM, 0, 0, 0);
+                SplitCapsule.Opacity = split;
+            }
+            else
+            {
+                SplitCapsule.Visibility = Visibility.Collapsed;
+                SplitCapsule.Width = 0;
+                SplitCapsule.Margin = new Thickness(0);
+                SplitCapsule.Opacity = 0;
+            }
+            geomChanged = true;
+        }
+        else if (split > 0.01)
+        {
+            splitW = SplitCapsule.Width;
+            splitM = SplitCapsule.Margin.Left;
+        }
+
+        if (geomChanged)
+        {
+            SyncBackdropOffsets(w, splitW, splitM);
+        }
+
+        // Dynamic glass specular glint sweep on every morph
+        double sheenAge = t - _sheenTriggerSec;
+        if (sheenAge >= 0 && sheenAge < 0.75)
+        {
+            double p = sheenAge / 0.75;
+            MainSpecularSweep.Opacity = Math.Sin(p * Math.PI) * 0.72;
+            MainSheenX.X = -160.0 + (w + 300.0) * p;
+        }
+        else if (MainSpecularSweep.Opacity > 0)
+        {
+            MainSpecularSweep.Opacity = 0;
+        }
+
+        if (masterOpacity > 0.05 && (_previewMode || (t - _lastSubAnimSec) >= 0.030))
+        {
+            _lastSubAnimSec = t;
+            AnimateEqualizer(t);
+            AnimateVoiceWave(t);
+            AnimateAntigravityRings(t);
+        }
+    }
+
+    private void AnimateEqualizer(double t)
+    {
+        if (!HasAnyMedia) return;
+        bool playing = _media.IsPlaying;
+        double h0 = playing ? 5.0 + 9.0 * (0.5 + 0.5 * Math.Sin(t * 7.2 + 0.3)) : 4.0;
+        double h1 = playing ? 6.0 + 10.5 * (0.5 + 0.5 * Math.Sin(t * 9.1 + 1.9)) : 4.0;
+        double h2 = playing ? 5.0 + 9.5 * (0.5 + 0.5 * Math.Sin(t * 6.4 + 3.4)) : 4.0;
+        double h3 = playing ? 4.0 + 8.0 * (0.5 + 0.5 * Math.Sin(t * 8.3 + 4.8)) : 4.0;
+        CEq0.Height = h0; CEq1.Height = h1; CEq2.Height = h2; CEq3.Height = h3;
+        EEq0.Height = h0 * 1.15; EEq1.Height = h1 * 1.15; EEq2.Height = h2 * 1.15; EEq3.Height = h3 * 1.15;
+    }
+
+    private void AnimateVoiceWave(double t)
+    {
+        if (!_voiceSnap.IsRunning) { ESV0.Height = 5; ESV1.Height = 10; ESV2.Height = 13; ESV3.Height = 7; return; }
+        bool busy = _voiceSnap.Phase is VoicePhase.Executing or VoicePhase.Agent or VoicePhase.Speaking;
+        double speed = busy ? 10.8 : 6.4;
+        double amp = _voiceSnap.Phase == VoicePhase.Starting ? 0.55 : 1.0;
+
+        double b0 = 4.5 + 8.5 * amp * (0.5 + 0.5 * Math.Sin(t * speed + 0.0));
+        double b1 = 6.0 + 11.0 * amp * (0.5 + 0.5 * Math.Sin(t * (speed * 1.15) + 1.1));
+        double b2 = 7.0 + 11.5 * amp * (0.5 + 0.5 * Math.Sin(t * (speed * 0.92) + 2.2));
+        double b3 = 6.0 + 10.5 * amp * (0.5 + 0.5 * Math.Sin(t * (speed * 1.22) + 3.5));
+        double b4 = 4.5 + 8.0 * amp * (0.5 + 0.5 * Math.Sin(t * (speed * 1.05) + 4.7));
+
+        SV0.Height = b0; SV1.Height = b1; SV2.Height = b2; SV3.Height = b3; SV4.Height = b4;
+        ESV0.Height = b0; ESV1.Height = b1; ESV2.Height = b2; ESV3.Height = b3;
+    }
+
+    private void AnimateAntigravityRings(double t)
+    {
+        if (_ag.Phase != AntigravityPhase.Working) return;
+        double progress = _ag.TotalSteps > 0 ? Math.Max(0.18, _ag.Progress) : 0.35;
+        double sweepDeg = Math.Clamp(progress * 330.0, 55.0, 330.0);
+
+        if (Math.Abs(sweepDeg - _lastRenderedAgArcSweep) > 0.5)
+        {
+            _lastRenderedAgArcSweep = sweepDeg;
+            CompactAgRingArc.Data = BuildArcGeometry(10.0, 10.0, 8.0, 0.0, sweepDeg);
+            ExpandedAgRingArc.Data = BuildArcGeometry(9.0, 9.0, 7.0, 0.0, sweepDeg);
+            CompactAgRingArc.RenderTransform = new RotateTransform(0, 10, 10);
+            ExpandedAgRingArc.RenderTransform = new RotateTransform(0, 9, 9);
+        }
+
+        double angle = (t * 210.0) % 360.0;
+        if (CompactAgRingArc.RenderTransform is RotateTransform rt1) rt1.Angle = angle;
+        if (ExpandedAgRingArc.RenderTransform is RotateTransform rt2) rt2.Angle = angle;
+    }
+
+    private static Geometry BuildArcGeometry(double cx, double cy, double radius, double startAngleDeg, double sweepAngleDeg)
+    {
+        double startRad = (startAngleDeg - 90.0) * Math.PI / 180.0;
+        double endRad = (startAngleDeg + sweepAngleDeg - 90.0) * Math.PI / 180.0;
+        var startPt = new Point(cx + radius * Math.Cos(startRad), cy + radius * Math.Sin(startRad));
+        var endPt = new Point(cx + radius * Math.Cos(endRad), cy + radius * Math.Sin(endRad));
+        var fig = new PathFigure { StartPoint = startPt, IsClosed = false };
+        fig.Segments.Add(new ArcSegment(endPt, new Size(radius, radius), 0, sweepAngleDeg > 180.0, SweepDirection.Clockwise, true));
+        var geom = new PathGeometry();
+        geom.Figures.Add(fig);
+        return geom;
+    }
+
+    private static string FormatTime(TimeSpan ts)
+    {
+        if (ts < TimeSpan.Zero) ts = TimeSpan.Zero;
+        return ts.TotalHours >= 1.0 ? $"{(int)ts.TotalHours}:{ts.Minutes:D2}:{ts.Seconds:D2}" : $"{(int)ts.TotalMinutes}:{ts.Seconds:D2}";
+    }
+
+    private void OnIslandMouseEnter(object sender, MouseEventArgs e)
+    {
+        _lastCursorInsideSec = _animClock.Elapsed.TotalSeconds;
+        if (!_showcaseMode && !_isExpanded && !IsCurrentlyHidden()) _hoverExpandTimer.Start();
+    }
+
+    private void OnIslandMouseLeave(object sender, MouseEventArgs e) => _hoverExpandTimer.Stop();
+
+    private void OnMainCapsuleMouseDown(object sender, MouseButtonEventArgs e)
+    {
+        if (!_showcaseMode && !_isExpanded)
+        {
+            _hoverExpandTimer.Stop();
+            _lastCursorInsideSec = _animClock.Elapsed.TotalSeconds;
+            SetExpanded(true);
+        }
+    }
+
+    private void OnVoiceToggleClick(object sender, RoutedEventArgs e) { e.Handled = true; if (!_showcaseMode) ForceToggleVoiceFromButton(); }
+
+    private void OnDismissClick(object sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        if (_showcaseMode) return;
+        _manualHidden = true; _fullscreenOverridePeek = false; _allowTemporaryActivation = false;
+        Keyboard.ClearFocus(); _isExpanded = false; ApplyStateToUi(); RecomputeTargets();
+    }
+
+    private void OnMediaPrevClick(object sender, RoutedEventArgs e) { e.Handled = true; _ = _mediaMonitor.PreviousAsync(); }
+    private void OnMediaPlayPauseClick(object sender, RoutedEventArgs e) { e.Handled = true; _ = _mediaMonitor.TogglePlayPauseAsync(); }
+    private void OnMediaNextClick(object sender, RoutedEventArgs e) { e.Handled = true; _ = _mediaMonitor.NextAsync(); }
+
+    private void OnQuickCmdPreviewMouseDown(object sender, MouseButtonEventArgs e) { _allowTemporaryActivation = true; Activate(); QuickCmdBox.Focus(); }
+    private void OnQuickCmdTextChanged(object sender, TextChangedEventArgs e) => QuickCmdPlaceholder.Visibility = string.IsNullOrEmpty(QuickCmdBox.Text) ? Visibility.Visible : Visibility.Collapsed;
+
+    private void OnQuickCmdKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter)
+        {
+            string cmd = QuickCmdBox.Text.Trim();
+            QuickCmdBox.Clear();
+            _allowTemporaryActivation = false;
+            Keyboard.ClearFocus();
+            if (!string.IsNullOrEmpty(cmd))
+            {
+                _voice.SendTextCommand(cmd);
+                _voiceSnap = _voice.Poll();
+                ApplyStateToUi();
+                RecomputeTargets();
+            }
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Escape)
+        {
+            _allowTemporaryActivation = false;
+            Keyboard.ClearFocus();
+            SetExpanded(false);
+            e.Handled = true;
+        }
+    }
+
+    // ==================== CLEAN DARK STUDIO DEMO-SCREEN 60 FPS SEQUENCE RENDERER ====================
+    // Renders the ACTUAL real Opal.exe WPF Liquid Glass HUD + 60 FPS spring physics over a custom
+    // dark studio wallpaper — ZERO touching the user's real screen, personal apps, or taskbar!
+    public static void RenderDemoSequence(string outputDir, string wallpaperPath)
+    {
+        const int canvasW = 640;
+        const int canvasH = 540;
+        const double dpi = 192.0; // Crisp 2x Retina -> 1280x1080 output!
+
+        // Prepare center-cropped studio wallpaper strip matching Opal's backdrop coordinates
+        var wpUri = new Uri(Path.GetFullPath(wallpaperPath));
+        var wpSrc = new BitmapImage();
+        wpSrc.BeginInit();
+        wpSrc.UriSource = wpUri;
+        wpSrc.CacheOption = BitmapCacheOption.OnLoad;
+        wpSrc.EndInit();
+        wpSrc.Freeze();
+
+        // Render full 640x540 studio background bitmap once so MainBackdropImage & SplitBackdropImage refract exact pixels!
+        var bgVisual = new DrawingVisual();
+        using (var dc = bgVisual.RenderOpen())
+        {
+            double scale = Math.Max(canvasW / wpSrc.Width, canvasH / wpSrc.Height);
+            double dw = wpSrc.Width * scale;
+            double dh = wpSrc.Height * scale;
+            dc.DrawImage(wpSrc, new Rect((canvasW - dw) * 0.5, (canvasH - dh) * 0.5, dw, dh));
+        }
+        var bgFull = new RenderTargetBitmap(canvasW, canvasH, 96, 96, PixelFormats.Pbgra32);
+        bgFull.Render(bgVisual);
+        bgFull.Freeze();
+
+        var win = new MainWindow(false) { _previewMode = true };
+        win.Width = canvasW;
+        win.Height = canvasH;
+        win.MainBackdropImage.Width = canvasW;
+        win.MainBackdropImage.Height = canvasH;
+        win.MainBackdropImage.Source = bgFull;
+        win.SplitBackdropImage.Width = canvasW;
+        win.SplitBackdropImage.Height = canvasH;
+        win.SplitBackdropImage.Source = bgFull;
+
+        var art = CreateRichEditorialArtwork();
+        var mediaLive = new MediaSnapshot(true, true, "Starboy", "The Weeknd · Daft Punk", "Spotify", art,
+            Color.FromRgb(138, 206, 255), TimeSpan.FromSeconds(84), TimeSpan.FromSeconds(230), true, true);
+        var agLive = new AntigravitySnapshot(
+            AntigravityPhase.Working, "Headless Agent · Obsidian + Git", 3, 5,
+            new[] { new AntigravityStep("Obsidian Vault Sync", "done"), new AntigravityStep("Deploy Build via MCP", "in_progress"), new AntigravityStep("Verify Live", "pending") },
+            "Gemini 4 Live", DateTime.UtcNow);
+        var voiceLive = new VoiceSnapshot(
+            true, VoicePhase.Speaking,
+            "\"Ask Claude & sync my vault notes\"",
+            "Antigravity → Gemini 4 Live",
+            "Delegated headlessly to Antigravity & Claude Code — 0 terminal tabs opened.");
+        var voiceBridge = new VoiceSnapshot(
+            true, VoicePhase.Agent,
+            "Querying Obsidian & Git diff",
+            "Antigravity · CREATE_NO_WINDOW",
+            "");
+        var voiceAmbient = new VoiceSnapshot(
+            true, VoicePhase.Listening,
+            "Ignoring room talk",
+            "Ambient Shield active",
+            "");
+        var voiceInterrupt = new VoiceSnapshot(
+            true, VoicePhase.Listening,
+            "Interrupted · Listening",
+            "Rear mouse button · 1-Tap",
+            "");
+        var voiceTakeover = new VoiceSnapshot(
+            true, VoicePhase.Listening,
+            "Stopped · Listening",
+            "You took over · 10.7 ms",
+            "");
+
+        var rootGrid = (Grid)win.Content;
+        var assembly = win.IslandAssembly;
+        rootGrid.Children.Remove(assembly);
+        assembly.Margin = new Thickness(0, 18, 0, 0);
+
+        var host = new Grid { Width = canvasW, Height = canvasH };
+        host.Children.Add(new System.Windows.Controls.Image { Source = bgFull, Width = canvasW, Height = canvasH, Stretch = Stretch.Fill });
+        host.Children.Add(assembly);
+
+        const int fps = 60;
+        const int totalFrames = 780; // 13.0 seconds continuous 60 FPS real Opal morph choreography!
+        for (int f = 0; f < totalFrames; f++)
+        {
+            double t = f / (double)fps;
+            // Smooth 13.0s real-WPF-engine 2x Retina demo covering all non-chatbot states:
+            // 0.0 - 1.2s: Compact Dark Liquid Glass Idle ("Opal")
+            // 1.2 - 2.6s: Live Spotify SMTC morph ("Starboy")
+            // 2.6 - 4.2s: Apple Dual-Island Split (Antigravity 3/5 + detached glass album pod!)
+            // 4.2 - 5.7s: Headless CLI Agent Bridge ("Agent · Querying Obsidian & Git diff")
+            // 5.7 - 7.1s: Ambient Room Shield ("Opal · Ignoring room talk")
+            // 7.1 - 8.4s: 1-Tap Rear Mouse Interrupt ("Opal · Interrupted · Listening")
+            // 8.4 - 9.7s: Instant Human Takeover ("Opal · Stopped · Listening · You took over")
+            // 9.7 - 13.0s: Full Expanded Dark Liquid Glass Control Deck blooming over dark obsidian wallpaper!
+            if (t < 1.2)
+            {
+                win._media = MediaMonitor.Empty; win._ag = AntigravityMonitor.Empty;
+                win._voiceSnap = new VoiceSnapshot(false, VoicePhase.Stopped, "Opal ready", "Gemini 4 Live · DeskDive Core (@lymvista)", "");
+                win._isExpanded = false;
+            }
+            else if (t < 2.6)
+            {
+                win._media = mediaLive with { Position = TimeSpan.FromSeconds(84 + t) };
+                win._ag = AntigravityMonitor.Empty;
+                win._voiceSnap = new VoiceSnapshot(false, VoicePhase.Stopped, "Opal ready", "Gemini 4 Live · DeskDive Core (@lymvista)", "");
+                win._isExpanded = false;
+            }
+            else if (t < 4.2)
+            {
+                win._media = mediaLive with { Position = TimeSpan.FromSeconds(84 + t) };
+                win._ag = agLive;
+                win._voiceSnap = new VoiceSnapshot(false, VoicePhase.Stopped, "Opal ready", "Gemini 4 Live · DeskDive Core (@lymvista)", "");
+                win._isExpanded = false;
+            }
+            else if (t < 5.7)
+            {
+                win._media = mediaLive with { Position = TimeSpan.FromSeconds(84 + t) };
+                win._ag = agLive;
+                win._voiceSnap = voiceBridge;
+                win._isExpanded = false;
+            }
+            else if (t < 7.1)
+            {
+                win._media = MediaMonitor.Empty;
+                win._ag = AntigravityMonitor.Empty;
+                win._voiceSnap = voiceAmbient;
+                win._isExpanded = false;
+            }
+            else if (t < 8.4)
+            {
+                win._media = MediaMonitor.Empty;
+                win._ag = AntigravityMonitor.Empty;
+                win._voiceSnap = voiceInterrupt;
+                win._isExpanded = false;
+            }
+            else if (t < 9.7)
+            {
+                win._media = MediaMonitor.Empty;
+                win._ag = AntigravityMonitor.Empty;
+                win._voiceSnap = voiceTakeover;
+                win._isExpanded = false;
+            }
+            else
+            {
+                win._media = mediaLive with { Position = TimeSpan.FromSeconds(84 + t) };
+                win._ag = agLive;
+                win._voiceSnap = voiceLive;
+                win._isExpanded = true;
+            }
+
+            win.IdleClockText.Text = "22:30";
+            win.HeaderClockText.Text = "22:30";
+            win.ApplyStateToUi();
+            win.RecomputeTargets();
+            if (f == 0)
+            {
+                win._widthSpring.Snap(win._widthSpring.Target);
+                win._heightSpring.Snap(win._heightSpring.Target);
+                win._radiusSpring.Snap(win._radiusSpring.Target);
+                win._slideYSpring.Snap(0);
+                win._opacitySpring.Snap(1);
+                win._splitSpring.Snap(0);
+                win._expandBlendSpring.Snap(0);
+            }
+            win.StepVisualFrame(1.0 / fps, t);
+
+            // Sync exact backdrop offset for 640px canvas width & 18px top margin
+            double splitW = win.SplitCapsule.Visibility == Visibility.Visible ? win.SplitCapsule.Width : 0;
+            double splitM = win.SplitCapsule.Visibility == Visibility.Visible ? win.SplitCapsule.Margin.Left : 0;
+            double totalAssemblyW = win.MainCapsule.Width + (splitW > 0.5 ? splitW + splitM : 0.0);
+            double mainLeft = (canvasW - totalAssemblyW) * 0.5;
+            win.MainBackdropOffset.X = -mainLeft;
+            win.MainBackdropOffset.Y = -18.0;
+            if (splitW > 0.5)
+            {
+                win.SplitBackdropOffset.X = -(mainLeft + win.MainCapsule.Width + splitM);
+                win.SplitBackdropOffset.Y = -18.0;
+            }
+
+            host.Measure(new Size(canvasW, canvasH));
+            host.Arrange(new Rect(0, 0, canvasW, canvasH));
+            host.UpdateLayout();
+
+            var rtb = new RenderTargetBitmap((int)(canvasW * dpi / 96.0), (int)(canvasH * dpi / 96.0), dpi, dpi, PixelFormats.Pbgra32);
+            rtb.Render(host);
+
+            var enc = new JpegBitmapEncoder { QualityLevel = 95 };
+            enc.Frames.Add(BitmapFrame.Create(rtb));
+            using var fs = File.Create(Path.Combine(outputDir, $"d_{f:D5}.jpg"));
+            enc.Save(fs);
+        }
+    }
+
+    // ==================== VISUAL QA RENDERER OVER REAL MACOS 27 WALLPAPER ====================
+    public static void RenderVisualQaSnapshots(string outputDir)
+    {
+        using var sampler = new LiquidBackdropSampler();
+        int screenW = (int)Math.Round(SystemParameters.PrimaryScreenWidth);
+        int left = (screenW - 560) / 2;
+        var (backdrop, _) = sampler.CaptureBackdrop(IntPtr.Zero, left, 0, 560, 560, wallpaperOnly: true);
+        var art = CreateRichEditorialArtwork();
+
+        RenderOneQa(outputDir, "01_opal_dual_split.png", backdrop, expanded: false, split: true, art);
+        RenderOneQa(outputDir, "02_opal_expanded_liquid_glass.png", backdrop, expanded: true, split: false, art);
+    }
+
+    private static void RenderOneQa(string outputDir, string fileName, BitmapSource? backdrop, bool expanded, bool split, BitmapSource art)
+    {
+        var win = new MainWindow(false) { _previewMode = true };
+        win.MainBackdropImage.Source = backdrop;
+        win.SplitBackdropImage.Source = backdrop;
+        win._media = new MediaSnapshot(true, true, "Starboy", "The Weeknd · Daft Punk", "Spotify", art, Color.FromRgb(120, 210, 255), TimeSpan.FromSeconds(84), TimeSpan.FromSeconds(230), true, true);
+        win._ag = new AntigravitySnapshot(AntigravityPhase.Working, "Liquid Glass Shader · 60 FPS", 3, 5,
+            new[] { new AntigravityStep("Optical Refraction", "done"), new AntigravityStep("Dual-Island Split", "in_progress") }, "Gemini 4 Live", DateTime.UtcNow);
+        win._voiceSnap = expanded
+            ? new VoiceSnapshot(true, VoicePhase.Speaking, "\"Ask Claude & sync my vault notes\"", "Antigravity → Gemini 4 Live", "Delegated headlessly to Antigravity & Claude Code — 0 terminal tabs opened.")
+            : new VoiceSnapshot(false, VoicePhase.Stopped, "Opal ready", "Gemini 4 Live · DeskDive Core (@lymvista)", "");
+        win._isExpanded = expanded;
+        win.UpdateClockTexts();
+        win.ApplyStateToUi();
+        win.RecomputeTargets();
+
+        win._widthSpring.Snap(win._widthSpring.Target);
+        win._heightSpring.Snap(win._heightSpring.Target);
+        win._radiusSpring.Snap(win._radiusSpring.Target);
+        win._slideYSpring.Snap(0);
+        win._opacitySpring.Snap(1);
+        win._splitSpring.Snap(split ? 1.0 : 0.0);
+        win._expandBlendSpring.Snap(expanded ? 1.0 : 0.0);
+        win.StepVisualFrame(0.016, 1.4);
+
+        double canvasW = 560;
+        double canvasH = expanded ? Math.Ceiling(win._heightSpring.Target + 54.0) : 112.0;
+
+        var host = new Grid { Width = canvasW, Height = canvasH };
+        if (backdrop is not null)
+        {
+            host.Children.Add(new System.Windows.Controls.Image { Source = backdrop, Width = 560, Height = 560, Stretch = Stretch.None, VerticalAlignment = VerticalAlignment.Top });
+        }
+
+        var rootGrid = (Grid)win.Content;
+        var assembly = win.IslandAssembly;
+        rootGrid.Children.Remove(assembly);
+        assembly.Margin = new Thickness(0, 14, 0, 0);
+        host.Children.Add(assembly);
+
+        host.Measure(new Size(canvasW, canvasH));
+        host.Arrange(new Rect(0, 0, canvasW, canvasH));
+        host.UpdateLayout();
+
+        const double dpi = 192.0;
+        var rtb = new RenderTargetBitmap((int)(canvasW * dpi / 96.0), (int)(canvasH * dpi / 96.0), dpi, dpi, PixelFormats.Pbgra32);
+        rtb.Render(host);
+
+        var enc = new PngBitmapEncoder();
+        enc.Frames.Add(BitmapFrame.Create(rtb));
+        using var fs = File.Create(Path.Combine(outputDir, fileName));
+        enc.Save(fs);
+    }
+
+    private static BitmapSource CreateRichEditorialArtwork()
+    {
+        var dv = new DrawingVisual();
+        using (var dc = dv.RenderOpen())
+        {
+            var bg = new LinearGradientBrush(Color.FromRgb(18, 22, 48), Color.FromRgb(178, 38, 66), new Point(0, 0), new Point(1, 1));
+            dc.DrawRectangle(bg, null, new Rect(0, 0, 160, 160));
+            var orb = new RadialGradientBrush(Color.FromArgb(230, 118, 224, 255), Color.FromArgb(0, 118, 224, 255));
+            dc.DrawEllipse(orb, null, new Point(116, 42), 72, 72);
+            var warm = new RadialGradientBrush(Color.FromArgb(220, 255, 174, 118), Color.FromArgb(0, 255, 174, 118));
+            dc.DrawEllipse(warm, null, new Point(38, 122), 68, 68);
+            var prism = new LinearGradientBrush(Color.FromArgb(140, 255, 255, 255), Color.FromArgb(0, 255, 255, 255), new Point(0, 0), new Point(1, 1));
+            dc.DrawRectangle(prism, null, new Rect(0, 0, 160, 74));
+        }
+        var rtb = new RenderTargetBitmap(160, 160, 96, 96, PixelFormats.Pbgra32);
+        rtb.Render(dv);
+        rtb.Freeze();
+        return rtb;
+    }
+}

@@ -1,0 +1,395 @@
+using System.Diagnostics;
+using System.IO;
+using System.Text;
+using System.Text.Json;
+
+namespace Opal.Services;
+
+public enum VoicePhase { Stopped, Starting, Listening, Executing, Agent, Speaking, Error }
+
+public sealed record VoiceSnapshot(
+    bool IsRunning,
+    VoicePhase Phase,
+    string StatusText,
+    string DetailText,
+    string LastReplyText);
+
+/// <summary>
+/// Connects Opal's Liquid Glass HUD to the native Rust DeskDive engine (created by @lymvista).
+/// Runs with DESKDIVE_NO_OVERLAY=1 and safe non-tree-killing teardown so user apps never close.
+/// </summary>
+public sealed class OpalBridge : IDisposable
+{
+    private readonly string _exePath;
+    private readonly string _configPath;
+    private readonly string _sessionLogPath;
+    private readonly object _gate = new();
+
+    private Process? _process;
+    private long _logOffset;
+    private VoicePhase _phase = VoicePhase.Stopped;
+    private string _statusText = "Opal ready";
+    private string _detailText = "Gemini 4 Live · DeskDive Core (@lymvista)";
+    private string _lastReplyText = string.Empty;
+    private string _activeAgentLabel = "Agent";
+    private DateTime _lastSpeakUtc = DateTime.MinValue;
+
+    public OpalBridge()
+    {
+        string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        _exePath = Path.Combine(localAppData, "DeskDive", "bin", "deskdive.exe");
+        _configPath = Path.Combine(home, ".config", "deskdive", "config.toml");
+        _sessionLogPath = Path.Combine(home, ".config", "deskdive", "logs", "session.jsonl");
+    }
+
+    public bool IsRunning
+    {
+        get { lock (_gate) { return _process is not null && !SafeHasExited(_process); } }
+    }
+
+    public void Toggle() { if (IsRunning) Stop(); else Start(); }
+
+    public void InterruptOrToggle()
+    {
+        Process? targetToInterrupt = null;
+        lock (_gate)
+        {
+            if (_process is not null && !SafeHasExited(_process) && _phase == VoicePhase.Speaking)
+            {
+                targetToInterrupt = _process;
+                _phase = VoicePhase.Listening;
+                _statusText = "Interrupted · Listening";
+                _detailText = "Keep talking";
+            }
+        }
+        if (targetToInterrupt is not null)
+        {
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    if (!SafeHasExited(targetToInterrupt))
+                    {
+                        await targetToInterrupt.StandardInput.WriteLineAsync("/interrupt").ConfigureAwait(false);
+                        await targetToInterrupt.StandardInput.FlushAsync().ConfigureAwait(false);
+                    }
+                }
+                catch { }
+            });
+            return;
+        }
+        Toggle();
+    }
+
+    public void Start()
+    {
+        lock (_gate)
+        {
+            if (_process is not null && !SafeHasExited(_process)) return;
+            if (!File.Exists(_exePath))
+            {
+                _phase = VoicePhase.Error;
+                _statusText = "DeskDive engine missing";
+                _detailText = _exePath;
+                return;
+            }
+
+            _logOffset = File.Exists(_sessionLogPath) ? new FileInfo(_sessionLogPath).Length : 0;
+            _phase = VoicePhase.Starting;
+            _statusText = "Connecting";
+            _detailText = "Starting Gemini 4 Live";
+            _lastReplyText = string.Empty;
+
+            var psi = new ProcessStartInfo
+            {
+                FileName = _exePath,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardInput = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                StandardInputEncoding = new UTF8Encoding(false),
+                StandardOutputEncoding = Encoding.UTF8,
+                StandardErrorEncoding = Encoding.UTF8
+            };
+            psi.ArgumentList.Add("run");
+            psi.ArgumentList.Add("--voice");
+            if (File.Exists(_configPath))
+            {
+                psi.ArgumentList.Add("--config");
+                psi.ArgumentList.Add(_configPath);
+            }
+            psi.Environment["DESKDIVE_NO_OVERLAY"] = "1";
+
+            try
+            {
+                var proc = new Process { StartInfo = psi, EnableRaisingEvents = true };
+                proc.OutputDataReceived += (_, e) => HandleConsoleLine(proc, e.Data);
+                proc.ErrorDataReceived += (_, e) => HandleConsoleLine(proc, e.Data);
+                proc.Exited += (_, _) =>
+                {
+                    lock (_gate)
+                    {
+                        if (_process == proc)
+                        {
+                            _process = null;
+                            if (_phase != VoicePhase.Error)
+                            {
+                                _phase = VoicePhase.Stopped;
+                                _statusText = "Opal ready";
+                                _detailText = "Gemini 4 Live · DeskDive Core (@lymvista)";
+                            }
+                        }
+                    }
+                };
+                proc.Start();
+                proc.BeginOutputReadLine();
+                proc.BeginErrorReadLine();
+                _process = proc;
+            }
+            catch (Exception ex)
+            {
+                _phase = VoicePhase.Error;
+                _statusText = "Start failed";
+                _detailText = Truncate(ex.Message, 44);
+            }
+        }
+    }
+
+    public void SendTextCommand(string command)
+    {
+        if (string.IsNullOrWhiteSpace(command)) return;
+        bool freshStart = false;
+        Process? target;
+        lock (_gate)
+        {
+            if (_process is null || SafeHasExited(_process)) { freshStart = true; Start(); }
+            target = _process;
+            if (target is not null)
+            {
+                _phase = VoicePhase.Executing;
+                _statusText = Truncate(command.Trim(), 32);
+                _detailText = freshStart ? "Starting Opal" : "Sent to Gemini 4 Live";
+            }
+        }
+        if (target is not null)
+        {
+            string trimmed = command.Trim();
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    if (freshStart) await Task.Delay(900).ConfigureAwait(false);
+                    if (!SafeHasExited(target))
+                    {
+                        await target.StandardInput.WriteLineAsync(trimmed).ConfigureAwait(false);
+                        await target.StandardInput.FlushAsync().ConfigureAwait(false);
+                    }
+                }
+                catch { }
+            });
+        }
+    }
+
+    public void Stop()
+    {
+        Process? procToKill;
+        lock (_gate)
+        {
+            procToKill = _process;
+            _process = null;
+            _phase = VoicePhase.Stopped;
+            _statusText = "Opal ready";
+            _detailText = "Gemini 4 Live · DeskDive Core (@lymvista)";
+        }
+        if (procToKill is not null)
+        {
+            _ = Task.Run(() =>
+            {
+                try
+                {
+                    if (!SafeHasExited(procToKill))
+                    {
+                        try { procToKill.StandardInput.WriteLine("quit"); procToKill.StandardInput.Flush(); } catch { }
+                        if (!procToKill.WaitForExit(500) && !SafeHasExited(procToKill))
+                            procToKill.Kill(entireProcessTree: false);
+                    }
+                }
+                catch { }
+                try { procToKill.Dispose(); } catch { }
+            });
+        }
+    }
+
+    public VoiceSnapshot Poll()
+    {
+        lock (_gate)
+        {
+            bool running = _process is not null && !SafeHasExited(_process);
+            if (!running)
+            {
+                _process = null;
+                if (_phase != VoicePhase.Error) _phase = VoicePhase.Stopped;
+                return new VoiceSnapshot(false, _phase, _statusText, _detailText, _lastReplyText);
+            }
+            PollSessionLogLocked();
+            if (_phase == VoicePhase.Speaking && (DateTime.UtcNow - _lastSpeakUtc) > TimeSpan.FromSeconds(25))
+            {
+                _phase = VoicePhase.Listening;
+                _statusText = "Listening";
+                _detailText = "Gemini 4 Live";
+            }
+            return new VoiceSnapshot(true, _phase, _statusText, _detailText, _lastReplyText);
+        }
+    }
+
+    private static bool SafeHasExited(Process p) { try { return p.HasExited; } catch { return true; } }
+
+    private void HandleConsoleLine(Process owner, string? line)
+    {
+        if (string.IsNullOrWhiteSpace(line)) return;
+        lock (_gate)
+        {
+            if (_process != owner) return;
+            string trimmed = line.Trim();
+            if (trimmed.Contains("Missing environment variable", StringComparison.OrdinalIgnoreCase) ||
+                trimmed.Contains("Error:", StringComparison.OrdinalIgnoreCase))
+            {
+                _phase = VoicePhase.Error; _statusText = "API key error"; _detailText = Truncate(trimmed, 46);
+            }
+            else if (string.Equals(trimmed, "Listening", StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(trimmed, "Running", StringComparison.OrdinalIgnoreCase))
+            {
+                if (_phase == VoicePhase.Starting)
+                {
+                    _phase = VoicePhase.Listening; _statusText = "Listening"; _detailText = "Gemini 4 Live";
+                }
+            }
+            else if (trimmed.StartsWith("[Antigravity", StringComparison.OrdinalIgnoreCase))
+            {
+                _phase = VoicePhase.Agent; _statusText = Truncate(trimmed, 34); _detailText = "Obsidian Vault / Web (Headless)";
+            }
+            else if (trimmed.StartsWith("[Skydive]", StringComparison.OrdinalIgnoreCase))
+            {
+                _phase = VoicePhase.Executing; _statusText = Truncate(trimmed["[Skydive]".Length..].Trim(), 34); _detailText = "Controlling desktop";
+            }
+        }
+    }
+
+    private void PollSessionLogLocked()
+    {
+        try
+        {
+            if (!File.Exists(_sessionLogPath)) return;
+            var fi = new FileInfo(_sessionLogPath);
+            if (fi.Length < _logOffset) _logOffset = 0;
+            if (fi.Length == _logOffset) return;
+
+            using var fs = new FileStream(_sessionLogPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            fs.Seek(_logOffset, SeekOrigin.Begin);
+            using var sr = new StreamReader(fs, Encoding.UTF8);
+            string chunk = sr.ReadToEnd();
+            _logOffset = fs.Position;
+
+            foreach (var raw in chunk.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+            {
+                string line = raw.Trim();
+                if (line.Length < 2 || line[0] != '{') continue;
+                try
+                {
+                    using var doc = JsonDocument.Parse(line);
+                    var root = doc.RootElement;
+                    string ev = root.TryGetProperty("event", out var eEl) ? eEl.GetString() ?? string.Empty : string.Empty;
+                    JsonElement payload = default;
+                    if (!root.TryGetProperty("details", out payload)) root.TryGetProperty("data", out payload);
+
+                    switch (ev)
+                    {
+                        case "gemini_live_ready":
+                            _phase = VoicePhase.Listening; _statusText = "Listening"; _detailText = "Gemini 4 Live";
+                            break;
+                        case "gemini_live_user_heard":
+                            string heard = GetStr(payload, "text");
+                            if (!string.IsNullOrWhiteSpace(heard)) { _phase = VoicePhase.Listening; _statusText = Truncate(heard.Trim(), 32); _detailText = "Understood · Gemini 4 Live"; }
+                            break;
+                        case "agent_bridge_start":
+                        case "antigravity_bridge_start":
+                            string agentLabel = GetStr(payload, "agent_label");
+                            if (string.IsNullOrWhiteSpace(agentLabel)) agentLabel = "Antigravity";
+                            string modelLabel = GetStr(payload, "model_label");
+                            string prompt = GetStr(payload, "prompt");
+                            if (string.IsNullOrWhiteSpace(prompt)) prompt = GetStr(payload, "query");
+                            _activeAgentLabel = agentLabel;
+                            _phase = VoicePhase.Agent;
+                            _statusText = string.IsNullOrWhiteSpace(prompt) ? $"Asking {agentLabel}" : Truncate(prompt, 30);
+                            _detailText = string.IsNullOrWhiteSpace(modelLabel) ? $"{agentLabel} (Headless)" : $"{agentLabel} · {modelLabel}";
+                            break;
+                        case "agent_bridge_complete":
+                        case "antigravity_bridge_complete":
+                            string doneAgent = GetStr(payload, "agent_label");
+                            if (string.IsNullOrWhiteSpace(doneAgent)) doneAgent = _activeAgentLabel;
+                            string reply = GetStr(payload, "reply");
+                            _phase = VoicePhase.Speaking; _lastSpeakUtc = DateTime.UtcNow;
+                            _statusText = "Speaking"; _detailText = $"{doneAgent} → Gemini 4 Live";
+                            if (!string.IsNullOrWhiteSpace(reply)) _lastReplyText = reply;
+                            break;
+                        case "skydive_task_start":
+                            string goal = GetStr(payload, "goal");
+                            _phase = VoicePhase.Executing;
+                            _statusText = string.IsNullOrWhiteSpace(goal) ? "Working on it" : Truncate(goal, 32);
+                            _detailText = "DeskDive Rust Control";
+                            break;
+                        case "skydive_fast_launch":
+                            string target = GetStr(payload, "target");
+                            _phase = VoicePhase.Executing; _statusText = $"Opening {Truncate(target, 24)}"; _detailText = "Fast-Launch < 15 ms";
+                            break;
+                        case "skydive_task_complete":
+                            _phase = VoicePhase.Speaking; _lastSpeakUtc = DateTime.UtcNow; _statusText = "Done"; _detailText = "Gemini 4 Live · replying";
+                            break;
+                        case "gemini_live_barge_in":
+                            _phase = VoicePhase.Listening; _statusText = "Interrupted · Listening"; _detailText = "Barge-in";
+                            break;
+                        case "gemini_live_stayed_silent":
+                            _phase = VoicePhase.Listening; _statusText = "Ignoring room talk"; _detailText = "Ambient Shield active";
+                            break;
+                        case "gemini_live_speaking":
+                            _phase = VoicePhase.Speaking; _lastSpeakUtc = DateTime.UtcNow; _statusText = "Speaking"; _detailText = "Side button to interrupt";
+                            break;
+                        case "manual_speech_interrupt":
+                            _phase = VoicePhase.Listening; _statusText = "Interrupted · Listening"; _detailText = "Gemini 4 Live · ready";
+                            break;
+                        case "gemini_live_turn_complete":
+                            string spoken = GetStr(payload, "spoken_reply");
+                            if (!string.IsNullOrWhiteSpace(spoken)) _lastReplyText = spoken.Trim();
+                            _phase = VoicePhase.Listening; _statusText = "Listening"; _detailText = "Gemini 4 Live";
+                            break;
+                        case "gemini_live_resumption_reset":
+                            _phase = VoicePhase.Starting; _statusText = "Reconnecting"; _detailText = "Session-Reset";
+                            break;
+                        case "takeover_cancel_to_listening":
+                            _phase = VoicePhase.Listening; _statusText = "Stopped · Listening"; _detailText = "You took over";
+                            break;
+                        case "brain_error":
+                        case "skydive_task_error":
+                            string errMsg = GetStr(payload, "error");
+                            _phase = VoicePhase.Error; _statusText = "Connection error";
+                            _detailText = string.IsNullOrWhiteSpace(errMsg) ? "Reconnecting" : Truncate(errMsg, 44);
+                            break;
+                    }
+                }
+                catch { }
+            }
+        }
+        catch { }
+    }
+
+    private static string GetStr(JsonElement obj, string prop) =>
+        obj.ValueKind == JsonValueKind.Object && obj.TryGetProperty(prop, out var el) && el.ValueKind == JsonValueKind.String
+            ? el.GetString() ?? string.Empty : string.Empty;
+
+    private static string Truncate(string text, int max) =>
+        string.IsNullOrEmpty(text) || text.Length <= max ? text : text[..(max - 1)].TrimEnd() + "…";
+
+    public void Dispose() => Stop();
+}

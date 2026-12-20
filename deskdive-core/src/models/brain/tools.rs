@@ -1,0 +1,1267 @@
+//! Only complete function calls become control updates. No partial text or
+//! provider-supplied sequence number can execute a desktop action.
+use std::time::Duration;
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::{BrainEvent, Ctx, ModelError};
+use crate::{
+    control::{Action, Envelope, Update},
+    desktop::{MouseButton, NormPoint, Rect},
+    models::Target,
+    overlay::OverlayShape,
+};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum FinishOnSuccess {
+    #[default]
+    Never,
+    OnExecuted,
+    OnConfirmed,
+}
+
+impl FinishOnSuccess {
+    fn for_tool(name: &str) -> Self {
+        match name {
+            "annotate" | "circle" | "box" | "arrow" | "label" | "clear" | "key" | "text"
+            | "move" => Self::OnExecuted,
+            "click" | "drag" | "scroll" => Self::OnConfirmed,
+            _ => Self::Never,
+        }
+    }
+}
+
+pub(super) fn declarations(motor: super::MotorMode) -> Vec<Value> {
+    let coordinate = json!({"type":"number", "minimum":0, "maximum":1});
+    let point = json!({
+        "type":"object",
+        "description":"Fraction of the screen from top left (0,0) to bottom right (1,1). Use [0,1] on each axis, never pixels or [0,1000].",
+        "properties":{"x":coordinate,"y":coordinate},"required":["x","y"]
+    });
+    let string = json!({"type":"string"});
+    let guidance = match motor {
+        super::MotorMode::Grounded => {
+            r#"Provide an object with a short query naming only the visible control label (2-4 words, e.g. Issues tab, without surrounding landmarks). A grounding model locates the target. Reserve point coordinates for explicit or unlabeled locations."#
+        }
+        super::MotorMode::Direct => {
+            r#"Use {"point":{"x":0.75,"y":0.2}} with normalized screen coordinates for a clearly visible target. Text grounding is unavailable."#
+        }
+        super::MotorMode::Unspecified => {
+            r#"Choose exactly one. Prefer {"point":{"x":0.75,"y":0.2}} for visible controls. Use {"query":"button label"} only with a grounding model."#
+        }
+    };
+    let target = if motor == super::MotorMode::Direct {
+        json!({
+            "type":"object",
+            "description":format!("{guidance} If the requested control is absent, obscured or ambiguous, explain that without acting. Never guess its position."),
+            "properties":{"point":point},
+            "required":["point"]
+        })
+    } else {
+        json!({
+            "type":"object",
+            "description":format!("{guidance} If the requested control is absent, obscured or ambiguous, explain that without acting. Never guess its position."),
+            "properties":{"query":string,"point":point}
+        })
+    };
+    let signed = json!({"type":"integer","minimum":i32::MIN,"maximum":i32::MAX});
+    let size = json!({"type":"integer","minimum":1,"maximum":u32::MAX});
+    let rect = json!({
+        "type":"object",
+        "properties":{
+            "x":signed, "y":signed, "width":size, "height":size
+        },
+        "required":["x","y","width","height"]
+    });
+    let function = |name: &str, description: &str, properties: Value, required: &[&str]| {
+        json!({"name":name,"description":description,"parameters":{
+            "type":"object","properties":properties,"required":required
+        }})
+    };
+    let drawing = |description: &str| {
+        format!(
+            "{description} Use at most one drawing tool call per turn. Use annotate for up to 16 shapes in one update."
+        )
+    };
+    vec![
+        function(
+            "move",
+            "Hover the pointer without clicking. Do not call move before click, drag, or scroll.",
+            json!({"target":target}),
+            &["target"],
+        ),
+        function(
+            "click",
+            "Move the pointer to a target and click it (defaults to one left click; no separate move call needed). After clicking, inspect the updated screenshot: if the requested change is now visible (even if verification reports uncertain), finish by replying briefly with no tool calls instead of clicking again.",
+            json!({"target":target,
+            "button":{"type":"string","enum":["left","middle","right"]},"count":{"type":"integer","minimum":1,"maximum":u8::MAX}}),
+            &["target"],
+        ),
+        function(
+            "drag",
+            "Drag from one target to another. After acting, inspect the updated screenshot before repeating.",
+            json!({"from":target,"to":target}),
+            &["from", "to"],
+        ),
+        function(
+            "scroll",
+            "Scroll in whole mouse-wheel ticks. Positive scrolls up, negative scrolls down. Use 3 ticks for a small scroll or 8 for approximately one page. Use 1 to 20 ticks in either direction. Never use pixel distances. Inspect the updated screenshot before repeating.",
+            json!({"target":target,"delta":{"type":"integer","minimum":-20,"maximum":20}}),
+            &["target", "delta"],
+        ),
+        function(
+            "key",
+            r#"Press a key chord. Supply separate key names, e.g. ["Ctrl","L"]."#,
+            json!({"chord":{"type":"array","items":string}}),
+            &["chord"],
+        ),
+        function("text", "Type text", json!({"text":string}), &["text"]),
+        function(
+            "inspect",
+            "Inspect the screen or target",
+            json!({"target":target}),
+            &[],
+        ),
+        function(
+            "wait",
+            "Wait for a whole number of milliseconds",
+            json!({"ms":{"type":"integer","minimum":0}}),
+            &["ms"],
+        ),
+        function(
+            "stop",
+            "Shut down and exit the DeskDive assistant session immediately. Never call stop to complete a normal user request; finish by responding to the user with no tool calls instead.",
+            json!({}),
+            &[],
+        ),
+        function(
+            "circle",
+            &drawing("Draw a circle at a point in [0,1] with radius_px > 0."),
+            json!({"center":point,"radius_px":{"type":"number","description":"Radius in pixels, greater than zero."}}),
+            &["center", "radius_px"],
+        ),
+        function(
+            "box",
+            &drawing("Outline a rectangle in desktop pixels."),
+            json!({"bounds":rect}),
+            &["bounds"],
+        ),
+        function(
+            "arrow",
+            &drawing("Draw an arrow between points in [0,1]."),
+            json!({"from":point,"to":point}),
+            &["from", "to"],
+        ),
+        function(
+            "label",
+            &drawing("Place a text label at a point in [0,1]."),
+            json!({"at":point,"text":string}),
+            &["at", "text"],
+        ),
+        function(
+            "annotate",
+            "Draw up to 16 shapes in one update. Use at most one drawing tool call per turn. Points use [0,1], boxes use desktop pixels, and radius_px > 0.",
+            json!({"shapes":{
+                "type":"array",
+                "description":"1 to 16 overlay shapes; each item supplies one of circle, box, arrow, or label.",
+                "items":{"type":"object","properties":{
+                    "circle":{"type":"object","properties":{
+                        "center":point,"radius_px":{"type":"number"}
+                    },"required":["center","radius_px"]},
+                    "box":{"type":"object","properties":{"bounds":rect},"required":["bounds"]},
+                    "arrow":{"type":"object","properties":{"from":point,"to":point},"required":["from","to"]},
+                    "label":{"type":"object","properties":{"at":point,"text":string},"required":["at","text"]}
+                }}
+            }}),
+            &["shapes"],
+        ),
+        function("clear", &drawing("Clear the annotations."), json!({}), &[]),
+        function(
+            "semantic_action",
+            "Request a native action such as focus_window, launch_app, open_url, take_screenshot (target=\"window\" or \"screen\" — saves PNG and copies to clipboard for Ctrl+V) or clipboard_paste. Use click or key to minimize or close a window.",
+            json!({
+                "intent":string,
+                "target":{"type":"string","description":"Plain text such as a window title, application name, URL or paste content."},
+                "expected_effect":{"type":"string","description":"Describe the expected change for verification."}
+            }),
+            &["intent", "target", "expected_effect"],
+        ),
+    ]
+}
+
+pub(super) fn chat_declarations(motor: super::MotorMode) -> Vec<Value> {
+    let mut tools = declarations(motor);
+    for tool in &mut tools {
+        if FinishOnSuccess::for_tool(tool["name"].as_str().unwrap_or_default())
+            != FinishOnSuccess::Never
+        {
+            tool["parameters"]["properties"]["finish_on_success"] = json!({
+                "type":"boolean",
+                "description":"Set true when this single action completes the user's request and no further step or written answer is needed."
+            });
+        }
+    }
+    tools
+}
+
+/// Native freehand & geometric drawing tool for Gemini Skydive mode:
+/// draws smooth aspect-corrected circles, arcs, rectangles, and freehand polylines
+/// directly with the active brush in Paint / Whiteboard / Canvas apps in ONE call.
+pub(super) fn gemini_draw_declaration() -> Value {
+    json!({
+        "name": "draw",
+        "description": "Draw one or more smooth continuous mouse strokes directly on the open canvas (MS Paint, Whiteboard, Excalidraw, etc.) using the currently active brush. Supports aspect-ratio-corrected circles, curved arcs (for smiles/curves), rectangles, and freehand polylines. All coordinates can be in [0,1] or [0,1000] (0=top/left, 1000=bottom/right). Use ONE draw call containing all strokes for a complete drawing (e.g. stick figure with circular head, eyes, smile arc, torso, arms, legs) without hunting tiny toolbar shape icons.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "strokes": {
+                    "type": "array",
+                    "description": "Ordered list of strokes to draw continuously (1 to 24 strokes). Each item specifies ONE of: circle, arc, rect, or points.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "circle": {
+                                "type": "object",
+                                "description": "Smooth geometrically round circle (automatically aspect-ratio corrected for ultrawide monitors). r is vertical radius fraction (e.g. 0.055 or 55 in 0..1000).",
+                                "properties": {
+                                    "cx": {"type": "number"},
+                                    "cy": {"type": "number"},
+                                    "r": {"type": "number"}
+                                },
+                                "required": ["cx", "cy", "r"]
+                            },
+                            "arc": {
+                                "type": "object",
+                                "description": "Smooth curved arc (e.g. smile: start_deg=25, end_deg=155 where 0=right, 90=down, 180=left, 270=up).",
+                                "properties": {
+                                    "cx": {"type": "number"},
+                                    "cy": {"type": "number"},
+                                    "r": {"type": "number"},
+                                    "start_deg": {"type": "number"},
+                                    "end_deg": {"type": "number"}
+                                },
+                                "required": ["cx", "cy", "r", "start_deg", "end_deg"]
+                            },
+                            "rect": {
+                                "type": "object",
+                                "description": "Closed rectangle from top-left (x,y) with width w and height h.",
+                                "properties": {
+                                    "x": {"type": "number"},
+                                    "y": {"type": "number"},
+                                    "w": {"type": "number"},
+                                    "h": {"type": "number"}
+                                },
+                                "required": ["x", "y", "w", "h"]
+                            },
+                            "points": {
+                                "type": "array",
+                                "description": "Polyline of 2+ [x, y] points connected continuously (e.g. [[0.5, 0.4], [0.5, 0.6]]).",
+                                "items": {
+                                    "type": "array",
+                                    "items": {"type": "number"}
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            "required": ["strokes"]
+        }
+    })
+}
+
+fn norm_scalar(v: f64) -> f64 {
+    let scaled = if v > 1.0 && v <= 1000.0 {
+        v / 1000.0
+    } else {
+        v
+    };
+    scaled.clamp(0.0, 1.0)
+}
+
+/// Expand high-level `circle`, `arc`, `rect`, and `[x, y]` strokes inside a `draw` tool call
+/// into aspect-ratio-corrected normalized `[{"x": ..., "y": ...}]` stroke polylines.
+pub(super) fn normalize_gemini_draw(args: &mut Value, aspect_ratio: f64) {
+    let aspect = if aspect_ratio.is_finite() && aspect_ratio > 0.25 {
+        aspect_ratio
+    } else {
+        16.0 / 9.0
+    };
+    let Some(raw_strokes) = args.get("strokes").and_then(Value::as_array) else {
+        return;
+    };
+    let mut normalized_strokes: Vec<Value> = Vec::with_capacity(raw_strokes.len());
+    for item in raw_strokes.iter().take(24) {
+        if let Some(arr) = item.as_array() {
+            let pts = parse_raw_points(arr);
+            if !pts.is_empty() {
+                normalized_strokes.push(Value::Array(pts));
+            }
+            continue;
+        }
+        let Some(obj) = item.as_object() else {
+            continue;
+        };
+        if let Some(c) = obj.get("circle").and_then(Value::as_object)
+            && let (Some(cx), Some(cy), Some(r)) = (
+                c.get("cx").and_then(Value::as_f64),
+                c.get("cy").and_then(Value::as_f64),
+                c.get("r").and_then(Value::as_f64),
+            )
+        {
+            let cx = norm_scalar(cx);
+            let cy = norm_scalar(cy);
+            let ry = norm_scalar(r).max(0.002);
+            let rx = (ry / aspect).max(0.001);
+            let segments = if ry < 0.015 { 10 } else { 28 };
+            let mut pts = Vec::with_capacity(segments + 1);
+            for i in 0..=segments {
+                let theta = std::f64::consts::TAU * (i as f64 / segments as f64);
+                pts.push(json!({
+                    "x": (cx + rx * theta.cos()).clamp(0.0, 1.0),
+                    "y": (cy + ry * theta.sin()).clamp(0.0, 1.0),
+                }));
+            }
+            normalized_strokes.push(Value::Array(pts));
+        } else if let Some(a) = obj.get("arc").and_then(Value::as_object)
+            && let (Some(cx), Some(cy), Some(r), Some(s_deg), Some(e_deg)) = (
+                a.get("cx").and_then(Value::as_f64),
+                a.get("cy").and_then(Value::as_f64),
+                a.get("r").and_then(Value::as_f64),
+                a.get("start_deg").and_then(Value::as_f64),
+                a.get("end_deg").and_then(Value::as_f64),
+            )
+        {
+            let cx = norm_scalar(cx);
+            let cy = norm_scalar(cy);
+            let ry = norm_scalar(r).max(0.002);
+            let rx = (ry / aspect).max(0.001);
+            let segments = 14usize;
+            let mut pts = Vec::with_capacity(segments + 1);
+            for i in 0..=segments {
+                let deg = s_deg + (e_deg - s_deg) * (i as f64 / segments as f64);
+                let rad = deg.to_radians();
+                pts.push(json!({
+                    "x": (cx + rx * rad.cos()).clamp(0.0, 1.0),
+                    "y": (cy + ry * rad.sin()).clamp(0.0, 1.0),
+                }));
+            }
+            normalized_strokes.push(Value::Array(pts));
+        } else if let Some(r) = obj.get("rect").and_then(Value::as_object)
+            && let (Some(x), Some(y), Some(w), Some(h)) = (
+                r.get("x").and_then(Value::as_f64),
+                r.get("y").and_then(Value::as_f64),
+                r.get("w").and_then(Value::as_f64),
+                r.get("h").and_then(Value::as_f64),
+            )
+        {
+            let x0 = norm_scalar(x);
+            let y0 = norm_scalar(y);
+            let x1 = (x0 + norm_scalar(w)).clamp(0.0, 1.0);
+            let y1 = (y0 + norm_scalar(h)).clamp(0.0, 1.0);
+            normalized_strokes.push(json!([
+                {"x": x0, "y": y0},
+                {"x": x1, "y": y0},
+                {"x": x1, "y": y1},
+                {"x": x0, "y": y1},
+                {"x": x0, "y": y0},
+            ]));
+        } else if let Some(pts_arr) = obj.get("points").and_then(Value::as_array) {
+            let pts = parse_raw_points(pts_arr);
+            if !pts.is_empty() {
+                normalized_strokes.push(Value::Array(pts));
+            }
+        }
+    }
+    if let Some(obj) = args.as_object_mut() {
+        obj.insert("strokes".into(), Value::Array(normalized_strokes));
+    }
+}
+
+fn parse_raw_points(arr: &[Value]) -> Vec<Value> {
+    let mut out = Vec::with_capacity(arr.len());
+    for pt in arr {
+        if let Some([x, y]) = pt.as_array().map(Vec::as_slice)
+            && let (Some(xf), Some(yf)) = (x.as_f64(), y.as_f64())
+        {
+            out.push(json!({"x": norm_scalar(xf), "y": norm_scalar(yf)}));
+        } else if let Some(o) = pt.as_object()
+            && let (Some(xf), Some(yf)) = (
+                o.get("x").and_then(Value::as_f64),
+                o.get("y").and_then(Value::as_f64),
+            )
+        {
+            out.push(json!({"x": norm_scalar(xf), "y": norm_scalar(yf)}));
+        }
+    }
+    out
+}
+
+/// High-level tool declarations for Skydive Voice Mode (Gemini Live):
+/// Live focuses on natural real-time conversation + instant screen reading,
+/// while delegating all desktop UI control to the autonomous visual reasoning executor.
+pub(super) fn skydive_live_declarations() -> Vec<Value> {
+    vec![
+        json!({
+            "name": "desktop_task",
+            "description": "Execute any action or multi-step workflow on the user's Windows 11 desktop: opening/focusing apps or URLs, DRAWING in MS Paint / Canvas (has a native multi-stroke `draw` tool for portraits, figures, sketches, shapes — NEVER refuse drawing!), downloading files, editing/colorgrading in Photoshop/Camera Raw, clicking buttons/menus/tabs, typing, searching, sending messages, or taking screenshots. CRITICAL: Pass EVERY SINGLE STEP the user asked for verbatim into `goal` (never drop drawing/colorgrading/editing/sending steps!). Report back ONLY what the returned report confirms was actually done.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "goal": {
+                        "type": "string",
+                        "description": "The complete user goal to perform on the desktop, including exact app names, search terms, URLs, or contact names mentioned by the user."
+                    }
+                },
+                "required": ["goal"]
+            }
+        }),
+        json!({
+            "name": "run_agent",
+            "description": "Run a locally installed agentic CLI completely headlessly in the background (NO terminal window, NO terminal tabs!) on the user's existing subscription: supports Antigravity (`antigravity` / `agy` — full Obsidian Second Brain Vault, Gmail, Calendar, web search), Claude Code (`claude_code` / `claude`), OpenAI Codex (`codex`), and Gemini CLI (`gemini_cli`). Use this for coding, debugging, editing repos, git, Obsidian Vault lookups, emails, school/notes, and live web/X research. NEVER open a terminal window to run claude, codex, or agy — always call `run_agent` internally.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "prompt": {
+                        "type": "string",
+                        "description": "The complete task, coding instruction, Obsidian Vault lookup, or web research query to pass to the local agent."
+                    },
+                    "agent": {
+                        "type": "string",
+                        "enum": ["auto", "antigravity", "claude_code", "codex", "gemini_cli"],
+                        "description": "Which local agent to invoke. Use 'auto' (default) to pick the best installed agent, or specify 'antigravity', 'claude_code', 'codex', or 'gemini_cli' when the user names one."
+                    },
+                    "mode": {
+                        "type": "string",
+                        "enum": ["deep", "quick"],
+                        "description": "Use 'deep' (default, e.g. Gemini Helium Medium / standard effort) for Obsidian Vault, web research, coding, or multi-step tasks; use 'quick' (e.g. Gemini 4 Hydrogen Low / low effort) for short fast questions."
+                    },
+                    "cwd": {
+                        "type": "string",
+                        "description": "Optional absolute working directory path for coding/repo tasks (e.g. C:\\Users\\Simon\\project)."
+                    }
+                },
+                "required": ["prompt"]
+            }
+        }),
+        json!({
+            "name": "stay_silent",
+            "description": "Stay 100% silent without speaking a single word or sound. Call this IMMEDIATELY whenever heard speech is NOT addressed to you — for example: the user is talking to a friend, colleague, family member, or Discord teammate; background YouTube/Twitch/TV/music audio; muttering or thinking aloud to themselves; or ambient room chatter.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "reason": {
+                        "type": "string",
+                        "enum": ["side_conversation", "background_media", "self_talk", "noise"],
+                        "description": "Why this speech was not directed at you."
+                    }
+                },
+                "required": ["reason"]
+            }
+        }),
+        json!({
+            "name": "clear",
+            "description": "Clear any annotations currently drawn on the screen overlay.",
+            "parameters": {"type": "object", "properties": {}, "required": []}
+        }),
+        json!({
+            "name": "stop",
+            "description": "Shut down and exit the DeskDive assistant session immediately. Never call stop for a normal user request.",
+            "parameters": {"type": "object", "properties": {}, "required": []}
+        }),
+    ]
+}
+
+pub(super) fn chat_update(
+    name: &str,
+    args: Value,
+) -> Result<(Update, FinishOnSuccess), ModelError> {
+    let finish = match args.get("finish_on_success") {
+        None | Some(Value::Null | Value::Bool(false)) => FinishOnSuccess::Never,
+        Some(Value::Bool(true)) => FinishOnSuccess::for_tool(name),
+        Some(_) => {
+            let err = invalid("finish_on_success must be a boolean");
+            warn_rejected(name, &args, &err);
+            return Err(err);
+        }
+    };
+    Ok((update(name, args)?, finish))
+}
+
+fn normalize_point_obj(point: &mut Value) {
+    if let Some([x, y]) = point.as_array().map(Vec::as_slice)
+        && let (Some(xf), Some(yf)) = (x.as_f64(), y.as_f64())
+    {
+        *point = json!({"x": xf, "y": yf});
+    }
+    let Some(obj) = point.as_object_mut() else {
+        return;
+    };
+    let x = obj.get("x").and_then(Value::as_f64);
+    let y = obj.get("y").and_then(Value::as_f64);
+    if let (Some(mut xf), Some(mut yf)) = (x, y) {
+        if (xf > 1.0 || yf > 1.0) && xf <= 1000.0 && yf <= 1000.0 && xf >= 0.0 && yf >= 0.0 {
+            xf /= 1000.0;
+            yf /= 1000.0;
+        }
+        if (-0.02..0.0).contains(&xf) {
+            xf = 0.0;
+        } else if (1.0..=1.02).contains(&xf) {
+            xf = 1.0;
+        }
+        if (-0.02..0.0).contains(&yf) {
+            yf = 0.0;
+        } else if (1.0..=1.02).contains(&yf) {
+            yf = 1.0;
+        }
+        obj.insert("x".into(), json!(xf));
+        obj.insert("y".into(), json!(yf));
+    }
+}
+
+fn box2d_to_point(arr: &[Value]) -> Option<Value> {
+    if arr.len() != 4 {
+        return None;
+    }
+    let vals: Vec<f64> = arr.iter().map(Value::as_f64).collect::<Option<Vec<_>>>()?;
+    let [ymin, xmin, ymax, xmax] = [vals[0], vals[1], vals[2], vals[3]];
+    if ![ymin, xmin, ymax, xmax]
+        .into_iter()
+        .all(|n| n.is_finite() && (-10.0..=1010.0).contains(&n))
+    {
+        return None;
+    }
+    let scale = if ymin > 1.0 || xmin > 1.0 || ymax > 1.0 || xmax > 1.0 {
+        1000.0
+    } else {
+        1.0
+    };
+    let x = ((xmin + xmax) * 0.5 / scale).clamp(0.0, 1.0);
+    let y = ((ymin + ymax) * 0.5 / scale).clamp(0.0, 1.0);
+    Some(json!({"x": x, "y": y}))
+}
+
+fn normalize_target_obj(target: &mut Value) {
+    if let Some(text) = target.as_str() {
+        let trimmed = text.trim();
+        if !trimmed.is_empty() {
+            *target = json!({"query": trimmed});
+        }
+        return;
+    }
+    if target.is_array() {
+        if let Some(arr) = target.as_array()
+            && arr.len() == 4
+            && let Some(pt) = box2d_to_point(arr)
+        {
+            *target = json!({"point": pt});
+            return;
+        }
+        let mut p = target.take();
+        normalize_point_obj(&mut p);
+        if p.is_object() {
+            *target = json!({"point": p});
+        }
+        return;
+    }
+    if let Some(obj) = target.as_object()
+        && let Some(box_arr) = obj.get("box_2d").and_then(Value::as_array)
+        && let Some(pt) = box2d_to_point(box_arr)
+    {
+        *target = json!({"point": pt});
+        return;
+    }
+    if let Some(obj) = target.as_object()
+        && obj.contains_key("x")
+        && obj.contains_key("y")
+        && !obj.contains_key("point")
+    {
+        let mut p = target.take();
+        normalize_point_obj(&mut p);
+        *target = json!({"point": p});
+        return;
+    }
+    if let Some(obj) = target.as_object_mut()
+        && let Some(p) = obj.get_mut("point")
+    {
+        normalize_point_obj(p);
+    }
+}
+
+/// Normalize common Gemini tool-call conventions (such as [0, 1000] vision
+/// coordinates, pixel scroll deltas, or string key chords) before strict validation.
+pub(super) fn normalize_gemini_call(name: &str, args: &mut Value) {
+    let Some(obj) = args.as_object_mut() else {
+        return;
+    };
+    // Support top-level `box_2d: [ymin, xmin, ymax, xmax]` directly on pointer tools for 0ms grounding.
+    if matches!(name, "click" | "move" | "scroll" | "inspect")
+        && !obj.contains_key("target")
+        && let Some(box_arr) = obj.remove("box_2d")
+        && let Some(arr) = box_arr.as_array()
+        && let Some(pt) = box2d_to_point(arr)
+    {
+        obj.insert("target".into(), json!({"point": pt}));
+    }
+    for key in ["target", "from", "to"] {
+        if let Some(v) = obj.get_mut(key) {
+            if matches!(name, "arrow") {
+                normalize_point_obj(v);
+            } else if !matches!(name, "semantic_action") {
+                normalize_target_obj(v);
+            }
+        }
+    }
+    for key in ["center", "at"] {
+        if let Some(v) = obj.get_mut(key) {
+            normalize_point_obj(v);
+        }
+    }
+    if name == "click"
+        && let Some(btn) = obj.get("button").and_then(Value::as_str)
+    {
+        let lower = btn.trim().to_ascii_lowercase();
+        if matches!(lower.as_str(), "left" | "middle" | "right") {
+            obj.insert("button".into(), json!(lower));
+        }
+    }
+    if name == "scroll"
+        && let Some(d) = obj.get("delta").and_then(Value::as_f64)
+        && d.is_finite()
+    {
+        let ticks = if d.abs() > 20.0 {
+            (d / 40.0).round() as i32
+        } else {
+            d.round() as i32
+        };
+        let clamped = if ticks == 0 {
+            if d < 0.0 { -3 } else { 3 }
+        } else {
+            ticks.clamp(-20, 20)
+        };
+        obj.insert("delta".into(), json!(clamped));
+    }
+    if name == "key"
+        && let Some(chord) = obj.get("chord").and_then(Value::as_str)
+    {
+        let parts: Vec<Value> = chord
+            .split('+')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| json!(s))
+            .collect();
+        if !parts.is_empty() {
+            obj.insert("chord".into(), Value::Array(parts));
+        }
+    }
+    if name == "annotate"
+        && let Some(shapes) = obj.get_mut("shapes").and_then(Value::as_array_mut)
+    {
+        for shape in shapes {
+            if let Some(sobj) = shape.as_object_mut() {
+                if let Some(circle) = sobj.get_mut("circle").and_then(Value::as_object_mut)
+                    && let Some(c) = circle.get_mut("center")
+                {
+                    normalize_point_obj(c);
+                }
+                if let Some(arrow) = sobj.get_mut("arrow").and_then(Value::as_object_mut) {
+                    for endpoint in ["from", "to"] {
+                        if let Some(p) = arrow.get_mut(endpoint) {
+                            normalize_point_obj(p);
+                        }
+                    }
+                }
+                if let Some(label) = sobj.get_mut("label").and_then(Value::as_object_mut)
+                    && let Some(at) = label.get_mut("at")
+                {
+                    normalize_point_obj(at);
+                }
+            }
+        }
+    }
+}
+
+// Only declared field names and numbers in numeric fields are safe to show.
+// The schema also bounds recursion and output size regardless of the payload.
+fn sanitized(args: &Value, schema: &Value) -> Value {
+    match args {
+        Value::Object(fields) => {
+            let mut summary = serde_json::Map::new();
+            if let Some(properties) = schema["properties"].as_object() {
+                for (key, property) in properties {
+                    if let Some(value) = fields.get(key) {
+                        summary.insert(key.clone(), sanitized(value, property));
+                    }
+                }
+            }
+            if fields.len() > summary.len() {
+                summary.insert("extra_fields".into(), json!(fields.len() - summary.len()));
+            }
+            Value::Object(summary)
+        }
+        Value::Number(_) if matches!(schema["type"].as_str(), Some("number" | "integer")) => {
+            args.clone()
+        }
+        Value::Number(_) => json!("<number>"),
+        Value::String(_) => json!("<string>"),
+        Value::Array(items) => json!({"items":items.len()}),
+        Value::Bool(_) | Value::Null => args.clone(),
+    }
+}
+
+pub(super) fn warn_rejected(name: &str, args: &Value, error: &ModelError) {
+    let tool = declarations(super::MotorMode::Unspecified)
+        .into_iter()
+        .find(|tool| tool["name"] == name)
+        .unwrap_or_default();
+    tracing::warn!(
+        tool = tool["name"].as_str().unwrap_or("<unknown>"),
+        reason = %error,
+        args = %sanitized(args, &tool["parameters"]),
+        "Rejected desktop tool call"
+    );
+}
+
+pub(super) fn update(name: &str, args: Value) -> Result<Update, ModelError> {
+    parse(name, &args)
+        .and_then(validated)
+        .inspect_err(|error| warn_rejected(name, &args, error))
+}
+
+fn invalid(message: impl Into<String>) -> ModelError {
+    ModelError::Protocol(message.into())
+}
+
+// Live can encode an integer as 1.0. Never round fractional values or
+// saturate a conversion. Keep native JSON integers at their full precision.
+fn integer<T: TryFrom<i128>>(value: &Value, expected: &str) -> Result<T, ModelError> {
+    value
+        .as_number()
+        .and_then(|n| {
+            n.as_i128().or_else(|| {
+                let f = n.as_f64()?;
+                (f.fract() == 0.0 && f.abs() < (1u64 << 53) as f64).then_some(f as i128)
+            })
+        })
+        .and_then(|n| T::try_from(n).ok())
+        .ok_or_else(|| invalid(expected))
+}
+
+fn point(value: &Value, field: &str) -> Result<NormPoint, ModelError> {
+    let axis = |key: &str| {
+        value[key]
+            .as_f64()
+            .ok_or_else(|| invalid(format!("{field}.{key} must be a number in [0,1]")))
+    };
+    Ok(NormPoint {
+        x: axis("x")?,
+        y: axis("y")?,
+    })
+}
+
+fn rect(value: &Value, field: &str) -> Result<Rect, ModelError> {
+    Ok(Rect {
+        x: integer(
+            &value["x"],
+            &format!("{field}.x must be a signed 32-bit pixel coordinate"),
+        )?,
+        y: integer(
+            &value["y"],
+            &format!("{field}.y must be a signed 32-bit pixel coordinate"),
+        )?,
+        width: integer(
+            &value["width"],
+            &format!("{field}.width must be a positive 32-bit integer in pixels"),
+        )?,
+        height: integer(
+            &value["height"],
+            &format!("{field}.height must be a positive 32-bit integer in pixels"),
+        )?,
+    })
+}
+
+fn overlay_shape(value: &Value, index: usize) -> Result<OverlayShape, ModelError> {
+    let prefix = format!("shapes[{index}]");
+    let Some(entries) = value.as_object().filter(|entries| entries.len() == 1) else {
+        return Err(invalid(format!(
+            "{prefix} must be an object specifying exactly one of circle, box, arrow or label"
+        )));
+    };
+    let (kind, body) = entries.iter().next().expect("checked len == 1");
+    let kind = match kind.as_str() {
+        "circle" | "box" | "arrow" | "label" => kind.as_str(),
+        _ => {
+            return Err(invalid(format!(
+                "{prefix} must specify one of circle, box, arrow or label"
+            )));
+        }
+    };
+    if !body.is_object() {
+        return Err(invalid(format!("{prefix}.{kind} must be a JSON object")));
+    }
+    match kind {
+        "circle" => Ok(OverlayShape::Circle {
+            center: point(&body["center"], &format!("{prefix}.circle.center"))?,
+            radius_px: body["radius_px"].as_f64().ok_or_else(|| {
+                invalid(format!(
+                    "{prefix}.circle.radius_px must be a positive number in pixels"
+                ))
+            })?,
+        }),
+        "box" => Ok(OverlayShape::Box {
+            bounds: rect(&body["bounds"], &format!("{prefix}.box.bounds"))?,
+        }),
+        "arrow" => Ok(OverlayShape::Arrow {
+            from: point(&body["from"], &format!("{prefix}.arrow.from"))?,
+            to: point(&body["to"], &format!("{prefix}.arrow.to"))?,
+        }),
+        "label" => Ok(OverlayShape::Label {
+            at: point(&body["at"], &format!("{prefix}.label.at"))?,
+            text: body["text"]
+                .as_str()
+                .map(String::from)
+                .ok_or_else(|| invalid(format!("{prefix}.label.text must be a string")))?,
+        }),
+        _ => Err(invalid(format!(
+            "{prefix} must specify one of circle, box, arrow or label"
+        ))),
+    }
+}
+
+fn target(value: &Value, field: &str) -> Result<Target, ModelError> {
+    if let Some(query) = value.as_str() {
+        let trimmed = query.trim();
+        let stripped = trimmed
+            .get(..6)
+            .filter(|prefix| prefix.eq_ignore_ascii_case("query:"))
+            .map(|_| trimmed[6..].trim())
+            .filter(|rest| !rest.is_empty());
+        return Ok(Target::Query(stripped.unwrap_or(query).into()));
+    }
+    if let Some(fields) = value.as_object().filter(|fields| fields.len() == 1) {
+        if let Some(query) = fields.get("query").and_then(Value::as_str) {
+            return Ok(Target::Query(query.into()));
+        }
+        if let Some(p) = fields.get("point") {
+            return point(p, &format!("{field}.point")).map(Target::Point);
+        }
+    }
+    Err(invalid(format!(
+        r#"{field} must contain exactly one of {{"query":"label"}} or {{"point":{{"x":0.5,"y":0.5}}}} with coordinates in [0,1]"#
+    )))
+}
+
+fn parse(name: &str, args: &Value) -> Result<Update, ModelError> {
+    if !args.is_object() {
+        return Err(invalid("Tool arguments must be a JSON object"));
+    }
+    let string = |key: &str| {
+        args[key]
+            .as_str()
+            .map(String::from)
+            .ok_or_else(|| invalid(format!("{key} must be a string")))
+    };
+    let action = match name {
+        "annotate" => {
+            let shapes = match args.get("shapes") {
+                Some(Value::Array(shapes)) if !shapes.is_empty() && shapes.len() <= 16 => shapes,
+                _ => {
+                    return Err(invalid(
+                        "shapes must contain a non-empty array of 1 to 16 overlay shapes",
+                    ));
+                }
+            };
+            let changes = shapes
+                .iter()
+                .enumerate()
+                .map(|(i, shape)| overlay_shape(shape, i))
+                .collect::<Result<Vec<_>, _>>()?;
+            return Ok(Update::SceneDelta {
+                base_revision: 0,
+                changes,
+            });
+        }
+        "semantic_action" => {
+            return Ok(Update::SemanticAction {
+                intent: string("intent")?,
+                target: string("target")?,
+                expected_effect: string("expected_effect")?,
+            });
+        }
+        "text" => Action::Text(string("text")?),
+        "wait" => Action::Wait(Duration::from_millis(integer(
+            &args["ms"],
+            "ms must be a nonnegative integer in milliseconds",
+        )?)),
+        "stop" => Action::Stop,
+        "clear" => Action::Clear,
+        "move" => Action::Move {
+            target: target(&args["target"], "target")?,
+        },
+        "click" => Action::Click {
+            target: target(&args["target"], "target")?,
+            button: match args.get("button") {
+                None | Some(Value::Null) => MouseButton::Left,
+                Some(value) => match value.as_str() {
+                    Some("left") => MouseButton::Left,
+                    Some("middle") => MouseButton::Middle,
+                    Some("right") => MouseButton::Right,
+                    _ => return Err(invalid("button must be left, middle or right")),
+                },
+            },
+            count: match args.get("count") {
+                None | Some(Value::Null) => 1,
+                Some(n) => integer(n, "count must be an integer in [1,255]")?,
+            },
+        },
+        "drag" => Action::Drag {
+            from: target(&args["from"], "from")?,
+            to: target(&args["to"], "to")?,
+        },
+        "draw" => {
+            let raw = args
+                .get("strokes")
+                .and_then(Value::as_array)
+                .filter(|s| !s.is_empty() && s.len() <= 24)
+                .ok_or_else(|| invalid("strokes must be a non-empty array of 1 to 24 strokes"))?;
+            let mut strokes = Vec::with_capacity(raw.len());
+            for (si, stroke_val) in raw.iter().enumerate() {
+                let pts = stroke_val
+                    .as_array()
+                    .filter(|p| !p.is_empty())
+                    .ok_or_else(|| {
+                        invalid(format!("strokes[{si}] must be a non-empty point array"))
+                    })?;
+                let parsed = pts
+                    .iter()
+                    .enumerate()
+                    .map(|(pi, pt)| point(pt, &format!("strokes[{si}][{pi}]")))
+                    .collect::<Result<Vec<_>, _>>()?;
+                strokes.push(parsed);
+            }
+            Action::Draw { strokes }
+        }
+        "scroll" => Action::Scroll {
+            target: target(&args["target"], "target")?,
+            delta: integer(&args["delta"], "delta must be a signed 32-bit integer")?,
+        },
+        "key" => Action::Key {
+            chord: Vec::<String>::deserialize(&args["chord"]).map_err(|_| {
+                invalid(r#"chord must be an array of key names, e.g. ["Ctrl","L"]"#)
+            })?,
+        },
+        "inspect" => Action::Inspect {
+            target: args
+                .get("target")
+                .filter(|v| !v.is_null())
+                .map(|v| target(v, "target"))
+                .transpose()?,
+        },
+        "circle" => Action::Circle {
+            center: point(&args["center"], "center")?,
+            radius_px: args["radius_px"]
+                .as_f64()
+                .ok_or_else(|| invalid("radius_px must be a positive number in pixels"))?,
+        },
+        "box" => Action::Box {
+            bounds: rect(&args["bounds"], "bounds")?,
+        },
+        "arrow" => Action::Arrow {
+            from: point(&args["from"], "from")?,
+            to: point(&args["to"], "to")?,
+        },
+        "label" => Action::Label {
+            at: point(&args["at"], "at")?,
+            text: string("text")?,
+        },
+        _ => {
+            return Err(invalid(
+                "Unknown desktop tool. Use a declared function name.",
+            ));
+        }
+    };
+    Ok(Update::Ready(action))
+}
+
+pub fn valid_point(p: NormPoint) -> bool {
+    (0.0..=1.0).contains(&p.x) && (0.0..=1.0).contains(&p.y)
+}
+
+fn check_point(field: &str, p: NormPoint) -> Result<(), ModelError> {
+    if valid_point(p) {
+        return Ok(());
+    }
+    let axis = if (0.0..=1.0).contains(&p.x) { "y" } else { "x" };
+    Err(invalid(format!(
+        "{field}.{axis} must be in [0,1]. Express x and y as fractions of screen width and height."
+    )))
+}
+
+fn check_target(field: &str, target: &Target) -> Result<(), ModelError> {
+    match target {
+        Target::Point(p) => check_point(&format!("{field}.point"), *p),
+        Target::Query(query) if query.trim().is_empty() => {
+            Err(invalid(format!("{field}.query must be a nonblank string")))
+        }
+        Target::Query(_) => Ok(()),
+    }
+}
+
+fn valid_circle(center: NormPoint, radius_px: f64) -> bool {
+    valid_point(center) && radius_px.is_finite() && radius_px > 0.0
+}
+
+/// Also check typed updates arriving from the aggregate adapter or batch scene deltas.
+pub fn validated(update: Update) -> Result<Update, ModelError> {
+    // Only the aggregate gateway supplies typed cancellations here. Preserve
+    // the distinction from the locally generated Live tool withdrawal even
+    // when the gateway happens to send the same reason.
+    if let Update::Cancelled(reason) = &update
+        && reason == Update::LIVE_TOOL_CANCELLED
+    {
+        return Ok(Update::Cancelled(format!("Gateway: {reason}")));
+    }
+    if let Update::SemanticAction {
+        intent,
+        target,
+        expected_effect,
+    } = &update
+    {
+        if intent.trim().is_empty() {
+            return Err(invalid("intent must be a nonblank string"));
+        }
+        if target.trim().is_empty() && !intent.eq_ignore_ascii_case("clipboard_paste") {
+            return Err(invalid("target must be a nonblank string"));
+        }
+        if expected_effect.trim().is_empty() {
+            return Err(invalid("expected_effect must describe the expected change"));
+        }
+    }
+    if let Update::SceneDelta { changes, .. } = &update {
+        for (i, shape) in changes.iter().enumerate() {
+            match shape {
+                OverlayShape::Circle { center, radius_px } => {
+                    check_point(&format!("shapes[{i}].circle.center"), *center)?;
+                    if !valid_circle(*center, *radius_px) {
+                        return Err(invalid(format!(
+                            "shapes[{i}].circle.radius_px must be a positive number in pixels"
+                        )));
+                    }
+                }
+                OverlayShape::Box { bounds } => {
+                    if bounds.width == 0 || bounds.height == 0 {
+                        return Err(invalid(format!(
+                            "shapes[{i}].box.bounds.width and .height must be positive pixel counts"
+                        )));
+                    }
+                }
+                OverlayShape::Arrow { from, to } => {
+                    check_point(&format!("shapes[{i}].arrow.from"), *from)?;
+                    check_point(&format!("shapes[{i}].arrow.to"), *to)?;
+                }
+                OverlayShape::Label { at, .. } => {
+                    check_point(&format!("shapes[{i}].label.at"), *at)?;
+                }
+            }
+        }
+        return Ok(update);
+    }
+    let Update::Ready(action) = &update else {
+        return Ok(update);
+    };
+    match action {
+        Action::Click { count: 0, .. } => {
+            return Err(invalid("count must be an integer in [1,255]"));
+        }
+        Action::Click { target, .. }
+        | Action::Move { target }
+        | Action::Inspect {
+            target: Some(target),
+        } => check_target("target", target)?,
+        Action::Scroll { target, delta } => {
+            check_target("target", target)?;
+            if *delta == 0 || !(-20..=20).contains(delta) {
+                return Err(invalid(
+                    "scroll.delta must be a nonzero integer in [-20,20]",
+                ));
+            }
+        }
+        Action::Drag { from, to } => {
+            check_target("from", from)?;
+            check_target("to", to)?;
+        }
+        Action::Draw { strokes } => {
+            if strokes.is_empty() {
+                return Err(invalid("strokes must be non-empty"));
+            }
+            for (si, stroke) in strokes.iter().enumerate() {
+                if stroke.is_empty() {
+                    return Err(invalid(format!("strokes[{si}] must be non-empty")));
+                }
+                for (pi, p) in stroke.iter().enumerate() {
+                    check_point(&format!("strokes[{si}][{pi}]"), *p)?;
+                }
+            }
+        }
+        Action::Key { chord } => {
+            if chord.is_empty() || chord.iter().any(|k| k.trim().is_empty()) {
+                return Err(invalid(
+                    "chord must be a nonempty array of nonblank key names",
+                ));
+            }
+        }
+        Action::Circle { center, radius_px } => {
+            check_point("center", *center)?;
+            if !valid_circle(*center, *radius_px) {
+                return Err(invalid("radius_px must be a positive number in pixels"));
+            }
+        }
+        Action::Box { bounds } => {
+            if bounds.width == 0 || bounds.height == 0 {
+                return Err(invalid(
+                    "bounds.width and bounds.height must be positive pixel counts",
+                ));
+            }
+        }
+        Action::Arrow { from, to } => {
+            check_point("from", *from)?;
+            check_point("to", *to)?;
+        }
+        Action::Label { at, .. } => check_point("at", *at)?,
+        Action::Inspect { target: None }
+        | Action::Text(_)
+        | Action::Wait(_)
+        | Action::Stop
+        | Action::Clear => {}
+    }
+    Ok(update)
+}
+
+#[derive(Default, Clone, Copy)]
+pub(super) struct Scene {
+    pub observation_id: Option<u64>,
+    pub revision: u64,
+}
+
+impl Scene {
+    pub fn event(
+        self,
+        ctx: &Ctx,
+        seq: &mut u64,
+        command_id: String,
+        mut update: Update,
+    ) -> BrainEvent {
+        *seq += 1;
+        if let Update::SceneDelta { base_revision, .. } = &mut update {
+            *base_revision = self.revision;
+        }
+        BrainEvent::Update {
+            envelope: Envelope {
+                session_id: ctx.session_id.clone(),
+                generation_id: ctx.generation_id,
+                seq: *seq,
+                command_id,
+                observation_id: self.observation_id,
+                scene_revision: self.revision,
+            },
+            update,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scene_delta_allows_clear_and_checks_every_shape() {
+        let delta = |changes| Update::SceneDelta {
+            base_revision: 13,
+            changes,
+        };
+        assert_eq!(validated(delta(vec![])).unwrap(), delta(vec![]));
+        let circle = |radius_px| OverlayShape::Circle {
+            center: NormPoint { x: 0.5, y: 0.5 },
+            radius_px,
+        };
+        assert!(validated(delta(vec![circle(0.5); 17])).is_ok());
+        assert!(validated(delta(vec![circle(0.5), circle(f64::INFINITY)])).is_err());
+    }
+
+    #[test]
+    fn annotate_requires_one_to_sixteen_shapes() {
+        let shape = json!({"circle":{"center":{"x":0.5,"y":0.5},"radius_px":0.5}});
+        for count in [0, 16, 17] {
+            let args = json!({"shapes":vec![shape.clone(); count]});
+            assert_eq!(update("annotate", args).is_ok(), count == 16, "{count}");
+        }
+        assert!(update("annotate", json!({})).is_err());
+        assert!(update("annotate", json!({"shapes":shape})).is_err());
+    }
+
+    #[test]
+    fn annotate_reuses_strict_field_parsers_and_reports_indexed_paths() {
+        assert_eq!(
+            update(
+                "annotate",
+                json!({"shapes":[
+                    {"box":{"bounds":{"x":-5.0,"y":0,"width":8.0,"height":1}}}
+                ]})
+            )
+            .unwrap(),
+            Update::SceneDelta {
+                base_revision: 0,
+                changes: vec![OverlayShape::Box {
+                    bounds: Rect {
+                        x: -5,
+                        y: 0,
+                        width: 8,
+                        height: 1,
+                    },
+                }],
+            }
+        );
+
+        let err = update(
+            "annotate",
+            json!({"shapes":[{"circle":{"center":[0.5, 0.5],"radius_px":12}}]}),
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("shapes[0].circle.center.x"),
+            "{err}"
+        );
+
+        let err = update(
+            "annotate",
+            json!({"shapes":[
+                {"label":{"at":{"x":0.1,"y":0.2},"text":"ok"}},
+                {"circle":{"center":{"x":0.5,"y":0.5},"radius_px":null}}
+            ]}),
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("shapes[1].circle.radius_px"),
+            "{err}"
+        );
+
+        let err = update(
+            "annotate",
+            json!({"shapes":[
+                {"circle":{"center":{"x":0.5,"y":0.5},"radius_px":4},"clear":{}}
+            ]}),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("shapes[0]"), "{err}");
+
+        let err = update("annotate", json!({"shapes":["bad"]})).unwrap_err();
+        assert!(err.to_string().contains("shapes[0]"), "{err}");
+
+        let err = update("annotate", json!({"shapes":[{"PRIVATE":null}]})).unwrap_err();
+        assert!(
+            err.to_string().contains("shapes[0]") && !err.to_string().contains("PRIVATE"),
+            "{err}"
+        );
+    }
+}

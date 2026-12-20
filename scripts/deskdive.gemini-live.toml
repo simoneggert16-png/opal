@@ -1,0 +1,26 @@
+# Opal / DeskDive — BYOK Gemini 4 Live Voice + Fast Grounded Motor Configuration
+# Copy to: %USERPROFILE%\.config\deskdive\config.toml
+# Store GEMINI_API_KEY=... in %USERPROFILE%\.config\deskdive\env (never commit keys).
+
+[routing]
+speech = "disabled"
+brain = "hydrogen"
+motor = "grounder"
+verify = "os"
+
+[profiles.hydrogen]
+adapter = "gemini"
+model = "gemini-4-hydrogen"
+reasoning_effort = "low"
+api_key_env = "GEMINI_API_KEY"
+
+[profiles.grounder]
+adapter = "gemini-grounding"
+model = "gemini-4-helium"
+reasoning_effort = "none"
+api_key_env = "GEMINI_API_KEY"
+
+[profiles.live]
+adapter = "gemini-live"
+model = "gemini-4-live"
+api_key_env = "GEMINI_API_KEY"

@@ -1,0 +1,14 @@
+# Opal / DeskDive — 100% Free ($0.00 / month) Offline Local Configuration
+# Copy to: %USERPROFILE%\.config\deskdive\config.toml
+# Requires local Ollama (https://ollama.com) with a vision-capable model (e.g. qwen3-vl:8b).
+
+[routing]
+speech = "disabled"
+brain = "ollama_local"
+motor = "ollama_local"
+verify = "os"
+
+[profiles.ollama_local]
+adapter = "openai-compat"
+base_url = "http://127.0.0.1:11434/v1"
+model = "qwen3-vl:8b"

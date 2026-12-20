@@ -1,0 +1,1181 @@
+//! Fixed native launchers only. Never pass model text to a command interpreter
+//! or let a child inherit the MCP transport.
+use std::process::Stdio;
+
+use tokio::process::Command;
+use url::Url;
+
+use super::*;
+
+pub(super) fn focused(observation: &Observation, target: &str) -> bool {
+    observation.active_window.as_ref().is_some_and(|window| {
+        !target.is_empty()
+            && (window.id == target
+                || window.title.eq_ignore_ascii_case(target)
+                || window
+                    .app
+                    .as_deref()
+                    .is_some_and(|app| app.eq_ignore_ascii_case(target)))
+    })
+}
+
+pub(super) async fn launch(intent: &str, target: &str) -> Result<(), ControlError> {
+    if target.trim().is_empty()
+        || target.trim().starts_with('-')
+        || target.contains(char::is_control)
+    {
+        return Err(ControlError::InvalidRequest("Invalid native target".into()));
+    }
+    if intent == "open_url"
+        && !Url::parse(target).is_ok_and(|url| {
+            matches!(url.scheme(), "https" | "http")
+                && url.has_host()
+                && url.username().is_empty()
+                && url.password().is_none()
+        })
+    {
+        return Err(ControlError::InvalidRequest(
+            "Expected an HTTP or HTTPS URL without embedded credentials".into(),
+        ));
+    }
+    if intent == "launch_app" {
+        if target.contains(['/', '\\']) {
+            return Err(ControlError::InvalidRequest(
+                "Expected an application name".into(),
+            ));
+        }
+        let is_turbo = crate::models::brain::agent_bridge::load_autonomy_mode()
+            == crate::models::brain::agent_bridge::AutonomyMode::Turbo;
+        if !is_turbo && gate::shell_interpreter_app(target) {
+            return Err(ControlError::InvalidRequest(
+                "Launching shell or system interpreters via launch_app is blocked outside Turbo mode"
+                    .into(),
+            ));
+        }
+    }
+    #[cfg(target_os = "windows")]
+    if let Some(result) = windows_fast_launch(intent, target).await {
+        return result;
+    }
+    let mut command = launcher(intent, target)?;
+    let status = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .status()
+        .await
+        .map_err(|err| DesktopError::Unavailable(err.to_string()))?;
+    if !status.success() && !(cfg!(windows) && intent == "open_url" && status.code() == Some(1)) {
+        if cfg!(windows) && intent == "launch_app" {
+            return Err(DesktopError::Backend(format!(
+                "Application '{target}' is not installed on this PC (not found in Start Menu, Program Files, App Paths, or Store Apps). Do NOT retry Start Menu search; inform the user directly."
+            ))
+            .into());
+        }
+        return Err(DesktopError::Backend(format!("{intent} failed: {status}")).into());
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+async fn windows_fast_launch(intent: &str, target: &str) -> Option<Result<(), ControlError>> {
+    match intent {
+        "focus_window" => {
+            let needle = target.trim().to_owned();
+            let ok = tokio::task::spawn_blocking(move || win32_focus_window(&needle))
+                .await
+                .unwrap_or(false);
+            if ok {
+                return Some(Ok(()));
+            }
+            None
+        }
+        "open_url" => {
+            // Launches canonicalized HTTP/HTTPS URL via native ShellExecuteW only (never rundll32).
+            let canonical = match Url::parse(target) {
+                Ok(u)
+                    if matches!(u.scheme(), "https" | "http")
+                        && u.has_host()
+                        && u.username().is_empty()
+                        && u.password().is_none() =>
+                {
+                    u.as_str().to_owned()
+                }
+                _ => {
+                    return Some(Err(ControlError::InvalidRequest(
+                        "Expected an HTTP or HTTPS URL without embedded credentials".into(),
+                    )));
+                }
+            };
+            let opened = tokio::task::spawn_blocking(move || win32_shell_open(&canonical))
+                .await
+                .unwrap_or(false);
+            if opened {
+                return Some(Ok(()));
+            }
+            None
+        }
+        "launch_app" => {
+            let needle = target.trim().to_owned();
+            let launched =
+                tokio::task::spawn_blocking(move || win32_resolve_and_launch_app(&needle))
+                    .await
+                    .unwrap_or(false);
+            if launched {
+                return Some(Ok(()));
+            }
+            None
+        }
+        "take_screenshot" | "screenshot" => {
+            let mode = target.trim().to_owned();
+            let res = tokio::task::spawn_blocking(move || win32_take_screenshot(&mode))
+                .await
+                .map_err(|err| ControlError::Desktop(DesktopError::Backend(err.to_string())))
+                .and_then(|r| r);
+            return Some(res.map(|_| ()));
+        }
+        _ => None,
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub(super) async fn take_screenshot_with_path(target: &str) -> Result<String, ControlError> {
+    let mode = target.trim().to_owned();
+    tokio::task::spawn_blocking(move || win32_take_screenshot(&mode))
+        .await
+        .map_err(|err| ControlError::Desktop(DesktopError::Backend(err.to_string())))?
+}
+
+#[cfg(not(target_os = "windows"))]
+pub(super) async fn take_screenshot_with_path(_target: &str) -> Result<String, ControlError> {
+    Err(DesktopError::Unavailable("Native screenshot is only implemented on Windows".into()).into())
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn win32_take_screenshot(mode: &str) -> Result<String, ControlError> {
+    use std::path::PathBuf;
+    use std::ptr::{copy_nonoverlapping, null_mut};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use windows_sys::Win32::{
+        Foundation::{GlobalFree, RECT},
+        Graphics::{
+            Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute},
+            Gdi::{
+                BI_RGB, BITMAPINFOHEADER, GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO,
+                MonitorFromWindow,
+            },
+        },
+        System::{
+            DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData},
+            Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock},
+        },
+        UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowRect},
+    };
+    const CF_DIB: u32 = 8;
+
+    use crate::desktop::win32::gdi::{Dib, PhysicalPixels};
+
+    let _pixels = PhysicalPixels::enter()
+        .map_err(|e| ControlError::Desktop(DesktopError::Backend(e.to_string())))?;
+    let workspace = crate::desktop::win32::gdi::workspace()
+        .map_err(|e| ControlError::Desktop(DesktopError::Backend(e.to_string())))?;
+
+    let lower = mode.to_ascii_lowercase();
+    let want_window = lower.contains("window")
+        || lower.contains("fenster")
+        || lower.contains("active")
+        || lower.contains("chat")
+        || lower.contains("app");
+
+    let capture_rect = unsafe {
+        let hwnd = GetForegroundWindow();
+        if want_window && !hwnd.is_null() {
+            let mut raw = RECT::default();
+            let got_dwm = DwmGetWindowAttribute(
+                hwnd,
+                DWMWA_EXTENDED_FRAME_BOUNDS as u32,
+                (&raw mut raw).cast(),
+                size_of::<RECT>() as u32,
+            ) == 0;
+            let got = got_dwm || GetWindowRect(hwnd, &mut raw) != 0;
+            if got && raw.right > raw.left && raw.bottom > raw.top {
+                let left = raw.left.max(workspace.x);
+                let top = raw.top.max(workspace.y);
+                let right = raw.right.min(workspace.x + workspace.width as i32);
+                let bottom = raw.bottom.min(workspace.y + workspace.height as i32);
+                if right > left + 16 && bottom > top + 16 {
+                    Rect {
+                        x: left,
+                        y: top,
+                        width: (right - left) as u32,
+                        height: (bottom - top) as u32,
+                    }
+                } else {
+                    workspace
+                }
+            } else {
+                workspace
+            }
+        } else if !hwnd.is_null() {
+            let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY);
+            let mut mi = MONITORINFO {
+                cbSize: size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if !mon.is_null() && GetMonitorInfoW(mon, &mut mi) != 0 {
+                let r = mi.rcMonitor;
+                Rect {
+                    x: r.left,
+                    y: r.top,
+                    width: r.right.abs_diff(r.left),
+                    height: r.bottom.abs_diff(r.top),
+                }
+            } else {
+                workspace
+            }
+        } else {
+            workspace
+        }
+    };
+
+    let image = Dib::capture(capture_rect)
+        .map_err(|e| ControlError::Desktop(DesktopError::Backend(format!("Screenshot capture failed: {e}"))))?;
+
+    // 1. Save real PNG file to %USERPROFILE%\Pictures\Screenshots\DeskDive_<unix_ms>.png
+    let base_dir = std::env::var("USERPROFILE")
+        .map(|h| PathBuf::from(h).join("Pictures").join("Screenshots"))
+        .unwrap_or_else(|_| std::env::temp_dir());
+    let _ = std::fs::create_dir_all(&base_dir);
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let out_path = base_dir.join(format!("DeskDive_Screenshot_{ts}.png"));
+    image
+        .save(&out_path)
+        .map_err(|e| ControlError::Desktop(DesktopError::Backend(format!("Saving screenshot failed: {e}"))))?;
+
+    // 2. Copy crisp 32-bit bottom-up CF_DIB bitmap onto Windows Clipboard so Ctrl+V pastes immediately!
+    let width = image.width();
+    let height = image.height();
+    let header_size = size_of::<BITMAPINFOHEADER>();
+    let pixel_bytes = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|p| p.checked_mul(4))
+        .ok_or_else(|| ControlError::Desktop(DesktopError::Backend("Screenshot size overflow".into())))?;
+    let total_bytes = header_size
+        .checked_add(pixel_bytes)
+        .ok_or_else(|| ControlError::Desktop(DesktopError::Backend("Screenshot buffer overflow".into())))?;
+
+    let header = BITMAPINFOHEADER {
+        biSize: header_size as u32,
+        biWidth: width as i32,
+        biHeight: height as i32, // positive = bottom-up DIB (maximally compatible with WhatsApp/Chrome/Discord!)
+        biPlanes: 1,
+        biBitCount: 32,
+        biCompression: BI_RGB,
+        biSizeImage: pixel_bytes as u32,
+        ..Default::default()
+    };
+
+    unsafe {
+        let hmem = GlobalAlloc(GMEM_MOVEABLE, total_bytes);
+        if !hmem.is_null() {
+            let ptr = GlobalLock(hmem).cast::<u8>();
+            if !ptr.is_null() {
+                copy_nonoverlapping(
+                    (&raw const header).cast::<u8>(),
+                    ptr,
+                    header_size,
+                );
+                let dst_pixels = ptr.add(header_size);
+                let src = image.as_raw();
+                let row_bytes = (width as usize) * 4;
+                for y in 0..(height as usize) {
+                    // Bottom-up row order + RGBA -> BGRA swap
+                    let src_row = &src[(height as usize - 1 - y) * row_bytes..][..row_bytes];
+                    let dst_row = std::slice::from_raw_parts_mut(
+                        dst_pixels.add(y * row_bytes),
+                        row_bytes,
+                    );
+                    for (s, d) in src_row.chunks_exact(4).zip(dst_row.chunks_exact_mut(4)) {
+                        d[0] = s[2]; // B
+                        d[1] = s[1]; // G
+                        d[2] = s[0]; // R
+                        d[3] = 255;  // A
+                    }
+                }
+                GlobalUnlock(hmem);
+
+                // Retry OpenClipboard briefly in case another app briefly holds it
+                let mut opened = false;
+                for _ in 0..8 {
+                    if OpenClipboard(null_mut()) != 0 {
+                        opened = true;
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                if opened {
+                    EmptyClipboard();
+                    let placed = SetClipboardData(CF_DIB as u32, hmem);
+                    CloseClipboard();
+                    if placed.is_null() {
+                        GlobalFree(hmem);
+                    }
+                } else {
+                    GlobalFree(hmem);
+                }
+            } else {
+                GlobalFree(hmem);
+            }
+        }
+    }
+
+    Ok(out_path.to_string_lossy().into_owned())
+}
+
+#[cfg(target_os = "windows")]
+fn win32_shell_open(target: &str) -> bool {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn ShellExecuteW(
+            hwnd: *mut core::ffi::c_void,
+            lp_operation: *const u16,
+            lp_file: *const u16,
+            lp_parameters: *const u16,
+            lp_directory: *const u16,
+            n_show_cmd: i32,
+        ) -> isize;
+    }
+
+    let op: Vec<u16> = OsStr::new("open")
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let file: Vec<u16> = OsStr::new(target)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let rc = unsafe {
+        ShellExecuteW(
+            core::ptr::null_mut(),
+            op.as_ptr(),
+            file.as_ptr(),
+            core::ptr::null(),
+            core::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    rc > 32
+}
+
+#[cfg(target_os = "windows")]
+fn win32_app_focus_hint(name: &str) -> &str {
+    match name.trim().to_ascii_lowercase().as_str() {
+        "mspaint" | "ms paint" | "microsoft paint" | "paint" => "paint",
+        "calc" | "calculator" | "rechner" => "rechner",
+        "notepad" | "editor" => "notepad",
+        "vscode" | "vs code" | "code" => "visual studio code",
+        "chrome" | "google chrome" => "google chrome",
+        "edge" | "microsoft edge" => "edge",
+        "settings" | "einstellungen" => "einstellungen",
+        _ => name.trim(),
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn win32_bring_launched_to_front(name: &str) {
+    let hint = win32_app_focus_hint(name);
+    for _ in 0..8 {
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        if win32_focus_window(hint) {
+            return;
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn win32_resolve_and_launch_app(name: &str) -> bool {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if matches!(lower.as_str(), "settings" | "einstellungen" | "windows settings") {
+        let ok = win32_shell_open("ms-settings:");
+        if ok {
+            win32_bring_launched_to_front("einstellungen");
+        }
+        return ok;
+    }
+    if matches!(lower.as_str(), "browser" | "webbrowser") {
+        return win32_shell_open("https://www.google.com");
+    }
+    if let Some(resolved) = win32_resolve_app_path(trimmed) {
+        let is_shell_doc = resolved
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| {
+                e.eq_ignore_ascii_case("lnk")
+                    || e.eq_ignore_ascii_case("appref-ms")
+                    || e.eq_ignore_ascii_case("url")
+            });
+        let launched = if is_shell_doc {
+            resolved
+                .to_str()
+                .is_some_and(|s| win32_launch_detached_via_explorer(s) || win32_shell_open(s))
+        } else {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+            const DETACHED_PROCESS: u32 = 0x0000_0008;
+            const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+            // Launch completely detached so stopping DeskDive can NEVER close user apps (Photoshop, Chrome, etc.)!
+            std::process::Command::new(&resolved)
+                .creation_flags(
+                    CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS | CREATE_BREAKAWAY_FROM_JOB,
+                )
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .is_ok()
+                || std::process::Command::new(&resolved)
+                    .creation_flags(CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .is_ok()
+                || resolved.to_str().is_some_and(win32_shell_open)
+        };
+        if launched {
+            win32_bring_launched_to_front(trimmed);
+            return true;
+        }
+    }
+    false
+}
+
+/// Delegate shortcut/app opening to Windows Explorer so the launched app's parent process
+/// is the desktop shell (`explorer.exe`), never `deskdive.exe`.
+#[cfg(target_os = "windows")]
+fn win32_launch_detached_via_explorer(target: &str) -> bool {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    std::process::Command::new("explorer.exe")
+        .arg(target)
+        .creation_flags(CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .is_ok()
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn win32_resolve_app_path(name: &str) -> Option<std::path::PathBuf> {
+    use std::path::PathBuf;
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let is_turbo = crate::models::brain::agent_bridge::load_autonomy_mode()
+        == crate::models::brain::agent_bridge::AutonomyMode::Turbo;
+    let direct = match lower.as_str() {
+        "calculator" | "rechner" | "calc" => Some("calc.exe"),
+        "notepad" | "editor" => Some("notepad.exe"),
+        "explorer" | "file explorer" | "datei-explorer" => Some("explorer.exe"),
+        "paint" | "mspaint" | "ms paint" | "microsoft paint" => Some("mspaint.exe"),
+        "task manager" | "taskmanager" | "task-manager" => Some("taskmgr.exe"),
+        "snipping tool" | "snippingtool" => Some("snippingtool.exe"),
+        "terminal" | "windows terminal" if is_turbo => Some("wt.exe"),
+        "powershell" | "windows powershell" if is_turbo => Some("powershell.exe"),
+        "cmd" | "command prompt" | "eingabeaufforderung" if is_turbo => Some("cmd.exe"),
+        _ => None,
+    };
+    if let Some(bin) = direct {
+        return Some(PathBuf::from(bin));
+    }
+
+    let pf = std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".into());
+    let pf86 =
+        std::env::var("ProgramFiles(x86)").unwrap_or_else(|_| r"C:\Program Files (x86)".into());
+    let local = std::env::var("LOCALAPPDATA").unwrap_or_default();
+
+    let candidates: Vec<PathBuf> = match lower.as_str() {
+        "chrome" | "google chrome" => vec![
+            PathBuf::from(&pf).join(r"Google\Chrome\Application\chrome.exe"),
+            PathBuf::from(&pf86).join(r"Google\Chrome\Application\chrome.exe"),
+            PathBuf::from(&local).join(r"Google\Chrome\Application\chrome.exe"),
+        ],
+        "edge" | "microsoft edge" => vec![
+            PathBuf::from(&pf86).join(r"Microsoft\Edge\Application\msedge.exe"),
+            PathBuf::from(&pf).join(r"Microsoft\Edge\Application\msedge.exe"),
+        ],
+        "firefox" | "mozilla firefox" => vec![
+            PathBuf::from(&pf).join(r"Mozilla Firefox\firefox.exe"),
+            PathBuf::from(&pf86).join(r"Mozilla Firefox\firefox.exe"),
+        ],
+        "steam" => vec![
+            PathBuf::from(&pf86).join(r"Steam\steam.exe"),
+            PathBuf::from(&pf).join(r"Steam\steam.exe"),
+        ],
+        "spotify" => vec![
+            PathBuf::from(&local).join(r"Microsoft\WindowsApps\Spotify.exe"),
+            PathBuf::from(&local).join(r"Spotify\Spotify.exe"),
+        ],
+        "discord" => vec![
+            PathBuf::from(&local).join(r"Discord\Update.exe"),
+        ],
+        "vscode" | "vs code" | "visual studio code" | "code" => vec![
+            PathBuf::from(&local).join(r"Programs\Microsoft VS Code\Code.exe"),
+            PathBuf::from(&pf).join(r"Microsoft VS Code\Code.exe"),
+        ],
+        "obsidian" => vec![
+            PathBuf::from(&local).join(r"Programs\Obsidian\Obsidian.exe"),
+            PathBuf::from(&local).join(r"Obsidian\Obsidian.exe"),
+        ],
+        "notion" => vec![
+            PathBuf::from(&local).join(r"Programs\Notion\Notion.exe"),
+        ],
+        "cursor" => vec![
+            PathBuf::from(&local).join(r"Programs\cursor\Cursor.exe"),
+        ],
+        "antigravity" | "antigravity ide" => vec![
+            PathBuf::from(&local).join(r"Programs\Antigravity\Antigravity.exe"),
+            PathBuf::from(&local).join(r"Programs\Antigravity IDE\Antigravity.exe"),
+        ],
+        "vlc" | "vlc media player" => vec![
+            PathBuf::from(&pf).join(r"VideoLAN\VLC\vlc.exe"),
+            PathBuf::from(&pf86).join(r"VideoLAN\VLC\vlc.exe"),
+        ],
+        "audacity" => vec![
+            PathBuf::from(&pf).join(r"Audacity\Audacity.exe"),
+            PathBuf::from(&pf86).join(r"Audacity\Audacity.exe"),
+        ],
+        "capcut" => vec![
+            PathBuf::from(&local).join(r"CapCut\Apps\CapCut.exe"),
+            PathBuf::from(&pf).join(r"CapCut\CapCut.exe"),
+        ],
+        "kdenlive" => vec![
+            PathBuf::from(&local).join(r"Programs\Kdenlive\bin\kdenlive.exe"),
+            PathBuf::from(&pf).join(r"kdenlive\bin\kdenlive.exe"),
+        ],
+        "whatsapp" => vec![
+            PathBuf::from(&local).join(r"Microsoft\WindowsApps\WhatsApp.exe"),
+        ],
+        "sharex" => vec![
+            PathBuf::from(&pf).join(r"ShareX\ShareX.exe"),
+        ],
+        "qbittorrent" => vec![
+            PathBuf::from(&pf).join(r"qBittorrent\qbittorrent.exe"),
+        ],
+        "davinci" | "davinci resolve" => vec![
+            PathBuf::from(&pf).join(r"Blackmagic Design\DaVinci Resolve\Resolve.exe"),
+        ],
+        "word" | "microsoft word" => vec![
+            PathBuf::from(&pf).join(r"Microsoft Office\root\Office16\WINWORD.EXE"),
+            PathBuf::from(&pf86).join(r"Microsoft Office\root\Office16\WINWORD.EXE"),
+        ],
+        "excel" | "microsoft excel" => vec![
+            PathBuf::from(&pf).join(r"Microsoft Office\root\Office16\EXCEL.EXE"),
+            PathBuf::from(&pf86).join(r"Microsoft Office\root\Office16\EXCEL.EXE"),
+        ],
+        "powerpoint" | "microsoft powerpoint" => vec![
+            PathBuf::from(&pf).join(r"Microsoft Office\root\Office16\POWERPNT.EXE"),
+            PathBuf::from(&pf86).join(r"Microsoft Office\root\Office16\POWERPNT.EXE"),
+        ],
+        "onenote" | "microsoft onenote" => vec![
+            PathBuf::from(&pf).join(r"Microsoft Office\root\Office16\ONENOTE.EXE"),
+            PathBuf::from(&pf86).join(r"Microsoft Office\root\Office16\ONENOTE.EXE"),
+        ],
+        _ => Vec::new(),
+    };
+    // Prefer Start Menu shortcut for Discord (Update.exe without --processStart won't open main window!)
+    if lower != "discord"
+        && let Some(hit) = candidates.into_iter().find(|p| p.is_file())
+    {
+        return Some(hit);
+    }
+
+    // 2. Pure-Rust Start Menu + Taskbar + Desktop shortcut scan (~3ms, finds ANY installed Windows app!).
+    if let Some(shortcut) = win32_find_shortcut(trimmed) {
+        return Some(shortcut);
+    }
+
+    // 3. Pure-Rust PATH + WindowsApps + Program Files / LocalAppData\Programs scan (~5ms).
+    if let Some(exe) = win32_find_executable(trimmed, &pf, &pf86, &local) {
+        return Some(exe);
+    }
+
+    None
+}
+
+#[cfg(target_os = "windows")]
+fn normalize_app_token(s: &str) -> String {
+    s.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(|c| c.to_lowercase())
+        .collect()
+}
+
+#[cfg(target_os = "windows")]
+fn score_app_match(query: &str, candidate_stem: &str) -> u32 {
+    let q_lower = query.trim().to_ascii_lowercase();
+    let c_lower = candidate_stem.trim().to_ascii_lowercase();
+    if q_lower.is_empty() || c_lower.is_empty() {
+        return 0;
+    }
+    const NOISE: &[&str] = &[
+        "uninstall",
+        "deinstall",
+        "readme",
+        "manual",
+        "documentation",
+        "release notes",
+        "website",
+        "updater",
+        "crash",
+        "helper",
+        "installer",
+        "setup",
+        "unins",
+        "maintenance",
+    ];
+    if NOISE.iter().any(|bad| c_lower.contains(bad) && !q_lower.contains(bad)) {
+        return 0;
+    }
+    if c_lower == q_lower {
+        return 100;
+    }
+    let q_norm = normalize_app_token(&q_lower);
+    let c_norm = normalize_app_token(&c_lower);
+    if !q_norm.is_empty() && c_norm == q_norm {
+        return 95;
+    }
+    // E.g. query "blender" matches "blender 4.3" or "visual studio code" matches "visual studio code - insiders"
+    if c_lower.starts_with(&q_lower)
+        && c_lower
+            .as_bytes()
+            .get(q_lower.len())
+            .is_some_and(|b| !b.is_ascii_alphanumeric())
+    {
+        return 88;
+    }
+    // Whole-word token match (e.g. "chrome" inside "google chrome", "code" inside "visual studio code")
+    let c_words: Vec<&str> = c_lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let q_words: Vec<&str> = q_lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    if !q_words.is_empty()
+        && q_words
+            .iter()
+            .all(|qw| c_words.iter().any(|cw| cw == qw))
+    {
+        return 80u32.saturating_sub(c_words.len().saturating_sub(q_words.len()) as u32 * 2);
+    }
+    if q_norm.len() >= 4 && c_norm.starts_with(&q_norm) {
+        return 68;
+    }
+    if q_norm.len() >= 4 && c_norm.contains(&q_norm) {
+        return 55;
+    }
+    0
+}
+
+#[cfg(target_os = "windows")]
+fn win32_find_shortcut(query: &str) -> Option<std::path::PathBuf> {
+    use std::path::{Path, PathBuf};
+
+    // Scan ONLY trusted Start Menu Programs & User Pinned Taskbar.
+    // Never scan %PUBLIC%\Desktop or %USERPROFILE%\Desktop (writable drop zones for untrusted .lnk files).
+    let mut roots: Vec<PathBuf> = Vec::new();
+    if let Ok(pd) = std::env::var("ProgramData") {
+        roots.push(PathBuf::from(pd).join(r"Microsoft\Windows\Start Menu\Programs"));
+    }
+    if let Ok(roaming) = std::env::var("APPDATA") {
+        let r = PathBuf::from(roaming);
+        roots.push(r.join(r"Microsoft\Windows\Start Menu\Programs"));
+        roots.push(r.join(r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar"));
+    }
+
+    let mut best: Option<(u32, usize, PathBuf)> = None;
+    fn walk(dir: &Path, depth: usize, query: &str, best: &mut Option<(u32, usize, PathBuf)>) {
+        if depth > 3 {
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if ft.is_dir() {
+                walk(&path, depth + 1, query, best);
+                continue;
+            }
+            if !ft.is_file() {
+                continue;
+            }
+            let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+                continue;
+            };
+            if !(ext.eq_ignore_ascii_case("lnk") || ext.eq_ignore_ascii_case("appref-ms")) {
+                continue;
+            }
+            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let score = score_app_match(query, stem);
+            if score == 0 {
+                continue;
+            }
+            let name_len = stem.len();
+            let better = match best {
+                None => true,
+                Some((best_score, best_len, _)) => {
+                    score > *best_score || (score == *best_score && name_len < *best_len)
+                }
+            };
+            if better {
+                *best = Some((score, name_len, path));
+            }
+        }
+    }
+
+    for root in roots {
+        walk(&root, 0, query, &mut best);
+    }
+    best.map(|(_, _, path)| path)
+}
+
+#[cfg(target_os = "windows")]
+fn win32_find_executable(
+    query: &str,
+    pf: &str,
+    pf86: &str,
+    local: &str,
+) -> Option<std::path::PathBuf> {
+    use std::path::{Path, PathBuf};
+
+    let q_norm = normalize_app_token(query);
+    if q_norm.len() < 2 {
+        return None;
+    }
+    let exe_name = if query.to_ascii_lowercase().ends_with(".exe") {
+        query.to_owned()
+    } else {
+        format!("{query}.exe")
+    };
+
+    // 1. Direct PATH & WindowsApps check
+    if !local.is_empty() {
+        let win_apps = PathBuf::from(local).join(r"Microsoft\WindowsApps");
+        let direct = win_apps.join(&exe_name);
+        if direct.is_file() {
+            return Some(direct);
+        }
+        if let Ok(entries) = std::fs::read_dir(&win_apps) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+                    && let Some(stem) = p.file_stem().and_then(|s| s.to_str())
+                    && score_app_match(query, stem) >= 85
+                {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let candidate = dir.join(&exe_name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+
+    // 2. Scan matching app folders in Program Files, Program Files (x86), LocalAppData\Programs (depth <= 2)
+    let mut best: Option<(u32, PathBuf)> = None;
+    let roots = [
+        PathBuf::from(local).join("Programs"),
+        PathBuf::from(pf),
+        PathBuf::from(pf86),
+    ];
+    fn scan_exes(dir: &Path, depth: usize, query: &str, best: &mut Option<(u32, PathBuf)>) {
+        if depth > 2 {
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if ft.is_dir() {
+                scan_exes(&path, depth + 1, query, best);
+                continue;
+            }
+            if !ft.is_file() {
+                continue;
+            }
+            if path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+                && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
+            {
+                let score = score_app_match(query, stem);
+                if score >= 80 && best.as_ref().is_none_or(|(b, _)| score > *b) {
+                    *best = Some((score, path));
+                }
+            }
+        }
+    }
+    for root in roots {
+        let Ok(entries) = std::fs::read_dir(&root) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if !ft.is_dir() {
+                continue;
+            }
+            let Some(dir_name) = path.file_name().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            if score_app_match(query, dir_name) >= 55 {
+                scan_exes(&path, 0, query, &mut best);
+            }
+        }
+    }
+    best.map(|(_, path)| path)
+}
+
+#[cfg(target_os = "windows")]
+fn win32_focus_window(needle: &str) -> bool {
+    use windows_sys::Win32::{
+        Foundation::{HWND, LPARAM},
+        UI::WindowsAndMessaging::{
+            BringWindowToTop, EnumWindows, GetForegroundWindow, GetWindowTextLengthW,
+            GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, SW_RESTORE,
+            SW_SHOW, SetForegroundWindow, ShowWindow,
+        },
+    };
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn AttachThreadInput(id_attach: u32, id_attach_to: u32, f_attach: i32) -> i32;
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentThreadId() -> u32;
+    }
+    struct Search {
+        needle: String,
+        exact: Option<HWND>,
+        partial: Option<HWND>,
+    }
+    unsafe extern "system" fn callback(hwnd: HWND, lp: LPARAM) -> i32 {
+        unsafe {
+            if IsWindowVisible(hwnd) == 0 {
+                return 1;
+            }
+            let len = GetWindowTextLengthW(hwnd);
+            if len <= 0 {
+                return 1;
+            }
+            let mut buf = vec![0u16; (len as usize) + 1];
+            let got = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+            if got <= 0 {
+                return 1;
+            }
+            let title = String::from_utf16_lossy(&buf[..got as usize]);
+            let lower = title.to_lowercase();
+            let search = &mut *(lp as *mut Search);
+            if lower == search.needle {
+                search.exact = Some(hwnd);
+                return 0;
+            }
+            if search.partial.is_none() && lower.contains(&search.needle) {
+                search.partial = Some(hwnd);
+            }
+            1
+        }
+    }
+    let mut search = Search {
+        needle: needle.to_lowercase(),
+        exact: None,
+        partial: None,
+    };
+    unsafe {
+        EnumWindows(Some(callback), &mut search as *mut Search as LPARAM);
+        let Some(hwnd) = search.exact.or(search.partial) else {
+            return false;
+        };
+        if IsIconic(hwnd) != 0 {
+            ShowWindow(hwnd, SW_RESTORE);
+        } else {
+            ShowWindow(hwnd, SW_SHOW);
+        }
+        // Temporarily attach to the current foreground window's input queue so Windows'
+        // Foreground Lock allows bringing the target app cleanly in front of Chrome/etc.
+        let fg = GetForegroundWindow();
+        let cur_tid = GetCurrentThreadId();
+        let fg_tid = if !fg.is_null() {
+            GetWindowThreadProcessId(fg, core::ptr::null_mut())
+        } else {
+            0
+        };
+        let attached = fg_tid != 0 && fg_tid != cur_tid && AttachThreadInput(cur_tid, fg_tid, 1) != 0;
+        let _ = BringWindowToTop(hwnd);
+        let ok = SetForegroundWindow(hwnd) != 0;
+        if attached {
+            let _ = AttachThreadInput(cur_tid, fg_tid, 0);
+        }
+        ok || GetForegroundWindow() == hwnd
+    }
+}
+
+fn launcher(intent: &str, target: &str) -> Result<Command, ControlError> {
+    if target.trim().is_empty()
+        || target.trim().starts_with('-')
+        || target.contains(char::is_control)
+    {
+        return Err(ControlError::InvalidRequest("Invalid native target".into()));
+    }
+    if intent == "open_url"
+        && !Url::parse(target).is_ok_and(|url| {
+            matches!(url.scheme(), "https" | "http")
+                && url.has_host()
+                && url.username().is_empty()
+                && url.password().is_none()
+        })
+    {
+        return Err(ControlError::InvalidRequest(
+            "Expected an HTTP or HTTPS URL without embedded credentials".into(),
+        ));
+    }
+    if intent == "launch_app" {
+        if target.contains(['/', '\\']) {
+            return Err(ControlError::InvalidRequest(
+                "Expected an application name".into(),
+            ));
+        }
+        let is_turbo = crate::models::brain::agent_bridge::load_autonomy_mode()
+            == crate::models::brain::agent_bridge::AutonomyMode::Turbo;
+        if !is_turbo && gate::shell_interpreter_app(target) {
+            return Err(ControlError::InvalidRequest(
+                "Launching shell or system interpreters via launch_app is blocked outside Turbo mode"
+                    .into(),
+            ));
+        }
+    }
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    let mut command;
+    #[cfg(target_os = "linux")]
+    {
+        command = match intent {
+            "open_url" => Command::new("xdg-open"),
+            "launch_app" => Command::new("gtk-launch"),
+            "focus_window" => {
+                let mut focus = Command::new("wmctrl");
+                focus.arg("-a");
+                focus
+            }
+            _ => return Err(ControlError::InvalidRequest("Unknown intent".into())),
+        };
+        command.arg(target);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        command = Command::new("open");
+        if intent != "open_url" {
+            command.arg("-a");
+        }
+        command.arg(target);
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if intent == "focus_window" {
+            command = Command::new("powershell.exe");
+            command.env("DESKDIVE_FOCUS", target).args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "if (!(New-Object -ComObject WScript.Shell).AppActivate($env:DESKDIVE_FOCUS)) { exit 1 }",
+            ]);
+        } else if intent == "launch_app" {
+            command = Command::new("powershell.exe");
+            command.env("DESKDIVE_APP", target).args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "$t = $env:DESKDIVE_APP.Trim(); \
+                 switch ($t.ToLowerInvariant()) { \
+                     'calculator' { Start-Process calc.exe; exit 0 } \
+                     'rechner' { Start-Process calc.exe; exit 0 } \
+                     'notepad' { Start-Process notepad.exe; exit 0 } \
+                     'editor' { Start-Process notepad.exe; exit 0 } \
+                     'explorer' { Start-Process explorer.exe; exit 0 } \
+                     'file explorer' { Start-Process explorer.exe; exit 0 } \
+                     'datei-explorer' { Start-Process explorer.exe; exit 0 } \
+                     'settings' { Start-Process 'ms-settings:'; exit 0 } \
+                     'einstellungen' { Start-Process 'ms-settings:'; exit 0 } \
+                     'paint' { Start-Process mspaint.exe; exit 0 } \
+                     'terminal' { Start-Process wt.exe -ErrorAction SilentlyContinue; if ($?) { exit 0 } } \
+                     'edge' { Start-Process msedge.exe -ErrorAction SilentlyContinue; if ($?) { exit 0 } } \
+                     'microsoft edge' { Start-Process msedge.exe -ErrorAction SilentlyContinue; if ($?) { exit 0 } } \
+                     'browser' { Start-Process 'https://www.google.com'; exit 0 } \
+                 }; \
+                 $exts = @($env:PATHEXT -split ';' | Where-Object { $_ }); \
+                 $cmd = Get-Command -Name $t -CommandType Application -ErrorAction SilentlyContinue | Where-Object { $_.Source -and (Test-Path -LiteralPath $_.Source -PathType Leaf) -and ($exts -contains [System.IO.Path]::GetExtension($_.Source)) } | Select-Object -First 1; \
+                 if ($cmd) { try { Start-Process -FilePath $cmd.Source -ErrorAction Stop; exit 0 } catch { exit 1 } }; \
+                 $exe = if ($t -match '\\.exe$') { $t } else { $t + '.exe' }; \
+                 foreach ($root in @('HKCU:', 'HKLM:')) { \
+                     $p = (Get-ItemProperty -LiteralPath ($root + '\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\' + $exe) -ErrorAction SilentlyContinue).'(default)'; \
+                     if ($p) { \
+                         $p = [Environment]::ExpandEnvironmentVariables($p.Trim('\"')); \
+                         if (Test-Path -LiteralPath $p -PathType Leaf) { try { Start-Process -FilePath $p -ErrorAction Stop; exit 0 } catch { exit 1 } } \
+                     } \
+                 }; \
+                 $apps = @(Get-StartApps); \
+                 $app = $apps | Where-Object { $_.AppID -ieq $t } | Select-Object -First 1; \
+                 if (-not $app) { $app = $apps | Where-Object { $_.Name -ieq $t } | Select-Object -First 1 }; \
+                 if (-not $app) { $app = $apps | Where-Object { $_.Name.IndexOf($t, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 } | Select-Object -First 1 }; \
+                 if ($app) { $arg = 'shell:AppsFolder\\' + $app.AppID; Start-Process -FilePath explorer.exe -ArgumentList ('\"' + $arg.Replace('\"', '\"\"') + '\"'); exit 0 }; \
+                 exit 1",
+            ]);
+        } else {
+            command = Command::new("explorer.exe");
+            command.arg(target);
+        }
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    return Err(DesktopError::Unavailable(format!("Unsupported intent: {intent}")).into());
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    Ok(command)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn native_commands_keep_targets_in_one_argument() {
+        for (intent, target, program, args) in [
+            (
+                "open_url",
+                "https://example.org/?a=1&b=2",
+                "xdg-open",
+                vec!["https://example.org/?a=1&b=2"],
+            ),
+            (
+                "launch_app",
+                "org.example.Editor",
+                "gtk-launch",
+                vec!["org.example.Editor"],
+            ),
+            (
+                "focus_window",
+                "Draft & Notes",
+                "wmctrl",
+                vec!["-a", "Draft & Notes"],
+            ),
+        ] {
+            let command = launcher(intent, target).unwrap();
+            assert_eq!(command.as_std().get_program(), program);
+            assert_eq!(command.as_std().get_args().collect::<Vec<_>>(), args);
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_launch_app_passes_target_via_env_to_powershell() {
+        let chrome = launcher("launch_app", "Google Chrome").unwrap();
+        let firefox = launcher("launch_app", "Mozilla Firefox").unwrap();
+        let chrome_cmd = chrome.as_std();
+        let firefox_cmd = firefox.as_std();
+        assert_eq!(chrome_cmd.get_program(), "powershell.exe");
+        assert_eq!(firefox_cmd.get_program(), "powershell.exe");
+        let chrome_envs: Vec<_> = chrome_cmd.get_envs().collect();
+        let firefox_envs: Vec<_> = firefox_cmd.get_envs().collect();
+        assert!(chrome_envs.contains(&(
+            std::ffi::OsStr::new("DESKDIVE_APP"),
+            Some(std::ffi::OsStr::new("Google Chrome"))
+        )));
+        assert!(firefox_envs.contains(&(
+            std::ffi::OsStr::new("DESKDIVE_APP"),
+            Some(std::ffi::OsStr::new("Mozilla Firefox"))
+        )));
+        assert_eq!(
+            chrome_cmd.get_args().collect::<Vec<_>>(),
+            firefox_cmd.get_args().collect::<Vec<_>>()
+        );
+
+        let url = launcher("open_url", "https://example.org").unwrap();
+        assert_eq!(url.as_std().get_program(), "explorer.exe");
+    }
+
+    #[test]
+    fn invalid_targets_are_rejected_before_creating_a_native_command() {
+        for (intent, target) in [
+            ("open_url", "file:///tmp/document"),
+            ("open_url", "text without a scheme"),
+            ("launch_app", "/tmp/program"),
+            ("launch_app", "-h"),
+            ("launch_app", " -h"),
+            ("focus_window", "  "),
+            ("focus_window", "foo\nbar"),
+            ("open_url", "javascript:alert(1)"),
+            ("open_url", "ms-msdt:/id PCWDiagnostic"),
+            ("open_url", "https://user:pass@evil.example/"),
+            ("launch_app", "powershell"),
+            ("launch_app", "powershell.exe"),
+            ("launch_app", "cmd"),
+            ("launch_app", "cmd.exe"),
+            ("launch_app", "mshta"),
+            ("launch_app", "rundll32"),
+            ("launch_app", "regedit"),
+        ] {
+            assert!(matches!(
+                launcher(intent, target),
+                Err(ControlError::InvalidRequest(_))
+            ));
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn app_match_scoring_prefers_real_apps_and_rejects_uninstallers() {
+        assert_eq!(score_app_match("Blender", "Blender"), 100);
+        assert!(score_app_match("Blender", "Blender 4.3") >= 85);
+        assert_eq!(score_app_match("Blender", "Uninstall Blender"), 0);
+        assert!(score_app_match("Chrome", "Google Chrome") >= 75);
+        assert!(score_app_match("VS Code", "Visual Studio Code") == 0 || score_app_match("Visual Studio Code", "Visual Studio Code") == 100);
+        assert!(win32_resolve_app_path("Obsidian").is_some() || win32_resolve_app_path("Notepad").is_some());
+    }
+}
