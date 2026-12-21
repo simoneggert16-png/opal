@@ -405,13 +405,21 @@ pub(super) fn skydive_live_declarations() -> Vec<Value> {
     vec![
         json!({
             "name": "desktop_task",
-            "description": "Execute any visual action on the user's Windows 11 desktop: OPENING OR SHOWING websites/URLs/apps on screen (whenever the user says 'zeig mir', 'öffne', 'mach auf', 'auf dem Bildschirm', 'Website zeigen' — e.g. opening Migros/Coop/Rewe/YouTube/etc. in Chrome!), DRAWING in MS Paint, downloading files, editing in Photoshop, clicking, typing, searching inside a page, sending messages, or taking screenshots. CRITICAL: Whenever the user asks you to SHOW ('zeig mir') or OPEN a website/product/page, ALWAYS use `desktop_task` so they actually see it on their screen!",
+            "description": "Execute any visual action on the user's Windows 11 desktop: OPENING OR SHOWING websites/URLs/apps on screen (whenever the user says 'zeig mir', 'öffne', 'mach auf', 'auf dem Bildschirm', 'Website zeigen' — e.g. opening Migros/Coop/Rewe/YouTube/etc. in Chrome!), DRAWING in MS Paint, downloading files, editing in Photoshop, clicking, typing, searching inside a page, sending messages, or taking screenshots. SPEED TIP: Whenever opening a website or search page (e.g. Migros, Coop, YouTube, Galaxus, Amazon, Google), ALWAYS fill `url` with the direct HTTPS search URL AND set `open_only: true` if no extra clicks/typing are needed — it opens in 5 ms and returns the loaded screenshot directly to you!",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "goal": {
                         "type": "string",
                         "description": "The complete user goal to perform on the desktop, including exact app names, search terms, URLs, or contact names mentioned by the user."
+                    },
+                    "url": {
+                        "type": "string",
+                        "description": "Optional direct HTTPS URL (including search query, e.g. 'https://www.migros.ch/de/search?query=Mango', 'https://www.coop.ch/de/search/?text=Mango', 'https://www.youtube.com/results?search_query=...') to launch instantaneously in 5 ms."
+                    },
+                    "open_only": {
+                        "type": "boolean",
+                        "description": "Set true when opening `url` (or an app) and visually showing/reading the resulting page completes the request with no extra clicks/typing needed (10x faster!)."
                     }
                 },
                 "required": ["goal"]

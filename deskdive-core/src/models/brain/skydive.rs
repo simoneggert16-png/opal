@@ -379,6 +379,15 @@ fn detect_fast_launch(goal: &str, active_window: Option<&str>) -> Option<FastLau
         (&["netflix"], "https://www.netflix.com", "Netflix"),
         (&["github"], "https://github.com", "GitHub"),
         (&["reddit"], "https://www.reddit.com", "Reddit"),
+        (&["migros"], "https://www.migros.ch/de", "Migros"),
+        (&["coop"], "https://www.coop.ch/de", "Coop"),
+        (&["galaxus"], "https://www.galaxus.ch/de", "Galaxus"),
+        (&["digitec"], "https://www.digitec.ch/de", "Digitec"),
+        (&["amazon"], "https://www.amazon.de", "Amazon"),
+        (&["rewe"], "https://www.rewe.de", "REWE"),
+        (&["edeka"], "https://www.edeka.de", "EDEKA"),
+        (&["wikipedia"], "https://de.wikipedia.org", "Wikipedia"),
+        (&["sbb"], "https://www.sbb.ch", "SBB"),
         (&["google.com", "google.de", "google.ch"], "https://www.google.com", "Google"),
     ];
     for (keys, url, label) in sites {
@@ -470,6 +479,8 @@ pub(super) async fn execute_task(
     task_seq: u64,
     live_call_id: String,
     goal: String,
+    direct_url: Option<String>,
+    open_only_hint: bool,
     input: &mut Input<BrainInput>,
     open: &mut bool,
     socket: &mut Socket,
@@ -566,9 +577,32 @@ pub(super) async fn execute_task(
         }
     }
 
-    // 0-LLM instant fast-launch pre-pass: launch known apps/URLs or capture screenshots BEFORE calling Helium!
+    // 0-LLM instant fast-launch pre-pass: use Gemini Live's direct `url` first (5 ms!),
+    // or auto-detect known apps/URLs/screenshots BEFORE invoking the secondary vision model!
     let mut prepass_note: Option<String> = None;
-    if let Some(fast) = detect_fast_launch(&goal, active_window.as_deref()) {
+    let fast_launch = direct_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|u| u.starts_with("https://") || u.starts_with("http://"))
+        .map(|u| {
+            let lower_goal = goal.to_lowercase();
+            let needs_extra_ui = [
+                "click", "klick", "play", "spiel", "login", "anmeld", "scroll", "download",
+                "herunterlad", "draw", "zeichne", "send", "schick", "write", "schreib",
+                "type", "tipp", "buy", "kauf", "cart", "warenkorb",
+            ]
+            .iter()
+            .any(|kw| lower_goal.contains(kw));
+            FastLaunch {
+                intent: "open_url",
+                target: u.to_owned(),
+                window_hint: String::new(),
+                display_name: "die Website".into(),
+                is_only_open: open_only_hint || !needs_extra_ui,
+            }
+        })
+        .or_else(|| detect_fast_launch(&goal, active_window.as_deref()));
+    if let Some(fast) = fast_launch {
         *live_seq += 1;
         steps += 1;
         let cmd_id = format!("skydive_fast_{task_seq}_{}", *live_seq);
@@ -700,8 +734,98 @@ pub(super) async fn execute_task(
                     });
                 }
                 _ => {
+                    // For direct `open_url` fast-launches, wait briefly for the browser page to paint
+                    // and capture one fresh screenshot so Gemini Live can read prices/content straight
+                    // off the loaded page with ZERO secondary vision model latency!
+                    if fast.intent == "open_url" && !ctx.cancellation_token.is_cancelled() {
+                        let wait_until =
+                            tokio::time::Instant::now() + std::time::Duration::from_millis(1450);
+                        loop {
+                            tokio::select! {
+                                biased;
+                                _ = ctx.cancellation_token.cancelled() => {
+                                    return Ok(TaskOutcome::Cancelled);
+                                }
+                                _ = tokio::time::sleep_until(wait_until) => break,
+                                item = input.next(), if *open => match item {
+                                    None => {
+                                        *open = false;
+                                        return Ok(TaskOutcome::Cancelled);
+                                    }
+                                    Some(BrainInput::Observation { observation, scene_revision }) => {
+                                        *last_observation = Some((observation, scene_revision));
+                                    }
+                                    Some(BrainInput::Audio(pcm)) => {
+                                        if let Some(pre_roll) = busy_voice.push(pcm) {
+                                            return Ok(TaskOutcome::VoiceInterrupted {
+                                                pre_roll,
+                                                socket_closed,
+                                            });
+                                        }
+                                    }
+                                    Some(_) => {}
+                                }
+                            }
+                        }
+                        *live_seq += 1;
+                        let snap_id = format!("skydive_snap_{task_seq}_{}", *live_seq);
+                        let (snap_obs_id, snap_rev) = last_observation
+                            .as_ref()
+                            .map(|(o, rev)| (Some(o.observation_id), *rev))
+                            .unwrap_or((None, 0));
+                        let _ = events
+                            .emit(BrainEvent::Update {
+                                envelope: Envelope {
+                                    session_id: ctx.session_id.clone(),
+                                    generation_id: ctx.generation_id,
+                                    seq: *live_seq,
+                                    command_id: snap_id.clone(),
+                                    observation_id: snap_obs_id,
+                                    scene_revision: snap_rev,
+                                },
+                                update: Update::Ready(Action::Inspect { target: None }),
+                            })
+                            .await;
+                        let snap_deadline =
+                            tokio::time::Instant::now() + std::time::Duration::from_millis(900);
+                        loop {
+                            tokio::select! {
+                                biased;
+                                _ = ctx.cancellation_token.cancelled() => {
+                                    return Ok(TaskOutcome::Cancelled);
+                                }
+                                _ = tokio::time::sleep_until(snap_deadline) => break,
+                                item = input.next(), if *open => match item {
+                                    None => {
+                                        *open = false;
+                                        return Ok(TaskOutcome::Cancelled);
+                                    }
+                                    Some(BrainInput::Observation { observation, scene_revision }) => {
+                                        *last_observation = Some((observation, scene_revision));
+                                    }
+                                    Some(BrainInput::ToolResult { command_id, .. }) if command_id == snap_id => {
+                                        while let Some(next_item) = tokio::task::unconstrained(input.next()).now_or_never() {
+                                            if let Some(BrainInput::Observation { observation, scene_revision }) = next_item {
+                                                *last_observation = Some((observation, scene_revision));
+                                            } else if next_item.is_none() {
+                                                *open = false;
+                                                break;
+                                            }
+                                        }
+                                        break;
+                                    }
+                                    Some(_) => {}
+                                }
+                            }
+                        }
+                    }
                     let report = if fast.intent == "take_screenshot" {
                         "Der Screenshot wurde aufgenommen, gespeichert und in die Zwischenablage kopiert.".into()
+                    } else if fast.intent == "open_url" {
+                        format!(
+                            "{} ({}) wurde im Browser geöffnet und der aktuelle Screenshot liegt jetzt vor. Lies oder fasse kurz in 1-2 Sätzen zusammen, was dort zu sehen ist.",
+                            fast.display_name, fast.target
+                        )
                     } else {
                         format!("{} wurde geöffnet.", fast.display_name)
                     };

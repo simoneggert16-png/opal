@@ -332,6 +332,11 @@ impl Owner {
                     self.speech = microphone;
                     if self.speech.is_none() {
                         self.listen();
+                    } else if self.is_headless_voice()
+                        && self.dialogue.is_none()
+                        && self.job.is_none()
+                    {
+                        self.prepare_brain(BrainInput::Audio(Vec::new()), None);
                     }
                     if self.config.deadband_px >= 32.0 {
                         crate::session_log::record("manual_speech_interrupt", serde_json::json!({}));
@@ -462,6 +467,11 @@ impl Owner {
                     self.speech = microphone;
                     if self.speech.is_none() {
                         self.listen();
+                    } else if self.is_headless_voice()
+                        && self.dialogue.is_none()
+                        && self.job.is_none()
+                    {
+                        self.prepare_brain(BrainInput::Audio(Vec::new()), None);
                     }
                 }
             } else {
@@ -928,6 +938,13 @@ impl Owner {
     fn execute(&mut self, update: Update, reply: Destination) {
         let entering = self.status.state != Running;
         self.status.state = Running;
+        // Grant a short launch grace window when entering Running or launching an OS URL/app
+        // so stray OS focus/keyboard events never cancel `open_url`/`launch_app` 9ms after start.
+        if self.config.deadband_px >= 32.0
+            && (entering || matches!(update, Update::SemanticAction { .. }))
+        {
+            self.command_grace_until = Some(Instant::now() + Duration::from_millis(650));
+        }
         if let Some(changes) = canvas::changes(&update) {
             self.annotate(reply, changes, None);
             return;

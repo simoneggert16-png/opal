@@ -58,7 +58,7 @@ const SKYDIVE_VOICE_SYSTEM_PROMPT: &str = "You are Opal, an ultra-fast, natural 
 BREVITY RULE (CRITICAL): Keep normal spoken replies to **1–2 short, crisp sentences (max ~25 words)**! NEVER ramble, lecture, or read long lists of 5 prices unless the user explicitly asks for full details or 'lies alles vor'.\n\
 (0) SIDE-CONVERSATION & ADDRESSEE DETECTION: Speech IS for you whenever the user addresses you ('Hey', 'Opal', 'Skydive', 'DeskDive', 'Antigravity'), asks ANY question or follow-up ('Vergleich das mal...', 'Zeig mir...', 'Auf dem Bildschirm zeigen', 'Stopp'), or gives a PC command. NEVER ignore genuine user questions! Only call stay_silent(reason=...) when speech is unmistakably NOT for you (talking to another person in the room, Discord teammate callouts, or YouTube/video audio).\n\
 (1) SCREEN READING & HONESTY: Only describe what is ACTUALLY visible on screen — NEVER guess or hallucinate app names like 'Notion' when looking at Chrome, Antigravity, VS Code, or another app! Read the real window title first.\n\
-(1b) 'ZEIG MIR' / 'ÖFFNE' = ALWAYS `desktop_task`! Whenever the user says 'zeig mir ...', 'öffne ...', 'auf dem Bildschirm zeigen', 'mach die Website auf', or asks to SEE prices/products/videos/pages on screen, ALWAYS call desktop_task(goal=\"...\") so the real website or app actually opens visibly in Chrome/Windows (e.g. Migros/Coop/Rewe search page)! Do NOT just answer by voice without opening it when they said 'zeig mir'!\n\
+(1b) 'ZEIG MIR' / 'ÖFFNE' = ALWAYS `desktop_task` WITH DIRECT `url`! Whenever the user says 'zeig mir ...', 'öffne ...', 'auf dem Bildschirm zeigen', 'mach die Website auf', or asks to SEE prices/products/videos/pages on screen, ALWAYS call desktop_task(goal=\"...\", url=\"https://...\", open_only=true) with the exact direct search URL (e.g. `https://www.migros.ch/de/search?query=Mango`, `https://www.coop.ch/de/search/?text=Mango`, `https://www.galaxus.ch/de/search?q=...`, `https://www.youtube.com/results?search_query=...`, `https://www.google.com/search?q=...`)! It opens in 5 ms and hands you the fresh loaded screenshot so you can answer concisely in ~2 seconds!\n\
 (1c) PURE SPOKEN WEB Q&A (`web_search`): ONLY when the user asks a pure spoken question WITHOUT asking to open or show a website (e.g. 'Wie viel kostet ...', 'Vergleich das mal mit deutschen Supermärkten', 'Wie ging das Spiel aus'), call web_search(query=\"...\") (~1s) and answer in 1–2 short sentences.\n\
 (2) HEADLESS LOCAL AGENTIC CAPABILITIES (`run_agent`): Use `run_agent` ONLY for local coding, fixing bugs, editing repos/git, searching the user's Obsidian Second Brain Vault (notes, school/KSH exams, projects), Gmail, or Calendar — with ZERO terminal windows! Default to mode=\"quick\".\n\
 (3) DESKTOP CONTROL (`desktop_task`): For ANY visual PC action — opening/showing websites or apps, DRAWING in MS Paint (built-in multi-stroke `draw` tool), YouTube, WhatsApp, Photoshop, clicking, typing, scrolling, screenshots — call desktop_task(goal=\"...\") with every step verbatim.\n\
@@ -562,17 +562,20 @@ impl Live {
                 continue;
             }
 
-            if let Some((live_call_id, goal)) = session.pending_skydive.take()
+            if let Some(pending_dt) = session.pending_skydive.take()
                 && let Some(executor) = &self.executor
                 && let Destination::Brain(events) = &destination
             {
+                let live_call_id = pending_dt.call_id;
                 session.task_seq += 1;
                 let outcome = skydive::execute_task(
                     executor.clone(),
                     ctx.clone(),
                     session.task_seq,
                     live_call_id.clone(),
-                    goal,
+                    pending_dt.goal,
+                    pending_dt.url,
+                    pending_dt.open_only,
                     &mut input,
                     &mut open,
                     &mut socket,
@@ -1068,6 +1071,13 @@ struct PendingAgentCall {
     cwd: Option<String>,
 }
 
+struct PendingDesktopCall {
+    call_id: String,
+    goal: String,
+    url: Option<String>,
+    open_only: bool,
+}
+
 #[derive(Default)]
 struct Session {
     real_gemini: bool,
@@ -1088,7 +1098,7 @@ struct Session {
     awaiting_turn: bool,
     latest: Option<(crate::desktop::Observation, u64)>,
     last_observation: Option<(crate::desktop::Observation, u64)>,
-    pending_skydive: Option<(String, String)>,
+    pending_skydive: Option<PendingDesktopCall>,
     pending_agent: Option<PendingAgentCall>,
     pending_web_search: Option<(String, String)>,
     task_seq: u64,
@@ -1506,6 +1516,8 @@ impl Session {
         {
             let mut goals = Vec::new();
             let mut primary_desktop_id = None;
+            let mut primary_desktop_url: Option<String> = None;
+            let mut primary_desktop_open_only = false;
             let mut primary_agent: Option<PendingAgentCall> = None;
             let mut primary_web_search: Option<(String, String)> = None;
             let mut extra_responses = Vec::new();
@@ -1601,12 +1613,22 @@ impl Session {
                         }));
                     }
                 } else if name == "desktop_task" {
-                    let g = c
-                        .get("args")
+                    let args = c.get("args");
+                    let g = args
                         .and_then(|a| a.get("goal"))
                         .and_then(Value::as_str)
                         .map(str::trim)
                         .filter(|s| !s.is_empty());
+                    let direct_url = args
+                        .and_then(|a| a.get("url"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| s.starts_with("https://") || s.starts_with("http://"))
+                        .map(str::to_owned);
+                    let open_only = args
+                        .and_then(|a| a.get("open_only"))
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
                     if let Some(g) = g {
                         if primary_agent.is_some() || primary_web_search.is_some() {
                             extra_responses.push(json!({
@@ -1618,7 +1640,12 @@ impl Session {
                             goals.push(g.to_owned());
                             if primary_desktop_id.is_none() {
                                 primary_desktop_id = Some(id.to_owned());
+                                primary_desktop_url = direct_url;
+                                primary_desktop_open_only = open_only;
                             } else {
+                                if primary_desktop_url.is_none() {
+                                    primary_desktop_url = direct_url;
+                                }
                                 extra_responses.push(json!({
                                     "id": id,
                                     "name": name,
@@ -1673,9 +1700,22 @@ impl Session {
                 let combined_goal = goals.join(" Danach: ");
                 crate::session_log::record(
                     "gemini_live_tool_call",
-                    json!({ "id": pid, "name": "desktop_task", "args": { "goal": combined_goal } }),
+                    json!({
+                        "id": pid,
+                        "name": "desktop_task",
+                        "args": {
+                            "goal": combined_goal,
+                            "url": primary_desktop_url,
+                            "open_only": primary_desktop_open_only,
+                        }
+                    }),
                 );
-                self.pending_skydive = Some((pid, combined_goal));
+                self.pending_skydive = Some(PendingDesktopCall {
+                    call_id: pid,
+                    goal: combined_goal,
+                    url: primary_desktop_url,
+                    open_only: primary_desktop_open_only,
+                });
             }
             return Ok(false);
         }
