@@ -177,7 +177,7 @@ export const StudioToDistortSection: React.FC<StudioToDistortSectionProps> = ({
       id="how-it-works"
       ref={containerRef}
       className="relative w-full"
-      style={{ height: '240vh' }}
+      style={{ height: '380vh' }}
     >
       <div className="sticky top-0 h-[100svh] w-full overflow-hidden bg-[#f5f5f7]">
         {editorFadeOut > 0.01 && (
@@ -189,33 +189,33 @@ export const StudioToDistortSection: React.FC<StudioToDistortSectionProps> = ({
             }}
           >
             <div className="w-full max-w-[1340px] flex items-center gap-6 lg:gap-10">
-              {/* LEFT: Dark rounded bezel framing the Opal Windows 11 Desktop & Island Studio */}
+              {/* LEFT: Sleek Native Windows 11 Desktop Window (Zero Tablet Bezel!) */}
               <div
                 className="relative flex-1 min-w-0"
                 style={{ perspective: '1500px', zIndex: 10 }}
               >
                 <div
-                  className="relative w-full aspect-[1.22/1] max-h-[76svh] rounded-[28px] bg-[#161618] p-5 md:p-8 flex items-center justify-center overflow-hidden shadow-[0_28px_70px_rgba(0,0,0,0.16)] will-change-transform"
+                  className="relative w-full aspect-[16/10] max-h-[74svh] rounded-[16px] bg-white border border-black/[0.10] flex flex-col overflow-hidden shadow-[0_24px_64px_rgba(0,0,0,0.12)] will-change-transform"
                   style={{
-                    transform: `scale(${1 - finishBeat * 0.06})`,
+                    transform: `scale(${1 - finishBeat * 0.05})`,
                   }}
                 >
                   <div
-                    className="w-full h-full bg-white rounded-[16px] border border-[#e5e5ea] overflow-hidden flex flex-col shadow-2xl origin-center will-change-transform"
+                    className="w-full h-full bg-white flex flex-col origin-center will-change-transform"
                     style={{
                       transform: `scale(${editorZoom * (1 - finishBeat * 0.14)})`,
                     }}
                   >
-                    {/* Top Opal Desktop Studio Bar */}
-                    <div className="h-9 px-3 border-b border-[#ececf0] flex items-center justify-between text-[10px] text-[#6e6e73] shrink-0 bg-white">
+                    {/* Native Windows 11 Titlebar with Win32 Caption Controls */}
+                    <div className="h-9 px-3 border-b border-[#ececf0] flex items-center justify-between text-[10px] text-[#6e6e73] shrink-0 bg-[#f9f9fb]">
                       <div className="flex items-center gap-2">
                         <OpalMark size={16} />
                         <span className="font-semibold text-[#1d1d1f] tracking-tight">opal</span>
                         <span className="text-[#c7c7cc]">/</span>
                         <span className="text-[#1d1d1f]/75">Windows 11 · PerMonitorV2</span>
                       </div>
-                      <div className="hidden sm:flex items-center gap-1 bg-[#f5f5f7] p-0.5 rounded-full">
-                        {['$0 Local', 'Voice 24kHz', 'MCP', 'SMTC'].map((r, rIdx) => (
+                      <div className="hidden sm:flex items-center gap-1 bg-[#f0f0f4] p-0.5 rounded-full">
+                        {['$0 Local', 'Voice 24kHz', 'MCP', 'VScreen'].map((r, rIdx) => (
                           <span
                             key={r}
                             className={`px-2 py-0.5 rounded-full text-[9px] font-medium ${
@@ -232,10 +232,15 @@ export const StudioToDistortSection: React.FC<StudioToDistortSectionProps> = ({
                           60 FPS
                         </span>
                       </div>
-                      <div className="flex items-center gap-1.5">
-                        <span className="px-2.5 py-1 rounded-full bg-[#1d1d1f] text-white text-[9px] font-medium tabular">
+                      <div className="flex items-center gap-3 text-[#6e6e73]">
+                        <span className="px-2 py-0.5 rounded-full bg-[#1d1d1f] text-white text-[9px] font-medium tabular">
                           0.0 px drift
                         </span>
+                        <div className="hidden sm:flex items-center gap-2.5 pl-1 text-[11px] leading-none select-none opacity-65" aria-hidden="true">
+                          <span>─</span>
+                          <span>□</span>
+                          <span>×</span>
+                        </div>
                       </div>
                     </div>
 

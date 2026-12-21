@@ -946,10 +946,15 @@ public partial class MainWindow : Window
         bool v = _virtualScreen.IsVirtualMode;
         if (BtnLiveScreenMode is not null && BtnVirtualScreenMode is not null)
         {
-            BtnLiveScreenMode.Background = v ? Freeze(Color.FromArgb(34, 255, 255, 255)) : BrushWhite;
+            BtnLiveScreenMode.Background = v ? Brushes.Transparent : BrushWhite;
+            BtnLiveScreenMode.BorderBrush = v ? Brushes.Transparent : Freeze(Color.FromArgb(128, 255, 255, 255));
             BtnLiveScreenMode.Foreground = v ? BrushMutedLight : BrushObsidian;
-            BtnVirtualScreenMode.Background = v ? BrushGreen : Freeze(Color.FromArgb(34, 255, 255, 255));
-            BtnVirtualScreenMode.Foreground = v ? BrushObsidian : BrushMutedLight;
+
+            BtnVirtualScreenMode.Background = v ? Freeze(Color.FromArgb(46, 48, 209, 88)) : Brushes.Transparent;
+            BtnVirtualScreenMode.BorderBrush = v ? Freeze(Color.FromArgb(120, 48, 209, 88)) : Brushes.Transparent;
+            BtnVirtualScreenMode.Foreground = v ? BrushPureWhite : BrushMutedLight;
+            if (VScreenActiveDot is not null)
+                VScreenActiveDot.Visibility = v ? Visibility.Visible : Visibility.Collapsed;
         }
     }
 

@@ -587,13 +587,13 @@
                             </StackPanel>
                         </Border>
 
-                        <!-- SECTION D: WORKSPACE MODE (MY SCREEN vs ISOLATED VIRTUAL SCREEN) -->
+                        <!-- SECTION D: WORKSPACE MODE (APPLE DARK LIQUID GLASS PILLS) -->
                         <Border x:Name="WorkspaceModeBar"
                                 Margin="0,9,0,0"
-                                Padding="8,7"
-                                CornerRadius="13"
-                                Background="#14FFFFFF"
-                                BorderBrush="#26FFFFFF"
+                                Padding="4"
+                                CornerRadius="16"
+                                Background="#18080A10"
+                                BorderBrush="#2EFFFFFF"
                                 BorderThickness="1">
                             <Grid>
                                 <Grid.ColumnDefinitions>
@@ -604,57 +604,61 @@
                                 </Grid.ColumnDefinitions>
                                 <Button x:Name="BtnLiveScreenMode"
                                         Grid.Column="0"
-                                        Height="24"
-                                        Margin="0,0,4,0"
+                                        Height="26"
+                                        Margin="0,0,3,0"
+                                        Padding="8,0"
+                                        Style="{StaticResource GlassPillButton}"
+                                        Background="Transparent"
+                                        BorderBrush="Transparent"
+                                        Foreground="#C4FFFFFF"
                                         Content="My Screen"
                                         FontSize="10.5"
                                         FontWeight="SemiBold"
-                                        Foreground="#FF080A10"
-                                        Background="#EEFFFFFF"
-                                        BorderThickness="0"
-                                        Cursor="Hand"
                                         ToolTip="Opal acts directly on your visible screen"
                                         Click="OnSelectLiveScreenClick"/>
                                 <Button x:Name="BtnVirtualScreenMode"
                                         Grid.Column="1"
-                                        Height="24"
-                                        Margin="0,0,5,0"
-                                        Content="Virtual Screen"
+                                        Height="26"
+                                        Margin="0,0,4,0"
+                                        Padding="8,0"
+                                        Style="{StaticResource GlassPillButton}"
+                                        Background="#2630D158"
+                                        BorderBrush="#6630D158"
+                                        Foreground="#FFFFFFFF"
                                         FontSize="10.5"
                                         FontWeight="SemiBold"
-                                        Foreground="#CCFFFFFF"
-                                        Background="#22FFFFFF"
-                                        BorderThickness="0"
-                                        Cursor="Hand"
                                         ToolTip="Isolated 1920x1080 background screen — your clicks never disturb Opal"
-                                        Click="OnSelectVirtualScreenClick"/>
+                                        Click="OnSelectVirtualScreenClick">
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Ellipse x:Name="VScreenActiveDot" Width="5.5" Height="5.5" Fill="#FF30D158" Margin="0,0,5,0" VerticalAlignment="Center"/>
+                                        <TextBlock Text="Virtual Screen" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                </Button>
                                 <Button x:Name="BtnPeekVirtualScreen"
                                         Grid.Column="2"
-                                        Height="24"
-                                        Padding="8,0"
+                                        Height="26"
+                                        Padding="10,0"
                                         Margin="0,0,4,0"
+                                        Style="{StaticResource GlassPillButton}"
+                                        Background="#1EFFFFFF"
+                                        BorderBrush="#3CFFFFFF"
+                                        Foreground="#F0FFFFFF"
                                         Content="Peek"
                                         FontSize="10.5"
                                         FontWeight="SemiBold"
-                                        Foreground="#FFFFFFFF"
-                                        Background="#2C30D158"
-                                        BorderBrush="#5530D158"
-                                        BorderThickness="1"
-                                        Cursor="Hand"
                                         ToolTip="Watch live what Opal &amp; Antigravity are doing on the Virtual Screen"
                                         Click="OnPeekVirtualScreenClick"/>
                                 <Button x:Name="BtnBringToScreen"
                                         Grid.Column="3"
-                                        Height="24"
-                                        Padding="8,0"
+                                        Height="26"
+                                        Padding="10,0"
+                                        Style="{StaticResource GlassPillButton}"
+                                        Background="#22FFFFFF"
+                                        BorderBrush="#4AFFFFFF"
+                                        Foreground="#FFFFFFFF"
                                         Content="Bring Here"
                                         FontSize="10.5"
                                         FontWeight="SemiBold"
-                                        Foreground="#FFFFFFFF"
-                                        Background="#2C0A84FF"
-                                        BorderBrush="#550A84FF"
-                                        BorderThickness="1"
-                                        Cursor="Hand"
                                         ToolTip="Bring Opal's Virtual Screen session onto your main monitor"
                                         Click="OnBringToScreenClick"/>
                             </Grid>

@@ -60,26 +60,27 @@
                            VerticalAlignment="Center"/>
 
                 <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
-                    <Button Content="Login Virtual Browser"
-                            Padding="10,4"
+                    <Button Content="Open on My Screen"
+                            Height="28"
+                            Padding="12,0"
                             Margin="0,0,6,0"
-                            Background="#2830D158"
-                            Foreground="#FFFFFFFF"
-                            BorderBrush="#6630D158"
-                            BorderThickness="1"
-                            FontSize="11.5"
-                            Cursor="Hand"
-                            ToolTip="Open Opal's dedicated Virtual Browser once to sign into TikTok, Instagram, Google &amp; Meta — then Opal runs 100% invisibly in the background"
-                            Click="OnOpenInteractiveLoginClick"/>
-                    <Button Content="Hide"
-                            Padding="10,4"
-                            Margin="0,0,6,0"
+                            Style="{StaticResource GlassPillButton}"
                             Background="#24FFFFFF"
                             Foreground="#FFFFFFFF"
-                            BorderBrush="#3CFFFFFF"
-                            BorderThickness="1"
+                            BorderBrush="#4CFFFFFF"
                             FontSize="11.5"
-                            Cursor="Hand"
+                            FontWeight="SemiBold"
+                            ToolTip="Bring this Virtual Screen session directly onto your visible monitor"
+                            Click="OnOpenInteractiveLoginClick"/>
+                    <Button Content="Hide"
+                            Height="28"
+                            Padding="12,0"
+                            Style="{StaticResource GlassPillButton}"
+                            Background="#16FFFFFF"
+                            Foreground="#E0FFFFFF"
+                            BorderBrush="#32FFFFFF"
+                            FontSize="11.5"
+                            FontWeight="Medium"
                             Click="OnHideClick"/>
                 </StackPanel>
             </Grid>
