@@ -405,7 +405,7 @@ pub(super) fn skydive_live_declarations() -> Vec<Value> {
     vec![
         json!({
             "name": "desktop_task",
-            "description": "Execute any action or multi-step workflow on the user's Windows 11 desktop: opening/focusing apps or URLs, DRAWING in MS Paint / Canvas (has a native multi-stroke `draw` tool for portraits, figures, sketches, shapes — NEVER refuse drawing!), downloading files, editing/colorgrading in Photoshop/Camera Raw, clicking buttons/menus/tabs, typing, searching, sending messages, or taking screenshots. CRITICAL: Pass EVERY SINGLE STEP the user asked for verbatim into `goal` (never drop drawing/colorgrading/editing/sending steps!). Report back ONLY what the returned report confirms was actually done.",
+            "description": "Execute any visual action on the user's Windows 11 desktop: OPENING OR SHOWING websites/URLs/apps on screen (whenever the user says 'zeig mir', 'öffne', 'mach auf', 'auf dem Bildschirm', 'Website zeigen' — e.g. opening Migros/Coop/Rewe/YouTube/etc. in Chrome!), DRAWING in MS Paint, downloading files, editing in Photoshop, clicking, typing, searching inside a page, sending messages, or taking screenshots. CRITICAL: Whenever the user asks you to SHOW ('zeig mir') or OPEN a website/product/page, ALWAYS use `desktop_task` so they actually see it on their screen!",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -419,7 +419,7 @@ pub(super) fn skydive_live_declarations() -> Vec<Value> {
         }),
         json!({
             "name": "web_search",
-            "description": "Ultra-fast (~1s) live Google Search for up-to-date facts, prices (e.g. German/Swiss supermarkets, products, stocks), news, sports scores, weather, comparisons, and quick web lookups. ALWAYS prefer `web_search` over `run_agent` for web facts and price comparisons — it is 20x faster!",
+            "description": "Ultra-fast (~1s) live Google Search for pure spoken Q&A facts, price comparisons, news, sports scores, or weather ONLY when the user is NOT asking to open or visually show a website on their screen (e.g. 'Wie viel kostet...', 'Vergleich das mal mit deutschen Supermärkten'). If the user says 'zeig mir' or 'öffne die Website', use `desktop_task` instead!",
             "parameters": {
                 "type": "object",
                 "properties": {

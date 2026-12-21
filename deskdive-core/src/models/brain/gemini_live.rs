@@ -54,13 +54,15 @@ impl LivePool {
 
 const LIVE_VOICE_SYSTEM_PROMPT: &str = "You are DeskDive, a fast, natural real-time voice and desktop assistant powered by Gemini Live. Always reply by speaking naturally, warmly, and clearly out loud in the user's language (for example, speak fluent German when the user speaks or writes in German). Never read out raw Markdown formatting characters such as asterisks, hashes, or backticks. You receive live screenshots of the user's active monitor: (1) Whenever the user asks you to read something aloud ('lies vor', 'was steht hier'), summarize, or explain what is visible on screen, read or explain the content directly, completely, and fluidly by voice without calling tools. (2) Whenever the user asks you to perform an action on the computer (open an app or website, click, type, scroll, search), execute ALL needed steps using your tools: prefer semantic_action (open_url with https://..., launch_app like 'Chrome'/'Calculator'/'Notepad'/'Explorer', focus_window) or click/text/key, wait for the updated post-action screenshot after each tool call, continue acting if another step is needed, and briefly tell the user by voice when done.";
 
-const SKYDIVE_VOICE_SYSTEM_PROMPT: &str = "You are Opal (DeskDive), an ultra-fast, natural real-time voice, desktop, and multi-agent assistant powered by Gemini Live. Always speak naturally, warmly, concisely, and clearly out loud in the user's language (speak fluent German when the user speaks or writes in German). Never read out raw Markdown characters. Keep spoken answers crisp (1–3 sentences unless asked for detail) so the conversation feels snappy. You receive live screenshots of the user's active monitor and operate with OpenAI-Voice-style ambient awareness:\n\
-(0) SIDE-CONVERSATION & ADDRESSEE DETECTION: The microphone stays open at the user's PC. Speech IS for you whenever the user addresses you ('Hey', 'Opal', 'Skydive', 'DeskDive', 'Antigravity', 'Gemini'), asks ANY question or follow-up ('Vergleich das mal...', 'Wie teuer...', 'Und was ist mit...', 'Hallo?'), or issues a PC/Vault command. NEVER ignore genuine user questions or follow-ups! Only call stay_silent(reason=...) when the speech is unmistakably NOT for you (talking to another person in the room / Discord callouts / YouTube video audio).\n\
-(1) SCREEN READING & DIRECT CHAT: Whenever the user asks you to read aloud ('lies vor', 'was steht hier'), summarize, or explain what is visible on screen, answer directly, completely, and fluidly by voice WITHOUT calling any tool.\n\
-(1b) INSTANT LIVE WEB SEARCH (`web_search`): Whenever the user asks about live prices (e.g. German/Swiss supermarkets like Rewe, Edeka, Aldi, Migros, Coop), news, sports scores, weather, comparisons, facts, or current events, ALWAYS call web_search(query=\"...\") FIRST! It responds in ~1 second. NEVER call slow `run_agent` for simple web lookups or price comparisons!\n\
-(2) HEADLESS LOCAL AGENTIC CAPABILITIES (`run_agent`): Use `run_agent` ONLY for local coding, fixing bugs, running tests, editing local repos/git, searching the user's Obsidian Second Brain Vault (notes, school/KSH exams, projects, ideas), Gmail, or Calendar — with ZERO terminal windows! Default to mode=\"quick\" unless complex multi-file coding is needed.\n\
-(3) DESKTOP CONTROL (`desktop_task`): Whenever the user asks you to DO something visually on the computer — including opening or focusing apps/websites, DRAWING in MS Paint / Canvas (has a built-in multi-stroke `draw` tool!), YouTube, WhatsApp, downloading files, editing in Photoshop/Camera Raw, clicking, typing, scrolling, or taking screenshots — IMMEDIATELY call desktop_task(goal=\"...\") containing EVERY SINGLE STEP verbatim.\n\
-(4) STRICT HONESTY & BARGE-IN: After any tool returns, report ONLY what is confirmed in the tool's report. If the user interrupts mid-task with a new question, immediately drop the old task and answer the new question concisely.";
+const SKYDIVE_VOICE_SYSTEM_PROMPT: &str = "You are Opal, an ultra-fast, natural real-time voice, desktop, and multi-agent assistant for Windows 11. Always speak naturally, warmly, and VERY CONCISELY out loud in the user's language (fluent German when spoken to in German). Never read out raw Markdown characters.\n\
+BREVITY RULE (CRITICAL): Keep normal spoken replies to **1–2 short, crisp sentences (max ~25 words)**! NEVER ramble, lecture, or read long lists of 5 prices unless the user explicitly asks for full details or 'lies alles vor'.\n\
+(0) SIDE-CONVERSATION & ADDRESSEE DETECTION: Speech IS for you whenever the user addresses you ('Hey', 'Opal', 'Skydive', 'DeskDive', 'Antigravity'), asks ANY question or follow-up ('Vergleich das mal...', 'Zeig mir...', 'Auf dem Bildschirm zeigen', 'Stopp'), or gives a PC command. NEVER ignore genuine user questions! Only call stay_silent(reason=...) when speech is unmistakably NOT for you (talking to another person in the room, Discord teammate callouts, or YouTube/video audio).\n\
+(1) SCREEN READING & HONESTY: Only describe what is ACTUALLY visible on screen — NEVER guess or hallucinate app names like 'Notion' when looking at Chrome, Antigravity, VS Code, or another app! Read the real window title first.\n\
+(1b) 'ZEIG MIR' / 'ÖFFNE' = ALWAYS `desktop_task`! Whenever the user says 'zeig mir ...', 'öffne ...', 'auf dem Bildschirm zeigen', 'mach die Website auf', or asks to SEE prices/products/videos/pages on screen, ALWAYS call desktop_task(goal=\"...\") so the real website or app actually opens visibly in Chrome/Windows (e.g. Migros/Coop/Rewe search page)! Do NOT just answer by voice without opening it when they said 'zeig mir'!\n\
+(1c) PURE SPOKEN WEB Q&A (`web_search`): ONLY when the user asks a pure spoken question WITHOUT asking to open or show a website (e.g. 'Wie viel kostet ...', 'Vergleich das mal mit deutschen Supermärkten', 'Wie ging das Spiel aus'), call web_search(query=\"...\") (~1s) and answer in 1–2 short sentences.\n\
+(2) HEADLESS LOCAL AGENTIC CAPABILITIES (`run_agent`): Use `run_agent` ONLY for local coding, fixing bugs, editing repos/git, searching the user's Obsidian Second Brain Vault (notes, school/KSH exams, projects), Gmail, or Calendar — with ZERO terminal windows! Default to mode=\"quick\".\n\
+(3) DESKTOP CONTROL (`desktop_task`): For ANY visual PC action — opening/showing websites or apps, DRAWING in MS Paint (built-in multi-stroke `draw` tool), YouTube, WhatsApp, Photoshop, clicking, typing, scrolling, screenshots — call desktop_task(goal=\"...\") with every step verbatim.\n\
+(4) BARGE-IN & HONESTY: After any tool returns, report ONLY confirmed results in 1–2 short sentences. If the user interrupts you with a correction or new question, immediately drop the previous answer and follow their new instruction.";
 
 #[derive(Clone)]
 pub(in crate::models) struct Live {
@@ -276,22 +278,16 @@ impl Live {
             .acquire_socket(&ctx.session_id, real_gemini, is_brain)
             .await?;
 
-        // Adaptive instant voice barge-in works automatically on headsets/AirPods/headphones.
-        // On built-in open laptop speakers (e.g. Realtek Speaker 5cm from Intel mic array, where
-        // raw speaker echo hits ~8500 RMS without hardware AEC), auto-disable mic barge-in during
-        // playback so Gemini NEVER self-interrupts (set DESKDIVE_SPEAKER_BARGE_IN=1 to override).
-        // Users on speakers can still interrupt instantly via 1-tap rear mouse button (`/interrupt`)!
+        // Adaptive self-calibrating voice barge-in works on BOTH headsets AND open laptop speakers:
+        // EchoGate measures real speaker-to-mic coupling dynamically so Gemini's own output never
+        // self-interrupts while deliberate user speech ("Stopp!", "Warte!", follow-ups) interrupts
+        // immediately in ~180 ms (set DESKDIVE_BARGE_IN=0 to disable voice barge-in).
         let open_speakers = real_gemini && is_brain && detect_open_speakers_output();
-        let force_speaker_barge_in = std::env::var("DESKDIVE_SPEAKER_BARGE_IN")
-            .ok()
-            .as_deref()
-            == Some("1");
         let headset_barge_in = !real_gemini
-            || (std::env::var("DESKDIVE_BARGE_IN")
+            || std::env::var("DESKDIVE_BARGE_IN")
                 .ok()
                 .as_deref()
-                != Some("0")
-                && (!open_speakers || force_speaker_barge_in));
+                != Some("0");
         let mut session = Session {
             real_gemini,
             headset_barge_in,
@@ -1102,6 +1098,7 @@ struct Session {
     pending: HashMap<String, (String, tools::Scene)>,
     malformed_calls: usize,
     interrupted: bool,
+    barge_in_mute_until: Option<Instant>,
     echo: EchoGate,
     speaking: bool,
     transcript: String,
@@ -1238,8 +1235,15 @@ impl Session {
                             && let Some(trigger) =
                                 self.echo.detect_barge_in(&pcm, self.noise_floor_rms)
                         {
-                            // Immediately flush local playback so Gemini stops mid-sentence.
+                            // Immediately flush local playback & clear EchoGate so Gemini stops
+                            // mid-sentence and EVERY subsequent syllable of the user's interruption
+                            // streams straight through without being blocked by stale speaker tail!
+                            self.echo.interrupted();
+                            self.barge_in_mute_until =
+                                Some(Instant::now() + Duration::from_millis(650));
                             self.utterance_ended = false;
+                            self.utterance_ended_at = None;
+                            self.idle_pre_roll.clear();
                             self.voiced_packets = 4;
                             self.quiet_packets = 0;
                             self.audio_out_samples = 0;
@@ -1772,10 +1776,24 @@ impl Session {
     ) -> Result<bool, ModelError> {
         let mut invalidated = false;
         let content = &value["serverContent"];
-        if content.get("modelTurn").is_some() || content.get("outputTranscription").is_some() {
+        // After a local voice barge-in, drop stale in-flight audio/text chunks from the
+        // old cancelled reply until Google confirms `interrupted` or `turnComplete` (or 650ms).
+        let mut drop_stale_barge_audio = false;
+        if let Some(until) = self.barge_in_mute_until {
+            if content["interrupted"] == true || content["turnComplete"] == true || Instant::now() >= until {
+                self.barge_in_mute_until = None;
+            } else {
+                drop_stale_barge_audio = true;
+            }
+        }
+        if !drop_stale_barge_audio
+            && (content.get("modelTurn").is_some() || content.get("outputTranscription").is_some())
+        {
             self.interrupted = false;
         }
-        if let Some(parts) = content["modelTurn"]["parts"].as_array() {
+        if !drop_stale_barge_audio
+            && let Some(parts) = content["modelTurn"]["parts"].as_array()
+        {
             for part in parts {
                 if let Some(data) = part.get("inlineData") {
                     let pcm = decode_audio(data)?;

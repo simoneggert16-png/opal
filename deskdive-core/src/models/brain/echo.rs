@@ -4,9 +4,9 @@ use std::{collections::VecDeque, time::Duration};
 use tokio::time::Instant;
 
 const ECHO_TAIL: Duration = Duration::from_millis(150);
-const BARGE_ECHO_TAIL: Duration = Duration::from_millis(260);
-const BARGE_CALIBRATION_MS: u64 = 650;
-const BARGE_REARM_COOLDOWN: Duration = Duration::from_millis(1200);
+const BARGE_ECHO_TAIL: Duration = Duration::from_millis(240);
+const BARGE_CALIBRATION_MS: u64 = 450;
+const BARGE_REARM_COOLDOWN: Duration = Duration::from_millis(900);
 const VOICE_HOLD: Duration = Duration::from_millis(400);
 const SILENCE_POWER: f64 = 64.0 * 64.0;
 const MAX_CHUNKS: usize = 1024;
@@ -173,7 +173,7 @@ impl EchoGate {
         let playing = speaker_rms >= SILENCE_POWER.sqrt();
         let floor = noise_floor_rms.clamp(60.0, 450.0);
 
-        if self.barge_pre_roll.len() >= 6 {
+        if self.barge_pre_roll.len() >= 10 {
             self.barge_pre_roll.pop_front();
         }
         self.barge_pre_roll.push_back(pcm.to_vec());
@@ -243,21 +243,22 @@ impl EchoGate {
                 self.open_speakers_hint || self.echo_gain >= 0.08 || self.echo_peak_rms >= 320.0;
             let (thresh, required_windows) = if open_speakers {
                 // Built-in laptop or desktop speakers: scale threshold dynamically with speaker
-                // loudness + observed acoustic peak so Gemini's own voice never triggers barge-in.
-                let min_gain = if self.open_speakers_hint { 0.45 } else { 0.25 };
+                // loudness + observed acoustic peak so Gemini's own voice never self-interrupts,
+                // while deliberate user speech ("Stopp!", "Warte!", "Zeig mir...") breaks through in ~180 ms.
+                let min_gain = if self.open_speakers_hint { 0.30 } else { 0.22 };
                 let coupled_echo =
                     (speaker_rms * self.echo_gain.max(min_gain)).max(self.echo_peak_rms);
-                let t = (coupled_echo * 1.95)
-                    .max(self.echo_rms_ema * 2.60)
-                    .max(floor * 6.0)
-                    .max(2400.0);
-                (t, 10usize) // 200 ms sustained near-field speech
+                let t = (coupled_echo * 1.60)
+                    .max(self.echo_rms_ema * 2.15)
+                    .max(floor * 5.0)
+                    .max(1150.0);
+                (t, 9usize) // 180 ms sustained near-field speech
             } else {
                 // Headphones / AirPods / closed headset: near-zero echo -> snappy ~100 ms barge-in!
                 let t = (floor * 3.4)
                     .max(self.echo_peak_rms * 2.3)
                     .max(self.echo_rms_ema * 2.4)
-                    .max(540.0);
+                    .max(480.0);
                 (t, 5usize) // 100 ms sustained speech
             };
 
@@ -279,7 +280,8 @@ impl EchoGate {
                     return Some(trigger);
                 }
             } else {
-                self.barge_streak = 0;
+                // Gentle decay tolerates brief 20ms consonant dips inside interrupting words ("Stopp!", "Warte!").
+                self.barge_streak = self.barge_streak.saturating_sub(1);
                 // Keep adapting acoustic coupling smoothly throughout the utterance
                 // (fast attack for louder speaker syllables, very slow decay).
                 if sample_gain > self.echo_gain {
