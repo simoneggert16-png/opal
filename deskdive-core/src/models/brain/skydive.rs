@@ -48,26 +48,27 @@ pub(super) struct BusyVoiceDetector {
 }
 
 impl BusyVoiceDetector {
-    /// Sensitive detector while silently waiting on `run_agent` or `web_search` (~220 ms speech).
+    /// Sensitive detector while silently waiting on `run_agent` or `web_search` (~280 ms speech).
     pub(super) fn for_background_wait(noise_floor_rms: f64) -> Self {
         Self {
             noise_floor_rms: noise_floor_rms.clamp(60.0, 420.0),
-            min_rms: 240.0,
-            floor_mult: 2.6,
-            required_windows: 11,
+            min_rms: 420.0,
+            floor_mult: 3.5,
+            required_windows: 14,
             voiced_windows: 0,
             quiet_windows: 0,
             pre_roll: VecDeque::with_capacity(12),
         }
     }
 
-    /// Slightly stricter detector during `desktop_task` (~300 ms speech) so keystrokes/clicks don't false-trigger.
+    /// Deliberate speech detector during `desktop_task` (~360 ms speech) so ambient noise,
+    /// breathing, or clicks never abort an active task while clear "Stopp/Warte" cuts in fast.
     pub(super) fn for_desktop_task(noise_floor_rms: f64) -> Self {
         Self {
             noise_floor_rms: noise_floor_rms.clamp(60.0, 420.0),
-            min_rms: 340.0,
-            floor_mult: 3.0,
-            required_windows: 15,
+            min_rms: 640.0,
+            floor_mult: 4.2,
+            required_windows: 18,
             voiced_windows: 0,
             quiet_windows: 0,
             pre_roll: VecDeque::with_capacity(12),
@@ -100,8 +101,8 @@ impl BusyVoiceDetector {
                     (0.95 * self.noise_floor_rms + 0.05 * rms).clamp(60.0, 420.0);
                 if self.voiced_windows > 0 {
                     self.quiet_windows += 1;
-                    // Allow up to 120 ms inter-syllable dips (6 * 20 ms) before resetting.
-                    if self.quiet_windows > 6 {
+                    // Allow up to 80 ms inter-syllable dips (4 * 20 ms) before resetting.
+                    if self.quiet_windows > 4 {
                         self.voiced_windows = 0;
                         self.quiet_windows = 0;
                     }
@@ -124,6 +125,59 @@ struct FastLaunch {
     window_hint: String,
     display_name: String,
     is_only_open: bool,
+}
+
+fn url_host_brand(url: &str) -> Option<String> {
+    let parsed = url::Url::parse(url).ok()?;
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    let trimmed = host.strip_prefix("www.").unwrap_or(&host);
+    let stem = trimmed.split('.').next().unwrap_or("");
+    (stem.len() >= 3).then(|| stem.to_owned())
+}
+
+fn active_window_matches_url(url: &str, active_window: Option<&str>) -> bool {
+    let Some(win) = active_window.map(|w| w.to_ascii_lowercase()) else {
+        return false;
+    };
+    let is_browser = ["chrome", "edge", "firefox", "brave", "opera", "vivaldi", "arc"]
+        .iter()
+        .any(|b| win.contains(b));
+    if !is_browser {
+        return false;
+    }
+    url_host_brand(url).is_some_and(|brand| win.contains(&brand))
+}
+
+fn is_browser_loading_shell(title: Option<&str>, url: &str) -> bool {
+    let Some(raw) = title else {
+        return true;
+    };
+    let lower = raw.trim().to_ascii_lowercase();
+    if lower.is_empty()
+        || lower.starts_with("unbenannt")
+        || lower.starts_with("untitled")
+        || lower.starts_with("new tab")
+        || lower.starts_with("neuer tab")
+    {
+        return true;
+    }
+    // Many SPAs (e.g. Migros) initially show just "Migros - Google Chrome" while JS/products load,
+    // then update to "Migros Supermarkt – ... • Migros - Google Chrome" once rendered.
+    if let Some(brand) = url_host_brand(url) {
+        for suffix in [
+            " - google chrome",
+            " - microsoft edge",
+            " - mozilla firefox",
+            " - brave",
+        ] {
+            if let Some(prefix) = lower.strip_suffix(suffix)
+                && prefix.trim() == brand
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Extract a dynamic app name from a pure open command like "Öffne bitte Blender." or
@@ -513,172 +567,215 @@ pub(super) async fn execute_task(
 
     let mut steps = 0usize;
     let mut socket_closed = false;
+    let mut latest_scene_rev: u64 = last_observation.as_ref().map(|(_, rev)| *rev).unwrap_or(0);
 
     // If `last_observation` was invalidated (e.g., right after a voice barge-in bumped
     // Owner::scene_revision), pull a guaranteed fresh Observation + live scene_revision first
-    // so NO tool call can ever fail with `Stale scene revision`!
+    // (auto-adapting if Owner's revision is already > 0) so NO tool call can ever fail with
+    // `Stale scene revision`!
     if last_observation.is_none() {
-        *live_seq += 1;
-        let sync_id = format!("skydive_sync_{task_seq}_{}", *live_seq);
-        events
-            .emit(BrainEvent::Update {
-                envelope: Envelope {
-                    session_id: ctx.session_id.clone(),
-                    generation_id: ctx.generation_id,
-                    seq: *live_seq,
-                    command_id: sync_id.clone(),
-                    observation_id: None,
-                    scene_revision: 0,
-                },
-                update: Update::Ready(Action::Inspect { target: None }),
-            })
-            .await?;
-        let mut synced = false;
-        while !synced {
-            tokio::select! {
-                biased;
-                _ = ctx.cancellation_token.cancelled() => {
-                    return Ok(TaskOutcome::Cancelled);
-                }
-                item = input.next(), if *open => match item {
-                    None => {
-                        *open = false;
+        for _attempt in 0..3 {
+            *live_seq += 1;
+            let sync_id = format!("skydive_sync_{task_seq}_{}", *live_seq);
+            events
+                .emit(BrainEvent::Update {
+                    envelope: Envelope {
+                        session_id: ctx.session_id.clone(),
+                        generation_id: ctx.generation_id,
+                        seq: *live_seq,
+                        command_id: sync_id.clone(),
+                        observation_id: None,
+                        scene_revision: latest_scene_rev,
+                    },
+                    update: Update::Ready(Action::Inspect { target: None }),
+                })
+                .await?;
+            let mut synced = false;
+            let mut need_retry = false;
+            while !synced {
+                tokio::select! {
+                    biased;
+                    _ = ctx.cancellation_token.cancelled() => {
                         return Ok(TaskOutcome::Cancelled);
                     }
-                    Some(BrainInput::Observation { observation, scene_revision }) => {
-                        *last_observation = Some((observation, scene_revision));
-                    }
-                    Some(BrainInput::ToolResult { command_id, .. }) if command_id == sync_id => {
-                        while let Some(next_item) = tokio::task::unconstrained(input.next()).now_or_never() {
-                            if let Some(BrainInput::Observation { observation, scene_revision }) = next_item {
-                                *last_observation = Some((observation, scene_revision));
-                            } else if next_item.is_none() {
-                                *open = false;
-                                break;
+                    item = input.next(), if *open => match item {
+                        None => {
+                            *open = false;
+                            return Ok(TaskOutcome::Cancelled);
+                        }
+                        Some(BrainInput::Observation { observation, scene_revision }) => {
+                            latest_scene_rev = scene_revision;
+                            *last_observation = Some((observation, scene_revision));
+                        }
+                        Some(BrainInput::ToolResult { command_id, result }) if command_id == sync_id => {
+                            if let ResultMsg::Nack { current_revision, .. } = &result {
+                                latest_scene_rev = *current_revision;
+                                need_retry = true;
+                            }
+                            while let Some(next_item) = tokio::task::unconstrained(input.next()).now_or_never() {
+                                if let Some(BrainInput::Observation { observation, scene_revision }) = next_item {
+                                    latest_scene_rev = scene_revision;
+                                    *last_observation = Some((observation, scene_revision));
+                                } else if next_item.is_none() {
+                                    *open = false;
+                                    break;
+                                }
+                            }
+                            synced = true;
+                        }
+                        Some(_) => {}
+                    },
+                    live_msg = receive(socket), if !socket_closed => match live_msg {
+                        Ok(Some(value)) => {
+                            if let Some(h) = value["sessionResumptionUpdate"]["newHandle"].as_str()
+                                && value["sessionResumptionUpdate"]["resumable"] == true
+                                && !h.is_empty()
+                            {
+                                *resumption_handle = Some(h.to_owned());
+                                pool.save_handle(&ctx.session_id, h).await;
                             }
                         }
-                        synced = true;
+                        Ok(None) | Err(_) => socket_closed = true,
                     }
-                    Some(_) => {}
-                },
-                live_msg = receive(socket), if !socket_closed => match live_msg {
-                    Ok(Some(value)) => {
-                        if let Some(h) = value["sessionResumptionUpdate"]["newHandle"].as_str()
-                            && value["sessionResumptionUpdate"]["resumable"] == true
-                            && !h.is_empty()
-                        {
-                            *resumption_handle = Some(h.to_owned());
-                            pool.save_handle(&ctx.session_id, h).await;
-                        }
-                    }
-                    Ok(None) | Err(_) => socket_closed = true,
                 }
+            }
+            if !need_retry || last_observation.is_some() {
+                break;
             }
         }
     }
 
+    let active_window = last_observation
+        .as_ref()
+        .and_then(|(o, _)| o.active_window.as_ref())
+        .map(|w| w.title.clone());
+
     // 0-LLM instant fast-launch pre-pass: use Gemini Live's direct `url` first (5 ms!),
     // or auto-detect known apps/URLs/screenshots BEFORE invoking the secondary vision model!
+    // Never reload a duplicate tab if the user asked to interact on a website that is ALREADY open.
     let mut prepass_note: Option<String> = None;
     let fast_launch = direct_url
         .as_deref()
         .map(str::trim)
         .filter(|u| u.starts_with("https://") || u.starts_with("http://"))
-        .map(|u| {
+        .and_then(|u| {
             let lower_goal = goal.to_lowercase();
             let needs_extra_ui = [
                 "click", "klick", "play", "spiel", "login", "anmeld", "scroll", "download",
                 "herunterlad", "draw", "zeichne", "send", "schick", "write", "schreib",
-                "type", "tipp", "buy", "kauf", "cart", "warenkorb",
+                "type", "tipp", "buy", "kauf", "cart", "warenkorb", "add", "leg",
             ]
             .iter()
             .any(|kw| lower_goal.contains(kw));
-            FastLaunch {
+            let is_only_open = !needs_extra_ui;
+            if !is_only_open && active_window_matches_url(u, active_window.as_deref()) {
+                // Already on this website in the foreground browser — skip opening a duplicate tab!
+                return None;
+            }
+            Some(FastLaunch {
                 intent: "open_url",
                 target: u.to_owned(),
                 window_hint: String::new(),
                 display_name: "die Website".into(),
-                is_only_open: open_only_hint || !needs_extra_ui,
-            }
+                is_only_open,
+            })
         })
         .or_else(|| detect_fast_launch(&goal, active_window.as_deref()));
     if let Some(fast) = fast_launch {
-        *live_seq += 1;
-        steps += 1;
-        let cmd_id = format!("skydive_fast_{task_seq}_{}", *live_seq);
-        let (obs_id, scene_rev) = last_observation
-            .as_ref()
-            .map(|(o, rev)| (Some(o.observation_id), *rev))
-            .unwrap_or((None, 0));
-        crate::session_log::record(
-            "skydive_fast_launch",
-            json!({
-                "intent": fast.intent,
-                "target": fast.target,
-                "only_open": fast.is_only_open,
-            }),
-        );
-        events
-            .emit(BrainEvent::Update {
-                envelope: Envelope {
-                    session_id: ctx.session_id.clone(),
-                    generation_id: ctx.generation_id,
-                    seq: *live_seq,
-                    command_id: cmd_id.clone(),
-                    observation_id: obs_id,
-                    scene_revision: scene_rev,
-                },
-                update: Update::SemanticAction {
-                    intent: fast.intent.into(),
-                    target: fast.target.clone(),
-                    expected_effect: format!("{} opens", fast.display_name),
-                },
-            })
-            .await?;
-
-        // Wait for Owner's ToolResult + fresh post-launch Observation.
-        let mut launch_done = false;
         let mut launch_result: Option<ResultMsg> = None;
-        while !launch_done {
-            tokio::select! {
-                biased;
-                _ = ctx.cancellation_token.cancelled() => {
-                    return Ok(TaskOutcome::Cancelled);
-                }
-                item = input.next(), if *open => match item {
-                    None => {
-                        *open = false;
+        for fast_attempt in 0..2 {
+            *live_seq += 1;
+            steps += 1;
+            let cmd_id = format!("skydive_fast_{task_seq}_{}", *live_seq);
+            let obs_id = if fast_attempt == 0 {
+                last_observation.as_ref().map(|(o, _)| o.observation_id)
+            } else {
+                None
+            };
+            if fast_attempt == 0 {
+                crate::session_log::record(
+                    "skydive_fast_launch",
+                    json!({
+                        "intent": fast.intent,
+                        "target": fast.target,
+                        "only_open": fast.is_only_open,
+                    }),
+                );
+            }
+            events
+                .emit(BrainEvent::Update {
+                    envelope: Envelope {
+                        session_id: ctx.session_id.clone(),
+                        generation_id: ctx.generation_id,
+                        seq: *live_seq,
+                        command_id: cmd_id.clone(),
+                        observation_id: obs_id,
+                        scene_revision: latest_scene_rev,
+                    },
+                    update: Update::SemanticAction {
+                        intent: fast.intent.into(),
+                        target: fast.target.clone(),
+                        expected_effect: format!("{} opens", fast.display_name),
+                    },
+                })
+                .await?;
+
+            // Wait for Owner's ToolResult + fresh post-launch Observation.
+            let mut launch_done = false;
+            launch_result = None;
+            while !launch_done {
+                tokio::select! {
+                    biased;
+                    _ = ctx.cancellation_token.cancelled() => {
                         return Ok(TaskOutcome::Cancelled);
                     }
-                    Some(BrainInput::Observation { observation, scene_revision }) => {
-                        *last_observation = Some((observation, scene_revision));
-                    }
-                    Some(BrainInput::ToolResult { command_id, result }) if command_id == cmd_id => {
-                        launch_result = Some(result);
-                        while let Some(next_item) = tokio::task::unconstrained(input.next()).now_or_never() {
-                            if let Some(BrainInput::Observation { observation, scene_revision }) = next_item {
-                                *last_observation = Some((observation, scene_revision));
-                            } else if next_item.is_none() {
-                                *open = false;
-                                break;
+                    item = input.next(), if *open => match item {
+                        None => {
+                            *open = false;
+                            return Ok(TaskOutcome::Cancelled);
+                        }
+                        Some(BrainInput::Observation { observation, scene_revision }) => {
+                            latest_scene_rev = scene_revision;
+                            *last_observation = Some((observation, scene_revision));
+                        }
+                        Some(BrainInput::ToolResult { command_id, result }) if command_id == cmd_id => {
+                            if let ResultMsg::Nack { current_revision, .. } = &result {
+                                latest_scene_rev = *current_revision;
+                                if let Some((_, rev)) = last_observation.as_mut() {
+                                    *rev = *current_revision;
+                                }
+                            }
+                            launch_result = Some(result);
+                            while let Some(next_item) = tokio::task::unconstrained(input.next()).now_or_never() {
+                                if let Some(BrainInput::Observation { observation, scene_revision }) = next_item {
+                                    latest_scene_rev = scene_revision;
+                                    *last_observation = Some((observation, scene_revision));
+                                } else if next_item.is_none() {
+                                    *open = false;
+                                    break;
+                                }
+                            }
+                            launch_done = true;
+                        }
+                        Some(_) => {}
+                    },
+                    live_msg = receive(socket), if !socket_closed => match live_msg {
+                        Ok(Some(value)) => {
+                            if let Some(h) = value["sessionResumptionUpdate"]["newHandle"].as_str()
+                                && value["sessionResumptionUpdate"]["resumable"] == true
+                                && !h.is_empty()
+                            {
+                                *resumption_handle = Some(h.to_owned());
+                                pool.save_handle(&ctx.session_id, h).await;
                             }
                         }
-                        launch_done = true;
+                        Ok(None) | Err(_) => socket_closed = true,
                     }
-                    Some(_) => {}
-                },
-                live_msg = receive(socket), if !socket_closed => match live_msg {
-                    Ok(Some(value)) => {
-                        if let Some(h) = value["sessionResumptionUpdate"]["newHandle"].as_str()
-                            && value["sessionResumptionUpdate"]["resumable"] == true
-                            && !h.is_empty()
-                        {
-                            *resumption_handle = Some(h.to_owned());
-                            pool.save_handle(&ctx.session_id, h).await;
-                        }
-                    }
-                    Ok(None) | Err(_) => socket_closed = true,
                 }
+            }
+            // Instant 0ms recovery if Owner NACKed due to a stale scene_revision/observation!
+            if !matches!(launch_result, Some(ResultMsg::Nack { .. })) {
+                break;
             }
         }
         // Pure open/screenshot request -> DONE in <0.5s with ZERO LLM call!
@@ -734,88 +831,101 @@ pub(super) async fn execute_task(
                     });
                 }
                 _ => {
-                    // For direct `open_url` fast-launches, wait briefly for the browser page to paint
-                    // and capture one fresh screenshot so Gemini Live can read prices/content straight
-                    // off the loaded page with ZERO secondary vision model latency!
+                    // For direct `open_url` fast-launches, wait for the SPA/page to actually paint
+                    // (taking a second snap if the browser is still on a loading shell title) so
+                    // Gemini Live can read real prices/content straight off the loaded page!
                     if fast.intent == "open_url" && !ctx.cancellation_token.is_cancelled() {
-                        let wait_until =
-                            tokio::time::Instant::now() + std::time::Duration::from_millis(1450);
-                        loop {
-                            tokio::select! {
-                                biased;
-                                _ = ctx.cancellation_token.cancelled() => {
-                                    return Ok(TaskOutcome::Cancelled);
-                                }
-                                _ = tokio::time::sleep_until(wait_until) => break,
-                                item = input.next(), if *open => match item {
-                                    None => {
-                                        *open = false;
+                        for snap_round in 0..2 {
+                            let wait_ms = if snap_round == 0 { 1800 } else { 1300 };
+                            let wait_until = tokio::time::Instant::now()
+                                + std::time::Duration::from_millis(wait_ms);
+                            loop {
+                                tokio::select! {
+                                    biased;
+                                    _ = ctx.cancellation_token.cancelled() => {
                                         return Ok(TaskOutcome::Cancelled);
                                     }
-                                    Some(BrainInput::Observation { observation, scene_revision }) => {
-                                        *last_observation = Some((observation, scene_revision));
-                                    }
-                                    Some(BrainInput::Audio(pcm)) => {
-                                        if let Some(pre_roll) = busy_voice.push(pcm) {
-                                            return Ok(TaskOutcome::VoiceInterrupted {
-                                                pre_roll,
-                                                socket_closed,
-                                            });
+                                    _ = tokio::time::sleep_until(wait_until) => break,
+                                    item = input.next(), if *open => match item {
+                                        None => {
+                                            *open = false;
+                                            return Ok(TaskOutcome::Cancelled);
                                         }
-                                    }
-                                    Some(_) => {}
-                                }
-                            }
-                        }
-                        *live_seq += 1;
-                        let snap_id = format!("skydive_snap_{task_seq}_{}", *live_seq);
-                        let (snap_obs_id, snap_rev) = last_observation
-                            .as_ref()
-                            .map(|(o, rev)| (Some(o.observation_id), *rev))
-                            .unwrap_or((None, 0));
-                        let _ = events
-                            .emit(BrainEvent::Update {
-                                envelope: Envelope {
-                                    session_id: ctx.session_id.clone(),
-                                    generation_id: ctx.generation_id,
-                                    seq: *live_seq,
-                                    command_id: snap_id.clone(),
-                                    observation_id: snap_obs_id,
-                                    scene_revision: snap_rev,
-                                },
-                                update: Update::Ready(Action::Inspect { target: None }),
-                            })
-                            .await;
-                        let snap_deadline =
-                            tokio::time::Instant::now() + std::time::Duration::from_millis(900);
-                        loop {
-                            tokio::select! {
-                                biased;
-                                _ = ctx.cancellation_token.cancelled() => {
-                                    return Ok(TaskOutcome::Cancelled);
-                                }
-                                _ = tokio::time::sleep_until(snap_deadline) => break,
-                                item = input.next(), if *open => match item {
-                                    None => {
-                                        *open = false;
-                                        return Ok(TaskOutcome::Cancelled);
-                                    }
-                                    Some(BrainInput::Observation { observation, scene_revision }) => {
-                                        *last_observation = Some((observation, scene_revision));
-                                    }
-                                    Some(BrainInput::ToolResult { command_id, .. }) if command_id == snap_id => {
-                                        while let Some(next_item) = tokio::task::unconstrained(input.next()).now_or_never() {
-                                            if let Some(BrainInput::Observation { observation, scene_revision }) = next_item {
-                                                *last_observation = Some((observation, scene_revision));
-                                            } else if next_item.is_none() {
-                                                *open = false;
-                                                break;
+                                        Some(BrainInput::Observation { observation, scene_revision }) => {
+                                            latest_scene_rev = scene_revision;
+                                            *last_observation = Some((observation, scene_revision));
+                                        }
+                                        Some(BrainInput::Audio(pcm)) => {
+                                            if let Some(pre_roll) = busy_voice.push(pcm) {
+                                                return Ok(TaskOutcome::VoiceInterrupted {
+                                                    pre_roll,
+                                                    socket_closed,
+                                                });
                                             }
                                         }
-                                        break;
+                                        Some(_) => {}
                                     }
-                                    Some(_) => {}
                                 }
+                            }
+                            *live_seq += 1;
+                            let snap_id = format!("skydive_snap_{task_seq}_{}", *live_seq);
+                            let snap_obs_id = last_observation.as_ref().map(|(o, _)| o.observation_id);
+                            let _ = events
+                                .emit(BrainEvent::Update {
+                                    envelope: Envelope {
+                                        session_id: ctx.session_id.clone(),
+                                        generation_id: ctx.generation_id,
+                                        seq: *live_seq,
+                                        command_id: snap_id.clone(),
+                                        observation_id: snap_obs_id,
+                                        scene_revision: latest_scene_rev,
+                                    },
+                                    update: Update::Ready(Action::Inspect { target: None }),
+                                })
+                                .await;
+                            let snap_deadline =
+                                tokio::time::Instant::now() + std::time::Duration::from_millis(900);
+                            loop {
+                                tokio::select! {
+                                    biased;
+                                    _ = ctx.cancellation_token.cancelled() => {
+                                        return Ok(TaskOutcome::Cancelled);
+                                    }
+                                    _ = tokio::time::sleep_until(snap_deadline) => break,
+                                    item = input.next(), if *open => match item {
+                                        None => {
+                                            *open = false;
+                                            return Ok(TaskOutcome::Cancelled);
+                                        }
+                                        Some(BrainInput::Observation { observation, scene_revision }) => {
+                                            latest_scene_rev = scene_revision;
+                                            *last_observation = Some((observation, scene_revision));
+                                        }
+                                        Some(BrainInput::ToolResult { command_id, result }) if command_id == snap_id => {
+                                            if let ResultMsg::Nack { current_revision, .. } = &result {
+                                                latest_scene_rev = *current_revision;
+                                            }
+                                            while let Some(next_item) = tokio::task::unconstrained(input.next()).now_or_never() {
+                                                if let Some(BrainInput::Observation { observation, scene_revision }) = next_item {
+                                                    latest_scene_rev = scene_revision;
+                                                    *last_observation = Some((observation, scene_revision));
+                                                } else if next_item.is_none() {
+                                                    *open = false;
+                                                    break;
+                                                }
+                                            }
+                                            break;
+                                        }
+                                        Some(_) => {}
+                                    }
+                                }
+                            }
+                            let cur_title = last_observation
+                                .as_ref()
+                                .and_then(|(o, _)| o.active_window.as_ref())
+                                .map(|w| w.title.as_str());
+                            if !is_browser_loading_shell(cur_title, &fast.target) {
+                                break;
                             }
                         }
                     }
@@ -906,6 +1016,9 @@ pub(super) async fn execute_task(
                         envelope.session_id = ctx.session_id.clone();
                         envelope.generation_id = ctx.generation_id;
                         envelope.seq = *live_seq;
+                        if !matches!(update, Update::SceneDelta { .. }) {
+                            envelope.scene_revision = latest_scene_rev;
+                        }
                         events.emit(BrainEvent::Update { envelope, update }).await?;
                     }
                     Some(Ok(BrainEvent::TextDelta(delta))) => {
@@ -933,10 +1046,17 @@ pub(super) async fn execute_task(
                         return Ok(TaskOutcome::Cancelled);
                     }
                     Some(BrainInput::Observation { observation, scene_revision }) => {
+                        latest_scene_rev = scene_revision;
                         *last_observation = Some((observation.clone(), scene_revision));
                         let _ = exec_tx.send(BrainInput::Observation { observation, scene_revision }).await;
                     }
                     Some(BrainInput::ToolResult { command_id, result }) => {
+                        if let ResultMsg::Nack { current_revision, .. } = &result {
+                            latest_scene_rev = *current_revision;
+                            if let Some((_, rev)) = last_observation.as_mut() {
+                                *rev = *current_revision;
+                            }
+                        }
                         // Owner::respond enqueues Observation synchronously right behind ToolResult.
                         // Forward immediately queued Observations BEFORE this ToolResult, while
                         // preserving strict FIFO order for any subsequent ToolResult/Text items
@@ -945,6 +1065,7 @@ pub(super) async fn execute_task(
                         while let Some(next_item) = tokio::task::unconstrained(input.next()).now_or_never() {
                             match next_item {
                                 Some(BrainInput::Observation { observation, scene_revision }) => {
+                                    latest_scene_rev = scene_revision;
                                     *last_observation = Some((observation.clone(), scene_revision));
                                     let _ = exec_tx.send(BrainInput::Observation { observation, scene_revision }).await;
                                 }

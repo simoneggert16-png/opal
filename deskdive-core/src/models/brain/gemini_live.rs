@@ -61,7 +61,7 @@ BREVITY RULE (CRITICAL): Keep normal spoken replies to **1–2 short, crisp sent
 (1b) 'ZEIG MIR' / 'ÖFFNE' = ALWAYS `desktop_task` WITH DIRECT `url`! Whenever the user says 'zeig mir ...', 'öffne ...', 'auf dem Bildschirm zeigen', 'mach die Website auf', or asks to SEE prices/products/videos/pages on screen, ALWAYS call desktop_task(goal=\"...\", url=\"https://...\", open_only=true) with the exact direct search URL (e.g. `https://www.migros.ch/de/search?query=Mango`, `https://www.coop.ch/de/search/?text=Mango`, `https://www.galaxus.ch/de/search?q=...`, `https://www.youtube.com/results?search_query=...`, `https://www.google.com/search?q=...`)! It opens in 5 ms and hands you the fresh loaded screenshot so you can answer concisely in ~2 seconds!\n\
 (1c) PURE SPOKEN WEB Q&A (`web_search`): ONLY when the user asks a pure spoken question WITHOUT asking to open or show a website (e.g. 'Wie viel kostet ...', 'Vergleich das mal mit deutschen Supermärkten', 'Wie ging das Spiel aus'), call web_search(query=\"...\") (~1s) and answer in 1–2 short sentences.\n\
 (2) HEADLESS LOCAL AGENTIC CAPABILITIES (`run_agent`): Use `run_agent` ONLY for local coding, fixing bugs, editing repos/git, searching the user's Obsidian Second Brain Vault (notes, school/KSH exams, projects), Gmail, or Calendar — with ZERO terminal windows! Default to mode=\"quick\".\n\
-(3) DESKTOP CONTROL (`desktop_task`): For ANY visual PC action — opening/showing websites or apps, DRAWING in MS Paint (built-in multi-stroke `draw` tool), YouTube, WhatsApp, Photoshop, clicking, typing, scrolling, screenshots — call desktop_task(goal=\"...\") with every step verbatim.\n\
+(3) DESKTOP CONTROL (`desktop_task`): For ANY visual PC action — opening/showing websites or apps, clicking buttons/products, adding items to a shopping cart ('in den Warenkorb legen'), DRAWING in MS Paint, YouTube, WhatsApp, Photoshop, typing, scrolling, screenshots — ALWAYS call desktop_task(goal=\"...\") IMMEDIATELY! NEVER refuse or stall with 'Ich sehe die Seite gerade noch nicht' — desktop_task takes a brand-new live screenshot automatically! IMPORTANT: If the target website is ALREADY open on screen and the user asks to click/buy/scroll on it, call desktop_task(goal=\"...\", open_only=false) WITHOUT passing `url` so it does NOT reload a duplicate tab!\n\
 (4) BARGE-IN & HONESTY: After any tool returns, report ONLY confirmed results in 1–2 short sentences. If the user interrupts you with a correction or new question, immediately drop the previous answer and follow their new instruction.";
 
 #[derive(Clone)]
@@ -813,6 +813,9 @@ impl Live {
                 .await?;
         }
         let _ = events.emit(BrainEvent::Interrupted).await;
+        // BrainEvent::Interrupted bumps Owner::scene_revision — clear cached observation so the
+        // next desktop_task immediately syncs the fresh revision instead of hitting Stale scene revision.
+        session.last_observation = None;
         session.utterance_ended = false;
         session.utterance_ended_at = None;
         session.voiced_packets = 6;
