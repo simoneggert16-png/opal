@@ -822,9 +822,14 @@ pub(super) async fn execute_task(
                     let report = if fast.intent == "take_screenshot" {
                         "Der Screenshot wurde aufgenommen, gespeichert und in die Zwischenablage kopiert.".into()
                     } else if fast.intent == "open_url" {
+                        let visible_win = last_observation
+                            .as_ref()
+                            .and_then(|(o, _)| o.active_window.as_ref())
+                            .map(|w| w.title.as_str())
+                            .unwrap_or("unbekannt");
                         format!(
-                            "{} ({}) wurde im Browser geöffnet und der aktuelle Screenshot liegt jetzt vor. Lies oder fasse kurz in 1-2 Sätzen zusammen, was dort zu sehen ist.",
-                            fast.display_name, fast.target
+                            "{} ({}) wurde im Browser geöffnet. Aktives Vordergrundfenster: '{}'. Der aktuelle Screenshot liegt vor — fasse kurz in 1-2 Sätzen zusammen, was tatsächlich darauf zu sehen ist (nur beschreiben, was im Screenshot wirklich sichtbar ist).",
+                            fast.display_name, fast.target, visible_win
                         )
                     } else {
                         format!("{} wurde geöffnet.", fast.display_name)

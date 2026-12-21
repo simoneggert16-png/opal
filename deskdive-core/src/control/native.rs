@@ -108,9 +108,15 @@ async fn windows_fast_launch(intent: &str, target: &str) -> Option<Result<(), Co
                     )));
                 }
             };
-            let opened = tokio::task::spawn_blocking(move || win32_shell_open(&canonical))
-                .await
-                .unwrap_or(false);
+            let opened = tokio::task::spawn_blocking(move || {
+                let ok = win32_shell_open(&canonical);
+                if ok {
+                    win32_bring_browser_to_front(&canonical);
+                }
+                ok
+            })
+            .await
+            .unwrap_or(false);
             if opened {
                 return Some(Ok(()));
             }
@@ -876,23 +882,239 @@ fn win32_find_executable(
 }
 
 #[cfg(target_os = "windows")]
-fn win32_focus_window(needle: &str) -> bool {
+fn url_brand_stem(url: &str) -> Option<String> {
+    let parsed = Url::parse(url).ok()?;
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    let trimmed = host.strip_prefix("www.").unwrap_or(&host);
+    let stem = trimmed.split('.').next().unwrap_or("");
+    (stem.len() >= 3).then(|| stem.to_owned())
+}
+
+#[cfg(target_os = "windows")]
+fn win32_activate_hwnd(hwnd: windows_sys::Win32::Foundation::HWND) -> bool {
     use windows_sys::Win32::{
-        Foundation::{HWND, LPARAM},
+        Foundation::HWND,
         UI::WindowsAndMessaging::{
-            BringWindowToTop, EnumWindows, GetForegroundWindow, GetWindowTextLengthW,
-            GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, SW_RESTORE,
-            SW_SHOW, SetForegroundWindow, ShowWindow,
+            BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, IsIconic, SW_RESTORE,
+            SW_SHOW, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowPos,
+            ShowWindow,
         },
     };
     #[link(name = "user32")]
     unsafe extern "system" {
         fn AttachThreadInput(id_attach: u32, id_attach_to: u32, f_attach: i32) -> i32;
+        fn SwitchToThisWindow(hwnd: HWND, f_unknown: i32);
     }
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn GetCurrentThreadId() -> u32;
     }
+    const HWND_TOPMOST: HWND = (-1isize) as HWND;
+    const HWND_NOTOPMOST: HWND = (-2isize) as HWND;
+    unsafe {
+        if IsIconic(hwnd) != 0 {
+            ShowWindow(hwnd, SW_RESTORE);
+        } else {
+            ShowWindow(hwnd, SW_SHOW);
+        }
+        let fg = GetForegroundWindow();
+        let cur_tid = GetCurrentThreadId();
+        let fg_tid = if !fg.is_null() {
+            GetWindowThreadProcessId(fg, core::ptr::null_mut())
+        } else {
+            0
+        };
+        let target_tid = GetWindowThreadProcessId(hwnd, core::ptr::null_mut());
+        let attached_fg =
+            fg_tid != 0 && fg_tid != cur_tid && AttachThreadInput(cur_tid, fg_tid, 1) != 0;
+        let attached_tgt = target_tid != 0
+            && target_tid != cur_tid
+            && target_tid != fg_tid
+            && AttachThreadInput(cur_tid, target_tid, 1) != 0;
+        let _ = BringWindowToTop(hwnd);
+        let _ = SetForegroundWindow(hwnd);
+        if attached_tgt {
+            let _ = AttachThreadInput(cur_tid, target_tid, 0);
+        }
+        if attached_fg {
+            let _ = AttachThreadInput(cur_tid, fg_tid, 0);
+        }
+        if GetForegroundWindow() == hwnd {
+            return true;
+        }
+        // Windows 11 Foreground Lock fallback: SwitchToThisWindow (Alt-Tab activation) +
+        // transient TOPMOST->NOTOPMOST Z-order lift without injecting synthetic keystrokes.
+        SwitchToThisWindow(hwnd, 1);
+        let _ = SetWindowPos(
+            hwnd,
+            HWND_TOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+        );
+        let _ = SetWindowPos(
+            hwnd,
+            HWND_NOTOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+        );
+        let _ = BringWindowToTop(hwnd);
+        let _ = SetForegroundWindow(hwnd);
+        GetForegroundWindow() == hwnd
+    }
+}
+
+/// After `ShellExecuteW` opens a URL, Windows 11's Foreground Lock frequently leaves the
+/// browser tab hidden behind the active app (e.g. Antigravity / VS Code / full-screen apps).
+/// Locate the browser window that received the URL (preferring matching domain title and the
+/// user's currently active monitor) and raise it cleanly to the foreground.
+#[cfg(target_os = "windows")]
+fn win32_bring_browser_to_front(url: &str) {
+    use windows_sys::Win32::{
+        Foundation::{HWND, LPARAM},
+        Graphics::Gdi::{HMONITOR, MONITOR_DEFAULTTOPRIMARY, MonitorFromWindow},
+        UI::WindowsAndMessaging::{
+            EnumWindows, GetForegroundWindow, GetWindowTextLengthW, GetWindowTextW,
+            IsWindowVisible,
+        },
+    };
+    struct BrowserSearch {
+        brand: Option<String>,
+        fg_monitor: HMONITOR,
+        best_score: u32,
+        best_hwnd: Option<HWND>,
+        best_title: String,
+    }
+    unsafe extern "system" fn cb(hwnd: HWND, lp: LPARAM) -> i32 {
+        unsafe {
+            if IsWindowVisible(hwnd) == 0 {
+                return 1;
+            }
+            let len = GetWindowTextLengthW(hwnd);
+            if len <= 0 {
+                return 1;
+            }
+            let mut buf = vec![0u16; (len as usize) + 1];
+            let got = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+            if got <= 0 {
+                return 1;
+            }
+            let title = String::from_utf16_lossy(&buf[..got as usize]);
+            let lower = title.to_lowercase();
+            let is_browser = [
+                "google chrome",
+                "microsoft edge",
+                "mozilla firefox",
+                "brave",
+                "opera",
+                "vivaldi",
+                " - arc",
+            ]
+            .iter()
+            .any(|b| lower.contains(b));
+            if !is_browser {
+                return 1;
+            }
+            let search = &mut *(lp as *mut BrowserSearch);
+            let mut score = 50u32;
+            if let Some(brand) = &search.brand
+                && lower.contains(brand)
+            {
+                score += 500;
+            } else if lower.starts_with("unbenannt")
+                || lower.starts_with("untitled")
+                || lower.starts_with("new tab")
+                || lower.starts_with("neuer tab")
+            {
+                score += 250;
+            }
+            let win_mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY);
+            if !search.fg_monitor.is_null() && win_mon == search.fg_monitor {
+                score += 120;
+            }
+            if score > search.best_score {
+                search.best_score = score;
+                search.best_hwnd = Some(hwnd);
+                search.best_title = title;
+            }
+            1
+        }
+    }
+
+    let brand = url_brand_stem(url);
+    let mut last_title = String::new();
+    let mut last_score = 0u32;
+    for attempt in 0..9 {
+        std::thread::sleep(std::time::Duration::from_millis(if attempt == 0 {
+            110
+        } else {
+            75
+        }));
+        let fg_monitor = unsafe {
+            let fg = GetForegroundWindow();
+            if fg.is_null() {
+                core::ptr::null_mut()
+            } else {
+                MonitorFromWindow(fg, MONITOR_DEFAULTTOPRIMARY)
+            }
+        };
+        let mut search = BrowserSearch {
+            brand: brand.clone(),
+            fg_monitor,
+            best_score: 0,
+            best_hwnd: None,
+            best_title: String::new(),
+        };
+        unsafe {
+            EnumWindows(Some(cb), &mut search as *mut BrowserSearch as LPARAM);
+        }
+        last_score = search.best_score;
+        last_title = search.best_title;
+        // On early polls wait for the tab title to match the brand or "Unbenannt";
+        // by attempt 4 (~335 ms) raise the best browser window on the active monitor regardless.
+        if let Some(hwnd) = search.best_hwnd
+            && (search.best_score >= 300 || attempt >= 4)
+        {
+            let focused = win32_activate_hwnd(hwnd);
+            if focused {
+                crate::session_log::record(
+                    "open_url_focus",
+                    serde_json::json!({
+                        "url": url,
+                        "attempt": attempt,
+                        "score": search.best_score,
+                        "title": last_title,
+                        "focused": true,
+                    }),
+                );
+                return;
+            }
+        }
+    }
+    crate::session_log::record(
+        "open_url_focus",
+        serde_json::json!({
+            "url": url,
+            "score": last_score,
+            "title": last_title,
+            "focused": false,
+        }),
+    );
+}
+
+#[cfg(target_os = "windows")]
+fn win32_focus_window(needle: &str) -> bool {
+    use windows_sys::Win32::{
+        Foundation::{HWND, LPARAM},
+        UI::WindowsAndMessaging::{
+            EnumWindows, GetWindowTextLengthW, GetWindowTextW, IsWindowVisible,
+        },
+    };
     struct Search {
         needle: String,
         exact: Option<HWND>,
@@ -935,27 +1157,7 @@ fn win32_focus_window(needle: &str) -> bool {
         let Some(hwnd) = search.exact.or(search.partial) else {
             return false;
         };
-        if IsIconic(hwnd) != 0 {
-            ShowWindow(hwnd, SW_RESTORE);
-        } else {
-            ShowWindow(hwnd, SW_SHOW);
-        }
-        // Temporarily attach to the current foreground window's input queue so Windows'
-        // Foreground Lock allows bringing the target app cleanly in front of Chrome/etc.
-        let fg = GetForegroundWindow();
-        let cur_tid = GetCurrentThreadId();
-        let fg_tid = if !fg.is_null() {
-            GetWindowThreadProcessId(fg, core::ptr::null_mut())
-        } else {
-            0
-        };
-        let attached = fg_tid != 0 && fg_tid != cur_tid && AttachThreadInput(cur_tid, fg_tid, 1) != 0;
-        let _ = BringWindowToTop(hwnd);
-        let ok = SetForegroundWindow(hwnd) != 0;
-        if attached {
-            let _ = AttachThreadInput(cur_tid, fg_tid, 0);
-        }
-        ok || GetForegroundWindow() == hwnd
+        win32_activate_hwnd(hwnd)
     }
 }
 
