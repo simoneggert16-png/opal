@@ -1,0 +1,159 @@
+@import "tailwindcss";
+
+:root {
+  --bg: #f5f5f7;
+  --fg: #1d1d1f;
+  --on-fg: #ffffff;
+  --glass: rgba(255, 255, 255, 0.78);
+  --hairline: rgba(29, 29, 31, 0.1);
+  --fg-muted: #6e6e73;
+  --fg-secondary: rgba(29, 29, 31, 0.8);
+  --border: #e5e5ea;
+  --track: #ededf0;
+  --field: #f0f0f2;
+  --tick: #d2d2d7;
+  --inverse-bg: #000000;
+  --inverse-fg: #f5f5f7;
+  --inverse-muted: #98989d;
+  --inverse-border: #2c2c2e;
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@layer base {
+  html {
+    background-color: var(--bg);
+    color: var(--fg);
+    font-family: 'Inter Tight', -apple-system, BlinkMacSystemFont, sans-serif;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    scroll-behavior: auto;
+  }
+
+  body {
+    margin: 0;
+    background-color: var(--bg);
+    color: var(--fg);
+    overflow-x: clip;
+  }
+
+  code, pre {
+    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Consolas, monospace;
+  }
+}
+
+/* Premotio parenthetical kinetic slot glide: rests cleanly on "(work)" then glides smoothly */
+@keyframes pm-inline-marquee {
+  0%, 62% {
+    transform: translate3d(0%, 0, 0);
+  }
+  96%, 100% {
+    transform: translate3d(-25%, 0, 0);
+  }
+}
+
+.pm-bracket-marquee {
+  display: inline-flex;
+  overflow: hidden;
+  vertical-align: bottom;
+  width: 2.38em;
+  mask-image: linear-gradient(90deg, transparent 0%, #000 8%, #000 92%, transparent 100%);
+  -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 8%, #000 92%, transparent 100%);
+}
+
+.pm-bracket-marquee--wide {
+  width: 2.72em;
+}
+
+.pm-bracket-track {
+  display: inline-flex;
+  white-space: nowrap;
+  animation: pm-inline-marquee 3.2s cubic-bezier(0.76, 0, 0.24, 1) infinite;
+}
+
+.pm-bracket-word {
+  display: inline-block;
+  width: 2.38em;
+  text-align: center;
+  flex-shrink: 0;
+}
+
+.pm-bracket-marquee--wide .pm-bracket-word {
+  width: 2.72em;
+}
+
+/* Quiet roll-up link hover matching Premotio's app-link--roll (strictly locked line-box -> zero double-line peek!) */
+.pm-roll-link {
+  position: relative;
+  display: inline-block;
+  overflow: hidden;
+  height: 20px;
+  line-height: 20px;
+  vertical-align: middle;
+}
+
+.pm-roll-link > span {
+  display: block;
+  transition: transform 280ms var(--ease-out);
+}
+
+.pm-roll-link > span > span {
+  display: block;
+  height: 20px;
+  line-height: 20px;
+}
+
+.pm-roll-link:hover > span {
+  transform: translateY(-20px);
+}
+
+/* Vertical millimeter tick ruler */
+.pm-tick-ruler {
+  width: 14px;
+  background-image: repeating-linear-gradient(
+    to bottom,
+    var(--tick) 0px,
+    var(--tick) 1px,
+    transparent 1px,
+    transparent 7px
+  );
+}
+
+/* Tabular figures for pricing, benchmarks & sliders */
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Custom hairline range input */
+.pm-range {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+.pm-range::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(29, 29, 31, 0.14);
+}
+
+.pm-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  background: #1d1d1f;
+  margin-top: -5px;
+  transition: transform 150ms var(--ease-out);
+}
+
+.pm-range::-webkit-slider-thumb:hover {
+  transform: scale(1.12);
+}
+
+@keyframes pm-mcp-ring-spin {
+  0% { transform: rotateY(0deg); }
+  100% { transform: rotateY(360deg); }
+}

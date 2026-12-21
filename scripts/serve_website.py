@@ -1,33 +1,44 @@
-"""Fast HTTP Range-capable local server for Opal Website (http://localhost:8420)
-so all 10 60fps MP4 films stream/seek smoothly and Opal-Setup.exe downloads cleanly."""
+"""Fast HTTP Range-capable + SPA-fallback local server for Opal Flagship Website (http://localhost:8420)
+so all routes (/, /workflows, /architecture, /pricing, /docs), 10 60fps MP4 films, WebGL2 .glb models,
+and Opal-Setup.exe serve cleanly."""
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+import mimetypes
 import os
 import re
 import sys
+
+mimetypes.add_type("model/gltf-binary", ".glb")
+mimetypes.add_type("video/mp4", ".mp4")
 
 WEB_ROOT = Path(__file__).resolve().parent.parent / "website"
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8420
 
 
-class RangeHTTPRequestHandler(SimpleHTTPRequestHandler):
+class RangeSPAHTTPRequestHandler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(WEB_ROOT), **kwargs)
 
     def end_headers(self):
         self.send_header("Accept-Ranges", "bytes")
         self.send_header("Cache-Control", "no-cache")
-        if self.path.endswith(".exe"):
+        if self.path.split("?")[0].endswith(".exe"):
             self.send_header("Content-Disposition", 'attachment; filename="Opal-Setup.exe"')
         super().end_headers()
 
     def send_head(self):
+        clean_url = self.path.split("?", 1)[0].split("#", 1)[0]
         path = self.translate_path(self.path)
         if os.path.isdir(path):
             return super().send_head()
         if not os.path.exists(path):
-            self.send_error(404, "File not found")
-            return None
+            # SPA client-side route fallback for /workflows, /architecture, /pricing, /docs
+            if "." not in Path(clean_url).name:
+                self.path = "/index.html"
+                path = str(WEB_ROOT / "index.html")
+            else:
+                self.send_error(404, "File not found")
+                return None
 
         ctype = self.guess_type(path)
         fsize = os.path.getsize(path)
@@ -69,6 +80,6 @@ class RangeHTTPRequestHandler(SimpleHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    srv = ThreadingHTTPServer(("127.0.0.1", PORT), RangeHTTPRequestHandler)
+    srv = ThreadingHTTPServer(("127.0.0.1", PORT), RangeSPAHTTPRequestHandler)
     print(f"OPAL_SERVER_READY http://localhost:{PORT}", flush=True)
     srv.serve_forever()

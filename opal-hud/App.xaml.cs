@@ -161,13 +161,13 @@ public partial class App : System.Windows.Application
             wiz.SetDemoState(st.voice, st.key, st.status);
             var root = (System.Windows.FrameworkElement)wiz.Content;
             root.Width = 580;
-            root.Height = 668;
-            root.Measure(new System.Windows.Size(580, 668));
-            root.Arrange(new System.Windows.Rect(0, 0, 580, 668));
+            root.Height = 704;
+            root.Measure(new System.Windows.Size(612, 736));
+            root.Arrange(new System.Windows.Rect(0, 0, 612, 736));
             root.UpdateLayout();
 
             var rtb = new System.Windows.Media.Imaging.RenderTargetBitmap(
-                (int)(580 * dpi / 96.0), (int)(668 * dpi / 96.0), dpi, dpi, System.Windows.Media.PixelFormats.Pbgra32);
+                (int)(612 * dpi / 96.0), (int)(736 * dpi / 96.0), dpi, dpi, System.Windows.Media.PixelFormats.Pbgra32);
             rtb.Render(root);
             var enc = new System.Windows.Media.Imaging.PngBitmapEncoder();
             enc.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(rtb));
