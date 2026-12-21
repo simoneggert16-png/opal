@@ -1,5 +1,4 @@
 {
-  "cleanUrls": true,
   "headers": [
     {
       "source": "/install.ps1",
@@ -16,9 +15,6 @@
     }
   ],
   "rewrites": [
-    {
-      "source": "/((?!assets/|cards/|models/|opal/|videos/|downloads/|install\\.ps1|sitemap\\.xml|robots\\.txt|favicon\\.svg|favicon\\.ico|opal_logo\\.jpg|google.*\\.html).*)",
-      "destination": "/index.html"
-    }
+    { "source": "/(.*)", "destination": "/index.html" }
   ]
 }
