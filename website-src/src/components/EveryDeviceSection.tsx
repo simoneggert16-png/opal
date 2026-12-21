@@ -1,446 +1,227 @@
-import React, { useEffect, useRef } from 'react';
-import * as THREE from 'three';
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { buildPosterCanvases } from '../posterTextures';
+import React, { useState } from 'react';
+import { OpalMark } from './OpalMark';
 
-function clamp01(v: number) {
-  return Math.max(0, Math.min(1, v));
-}
+type WorkspaceView = 'background' | 'peek' | 'brought';
 
-function smoothstep(a: number, b: number, x: number) {
-  const t = clamp01((x - a) / (b - a));
-  return t * t * (3 - 2 * t);
-}
+const VSCREEN_LOGS = [
+  { t: '00.12s', action: 'desktop_batch(5 steps)', detail: 'Filled 28 tax fields on Virtual Screen · 0 cursor steal' },
+  { t: '00.38s', action: 'Win32 CreateDesktopW', detail: 'Isolated OpalVirtualScreen (1920×1080) active' },
+  { t: '00.64s', action: 'Playwright Persistent', detail: 'Verified live deploy & sitemap.xml in background' },
+  { t: '00.91s', action: 'Safety Gate Armed', detail: 'Paused before final Submit · Ready for Peek or Bring Here' },
+];
 
-function createRoundedRectShape(w: number, h: number, r: number): THREE.Shape {
-  const s = new THREE.Shape();
-  const x = -w / 2;
-  const y = -h / 2;
-  s.moveTo(x + r, y);
-  s.lineTo(x + w - r, y);
-  s.quadraticCurveTo(x + w, y, x + w, y + r);
-  s.lineTo(x + w, y + h - r);
-  s.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
-  s.lineTo(x + r, y + h);
-  s.quadraticCurveTo(x, y + h, x, y + h - r);
-  s.lineTo(x, y + r);
-  s.quadraticCurveTo(x, y, x + r, y);
-  return s;
-}
-
-function buildAppleStudioEnv(renderer: THREE.WebGLRenderer): THREE.Texture {
-  const pmrem = new THREE.PMREMGenerator(renderer);
-  pmrem.compileEquirectangularShader();
-
-  const env = new THREE.Scene();
-  env.background = new THREE.Color('#eef0f4');
-
-  const brightMat = new THREE.MeshBasicMaterial({ color: '#ffffff', side: THREE.DoubleSide });
-  const softTop = new THREE.Mesh(new THREE.PlaneGeometry(20, 20), brightMat);
-  softTop.position.set(0, 8, 2);
-  softTop.rotation.x = Math.PI / 2;
-  env.add(softTop);
-
-  const softLeft = new THREE.Mesh(new THREE.PlaneGeometry(12, 16), brightMat);
-  softLeft.position.set(-9, 1, 4);
-  softLeft.rotation.y = Math.PI / 2.2;
-  env.add(softLeft);
-
-  const softRight = new THREE.Mesh(new THREE.PlaneGeometry(12, 16), brightMat);
-  softRight.position.set(9, 1, 4);
-  softRight.rotation.y = -Math.PI / 2.2;
-  env.add(softRight);
-
-  const negMat = new THREE.MeshBasicMaterial({ color: '#1b1f27', side: THREE.DoubleSide });
-  const stripA = new THREE.Mesh(new THREE.PlaneGeometry(4.2, 18), negMat);
-  stripA.position.set(-4.0, 0, 7.2);
-  stripA.rotation.y = 0.45;
-  env.add(stripA);
-
-  const stripB = new THREE.Mesh(new THREE.PlaneGeometry(4.2, 18), negMat);
-  stripB.position.set(4.0, 0, 7.2);
-  stripB.rotation.y = -0.45;
-  env.add(stripB);
-
-  const floorNeg = new THREE.Mesh(new THREE.PlaneGeometry(24, 24), negMat);
-  floorNeg.position.set(0, -8, 0);
-  floorNeg.rotation.x = -Math.PI / 2;
-  env.add(floorNeg);
-
-  const rt = pmrem.fromScene(env, 0.025);
-  pmrem.dispose();
-  return rt.texture;
-}
-
-function buildOpalFilmScreenTexture(
-  mode: 'opus-hero' | 'opus-grid',
-  posters: HTMLCanvasElement[]
-): THREE.CanvasTexture {
-  const c = document.createElement('canvas');
-  c.width = 580;
-  c.height = 1240;
-  const ctx = c.getContext('2d')!;
-
-  ctx.fillStyle = '#000000';
-  ctx.fillRect(0, 0, c.width, c.height);
-
-  // Top Dynamic Island
-  ctx.fillStyle = '#141418';
-  ctx.beginPath();
-  ctx.roundRect(c.width / 2 - 84, 28, 168, 42, 21);
-  ctx.fill();
-  ctx.strokeStyle = 'rgba(255,255,255,0.16)';
-  ctx.lineWidth = 1.5;
-  ctx.stroke();
-
-  if (mode === 'opus-hero') {
-    // Pure #000 Opus Film card framing real Opal footage
-    ctx.save();
-    ctx.beginPath();
-    ctx.roundRect(30, 128, c.width - 60, 760, 28);
-    ctx.clip();
-    if (posters[2]) ctx.drawImage(posters[2], 30, 128, c.width - 60, 760);
-    ctx.restore();
-    ctx.strokeStyle = 'rgba(255,255,255,0.14)';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.roundRect(30, 128, c.width - 60, 760, 28);
-    ctx.stroke();
-
-    ctx.fillStyle = '#F5F5F7';
-    ctx.font = '600 32px "Inter Tight", sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillText('One tap on your mouse.', c.width / 2, 962);
-    ctx.fillStyle = '#86868B';
-    ctx.font = '500 24px "Inter Tight", sans-serif';
-    ctx.fillText('Real Windows 11 apps · 60 FPS', c.width / 2, 1004);
-    ctx.fillStyle = '#F5F5F7';
-    ctx.font = '600 56px "Inter Tight", sans-serif';
-    ctx.fillText('$0.00', c.width / 2, 1112);
-    ctx.fillStyle = '#6E6E73';
-    ctx.font = '500 18px "Inter Tight", sans-serif';
-    ctx.fillText('DeskDive core by @lymvista', c.width / 2, 1152);
-    ctx.textAlign = 'left';
-  } else {
-    ctx.fillStyle = '#86868B';
-    ctx.font = '600 16px "Inter Tight", sans-serif';
-    ctx.fillText('10 REAL LIVE DEMOS · 60 FPS', 38, 128);
-    ctx.fillStyle = '#F5F5F7';
-    ctx.font = '600 44px "Inter Tight", sans-serif';
-    ctx.fillText('Zero mockups.', 36, 180);
-
-    const cardW = 244;
-    const cardH = 340;
-    const drawFilmTile = (x: number, y: number, title: string, sub: string, pIdx: number) => {
-      ctx.save();
-      ctx.beginPath();
-      ctx.roundRect(x, y, cardW, cardH, 22);
-      ctx.clip();
-      if (posters[pIdx % posters.length]) {
-        ctx.drawImage(posters[pIdx % posters.length], x, y, cardW, cardH);
-      }
-      ctx.restore();
-      ctx.strokeStyle = 'rgba(255,255,255,0.14)';
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      ctx.roundRect(x, y, cardW, cardH, 22);
-      ctx.stroke();
-
-      ctx.fillStyle = '#F5F5F7';
-      ctx.font = '500 20px "Inter Tight", sans-serif';
-      ctx.fillText(title, x + 6, y + cardH + 28);
-      ctx.fillStyle = '#86868B';
-      ctx.font = '400 16px "Inter Tight", sans-serif';
-      ctx.fillText(sub, x + 6, y + cardH + 50);
-    };
-
-    drawFilmTile(34, 224, '02 · 30s Setup', '1-Click Popup', 1);
-    drawFilmTile(302, 224, '03 · Downloads', '200 Files Sorted', 4);
-    drawFilmTile(34, 654, '06 · 147 ms Shot', 'CF_DIB Clipboard', 6);
-    drawFilmTile(302, 654, '09 · Agent MCP', '$0 Local Server', 7);
-  }
-
-  const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 8;
-  tex.needsUpdate = true;
-  return tex;
-}
-
-function attachScreenMesh(phoneRoot: THREE.Group, screenTexture: THREE.Texture) {
-  const sw = 1.74;
-  const sh = 3.80;
-  const screenShape = createRoundedRectShape(sw, sh, 0.24);
-  const screenGeo = new THREE.ShapeGeometry(screenShape, 16);
-  const uv = screenGeo.attributes.uv;
-  const pos = screenGeo.attributes.position;
-  for (let i = 0; i < pos.count; i++) {
-    uv.setXY(i, (pos.getX(i) + sw / 2) / sw, (pos.getY(i) + sh / 2) / sh);
-  }
-  const screenMat = new THREE.MeshBasicMaterial({ map: screenTexture });
-  const screenMesh = new THREE.Mesh(screenGeo, screenMat);
-  screenMesh.position.z = 0.089;
-  phoneRoot.add(screenMesh);
-}
-
+/**
+ * Replaces the out-of-place phone/tablet mockup with a 100% native Windows 11
+ * Dual-Workspace & Isolated Virtual Screen showcase — showing how you keep your
+ * own screen & mouse 100% free while Opal works in parallel on its own 1920x1080 Virtual Screen.
+ */
 export const EveryDeviceSection: React.FC = () => {
-  const sectionRef = useRef<HTMLDivElement>(null);
-  const mountRef = useRef<HTMLDivElement>(null);
-  const progressRef = useRef(0);
-  const titleRef = useRef<HTMLDivElement>(null);
-  const copyRef = useRef<HTMLDivElement>(null);
-  const warpRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    let scheduled = false;
-    const update = () => {
-      scheduled = false;
-      const el = sectionRef.current;
-      if (!el) return;
-      const rect = el.getBoundingClientRect();
-      const total = Math.max(1, el.offsetHeight - window.innerHeight);
-      const p = clamp01(-rect.top / total);
-      progressRef.current = p;
-
-      const warpOp = smoothstep(0.01, 0.05, p) * (1 - smoothstep(0.11, 0.18, p)) * 0.55;
-      if (warpRef.current) {
-        warpRef.current.style.opacity = warpOp.toFixed(3);
-        warpRef.current.style.transform = `scale(${(0.95 + p * 3.4).toFixed(3)})`;
-      }
-
-      const textIn = smoothstep(0.46, 0.60, p) * (1 - smoothstep(0.93, 0.995, p));
-      if (titleRef.current) {
-        titleRef.current.style.opacity = textIn.toFixed(3);
-        titleRef.current.style.transform = `translate3d(0, ${((1 - textIn) * 28).toFixed(1)}px, 0)`;
-      }
-      if (copyRef.current) {
-        copyRef.current.style.opacity = textIn.toFixed(3);
-        copyRef.current.style.transform = `translate3d(0, ${((1 - textIn) * 22).toFixed(1)}px, 0)`;
-      }
-    };
-    const onScroll = () => {
-      if (!scheduled) {
-        scheduled = true;
-        requestAnimationFrame(update);
-      }
-    };
-    update();
-    window.addEventListener('scroll', onScroll, { passive: true });
-    window.addEventListener('resize', onScroll);
-    return () => {
-      window.removeEventListener('scroll', onScroll);
-      window.removeEventListener('resize', onScroll);
-    };
-  }, []);
-
-  useEffect(() => {
-    const mount = mountRef.current;
-    if (!mount) return;
-    let disposed = false;
-    let rafId = 0;
-    let isVisible = false;
-
-    const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(
-      32,
-      mount.clientWidth / Math.max(1, mount.clientHeight),
-      0.1,
-      50
-    );
-    camera.position.set(0, 0, 10.6);
-
-    const renderer = new THREE.WebGLRenderer({
-      antialias: true,
-      alpha: true,
-      powerPreference: 'high-performance',
-    });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
-    renderer.setSize(mount.clientWidth, mount.clientHeight);
-    renderer.outputColorSpace = THREE.SRGBColorSpace;
-    renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.06;
-    mount.appendChild(renderer.domElement);
-
-    const io = new IntersectionObserver(
-      ([entry]) => {
-        isVisible = entry.isIntersecting;
-      },
-      { rootMargin: '250px 0px' }
-    );
-    io.observe(mount);
-
-    const envTex = buildAppleStudioEnv(renderer);
-    scene.environment = envTex;
-
-    const key = new THREE.DirectionalLight('#ffffff', 1.8);
-    key.position.set(4, 6, 8);
-    scene.add(key);
-
-    const rimLeft = new THREE.DirectionalLight('#f4f7ff', 1.2);
-    rimLeft.position.set(-7, 2, 4);
-    scene.add(rimLeft);
-
-    const pointer = { x: 0, y: 0, tx: 0, ty: 0 };
-    const onPointerMove = (e: PointerEvent) => {
-      pointer.tx = (e.clientX / window.innerWidth - 0.5) * 2;
-      pointer.ty = -(e.clientY / window.innerHeight - 0.5) * 2;
-    };
-    window.addEventListener('pointermove', onPointerMove, { passive: true });
-
-    const onResize = () => {
-      if (!mount || disposed) return;
-      camera.aspect = mount.clientWidth / Math.max(1, mount.clientHeight);
-      camera.updateProjectionMatrix();
-      renderer.setSize(mount.clientWidth, mount.clientHeight);
-    };
-    window.addEventListener('resize', onResize);
-
-    const loader = new GLTFLoader();
-
-    Promise.all([
-      buildPosterCanvases(),
-      loader.loadAsync('/models/iphone_pro_studio.glb'),
-    ]).then(([posters, gltf]) => {
-      if (disposed) return;
-
-      const gridTex = buildOpalFilmScreenTexture('opus-grid', posters);
-      const heroTex = buildOpalFilmScreenTexture('opus-hero', posters);
-
-      const makePhone = (tex: THREE.CanvasTexture) => {
-        const root = new THREE.Group();
-        const body = gltf.scene.clone(true);
-        body.rotation.x = Math.PI * 0.5;
-        root.add(body);
-        attachScreenMesh(root, tex);
-        return root;
-      };
-
-      const centerPhone = makePhone(heroTex);
-      const leftPhone = makePhone(gridTex);
-      const rightPhone = makePhone(gridTex);
-
-      scene.add(leftPhone, rightPhone, centerPhone);
-
-      centerPhone.position.set(0, 0, 0.55);
-      centerPhone.scale.setScalar(1.0);
-      leftPhone.visible = false;
-      rightPhone.visible = false;
-      renderer.render(scene, camera);
-
-      let smoothP = progressRef.current;
-      let lastNow = performance.now();
-      let elapsed = 0;
-
-      const animate = (now: number) => {
-        if (disposed) return;
-        rafId = requestAnimationFrame(animate);
-        const dt = Math.min((now - lastNow) * 0.001, 0.05);
-        lastNow = now;
-        if (!isVisible) return;
-
-        elapsed += dt;
-        const diff = progressRef.current - smoothP;
-        if (Math.abs(diff) > 0.32) {
-          smoothP = progressRef.current;
-        } else {
-          const damp = 1 - Math.exp(-10 * dt);
-          smoothP += diff * damp;
-        }
-        pointer.x += (pointer.tx - pointer.x) * (1 - Math.exp(-5 * dt));
-        pointer.y += (pointer.ty - pointer.y) * (1 - Math.exp(-5 * dt));
-
-        const emerge = smoothstep(-0.04, 0.14, smoothP);
-        const fan = emerge * (1 - smoothstep(0.24, 0.45, smoothP));
-        const hover = Math.sin(elapsed * 0.9) * 0.04;
-
-        centerPhone.visible = true;
-        centerPhone.position.set(0, hover, 0.85 + emerge * 0.3);
-        centerPhone.rotation.set(-pointer.y * 0.05, pointer.x * 0.11 + (1 - emerge) * 0.35, 0);
-        centerPhone.scale.setScalar((0.82 + emerge * 0.18) * (1.0 + fan * 0.02));
-
-        leftPhone.visible = fan > 0.03;
-        leftPhone.position.set(-fan * 3.45, hover * 0.7 - 0.03, -1.25 - (1 - fan) * 0.9);
-        leftPhone.rotation.set(
-          -pointer.y * 0.04 + 0.02,
-          Math.PI * 0.74 * fan + pointer.x * 0.08,
-          -0.025 * fan
-        );
-        leftPhone.scale.setScalar(0.95 + fan * 0.16);
-
-        rightPhone.visible = fan > 0.03;
-        rightPhone.position.set(fan * 3.45, -hover * 0.7 - 0.03, -1.35 - (1 - fan) * 0.9);
-        rightPhone.rotation.set(
-          -pointer.y * 0.04 + 0.02,
-          -Math.PI * 0.44 * fan + pointer.x * 0.08,
-          0.03 * fan
-        );
-        rightPhone.scale.setScalar(0.95 + fan * 0.16);
-
-        renderer.render(scene, camera);
-      };
-      rafId = requestAnimationFrame(animate);
-    });
-
-    return () => {
-      disposed = true;
-      cancelAnimationFrame(rafId);
-      io.disconnect();
-      window.removeEventListener('pointermove', onPointerMove);
-      window.removeEventListener('resize', onResize);
-      envTex.dispose();
-      renderer.dispose();
-      if (renderer.domElement.parentNode === mount) {
-        mount.removeChild(renderer.domElement);
-      }
-    };
-  }, []);
+  const [viewMode, setViewMode] = useState<WorkspaceView>('peek');
+  const [userClicks, setUserClicks] = useState(0);
 
   return (
     <section
-      ref={sectionRef}
-      className="relative w-full bg-[#f5f5f7]"
-      style={{ height: '205vh' }}
+      id="virtual-screen"
+      className="relative w-full py-24 md:py-32 px-6 md:px-14 bg-[#f5f5f7] border-t border-black/[0.05]"
     >
-      <div className="sticky top-0 h-[100svh] w-full overflow-hidden">
-        <div
-          ref={warpRef}
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-0 z-10 opacity-0 will-change-transform"
-          style={{
-            background:
-              'conic-gradient(from 18deg at 50% 50%, #d8d8df 0deg, #f5f5f7 45deg, #273446 110deg, #f5f5f7 195deg, #1d1d1f 265deg, #f5f5f7 325deg, #d8d8df 360deg)',
-            filter: 'blur(28px)',
-            maskImage: 'radial-gradient(circle at 50% 50%, transparent 10%, black 46%, black 100%)',
-            WebkitMaskImage: 'radial-gradient(circle at 50% 50%, transparent 10%, black 46%, black 100%)',
-          }}
-        />
+      <div className="max-w-[1320px] mx-auto">
+        {/* Editorial Header */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-end mb-14">
+          <div className="lg:col-span-7">
+            <div className="text-[12.5px] font-semibold uppercase tracking-[0.08em] text-[#6e6e73] mb-3">
+              WINDOWS 11 ISOLATED VIRTUAL SCREEN · 10× DESKTOP_BATCH
+            </div>
+            <h2 className="text-[clamp(3.0rem,5.4vw,4.9rem)] font-normal leading-[0.96] tracking-[-0.045em] text-[#1d1d1f]">
+              Keep your screen.
+              <br />
+              Give Opal its own{' '}
+              <span className="inline-flex items-baseline">
+                <span>(</span>
+                <span>virtual</span>
+                <span>)</span>
+              </span>{' '}
+              display
+            </h2>
+          </div>
 
-        <div
-          ref={titleRef}
-          className="pointer-events-none absolute top-[96px] left-6 md:left-14 z-10 opacity-0 will-change-transform"
-        >
-          <h2 className="text-[clamp(3.6rem,6.6vw,5.9rem)] font-normal leading-[0.95] tracking-[-0.045em] text-[#1d1d1f]">
-            Real proof
-            <br />
-            <span className="inline-flex items-center gap-3">
-              <span aria-hidden="true">→</span>
-              <span>in 60 FPS</span>
-            </span>
-          </h2>
+          <div className="lg:col-span-5">
+            <p className="text-[15px] leading-[1.52] text-[#515154]">
+              Running on a single laptop screen or turned off your ultrawide? Toggle{' '}
+              <strong className="font-semibold text-[#1d1d1f]">Virtual Screen</strong> inside the Opal
+              Dynamic Island. Your clicks never interrupt Opal’s background tasks — and you can{' '}
+              <strong className="font-semibold text-[#1d1d1f]">Peek Live</strong> or click{' '}
+              <strong className="font-semibold text-[#1d1d1f]">Bring Here</strong> anytime.
+            </p>
+          </div>
         </div>
 
-        <div ref={mountRef} className="absolute inset-0 w-full h-full z-20" />
+        {/* Interactive Dynamic Island Workspace Switcher */}
+        <div className="flex justify-center mb-10">
+          <div className="inline-flex flex-wrap items-center gap-2 px-3 py-2 rounded-full bg-[#0b0c10] text-white border border-white/15 shadow-[0_18px_45px_rgba(0,0,0,0.2)]">
+            <div className="flex items-center gap-2 pl-2 pr-3 border-r border-white/15">
+              <OpalMark size={20} inverted />
+              <span className="text-[12.5px] font-semibold tracking-tight">Opal Island</span>
+              <span className="w-2 h-2 rounded-full bg-[#30d158]" />
+            </div>
 
-        <div
-          ref={copyRef}
-          className="pointer-events-none absolute bottom-12 right-6 md:right-14 z-10 max-w-[275px] space-y-3.5 will-change-transform"
-        >
-          <p className="text-[13px] font-medium leading-[1.42] text-[#1d1d1f]">
-            Captured directly on Windows 11 with ffmpeg gdigrab — zero simulated mockups.
-          </p>
-          <p className="text-[13px] font-medium leading-[1.42] text-[#1d1d1f]">
-            Every film below plays in native 1080×1920 vertical cinema with Charon narration.
-          </p>
+            <button
+              type="button"
+              onClick={() => setViewMode('background')}
+              className={`px-3.5 py-1.5 rounded-full text-[12px] font-medium transition-colors cursor-pointer ${
+                viewMode === 'background'
+                  ? 'bg-white text-[#0b0c10]'
+                  : 'text-white/75 hover:text-white hover:bg-white/10'
+              }`}
+            >
+              Virtual Screen (Hidden)
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('peek')}
+              className={`px-3.5 py-1.5 rounded-full text-[12px] font-medium transition-colors cursor-pointer ${
+                viewMode === 'peek'
+                  ? 'bg-[#30d158] text-[#050608] font-semibold'
+                  : 'text-white/75 hover:text-white hover:bg-white/10'
+              }`}
+            >
+              Peek Live
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('brought')}
+              className={`px-3.5 py-1.5 rounded-full text-[12px] font-medium transition-colors cursor-pointer ${
+                viewMode === 'brought'
+                  ? 'bg-[#0a84ff] text-white font-semibold'
+                  : 'text-white/75 hover:text-white hover:bg-white/10'
+              }`}
+            >
+              Bring to My Screen
+            </button>
+          </div>
+        </div>
+
+        {/* Dual Native Windows 11 Displays (Zero Phones, Zero Tablets) */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
+          {/* LEFT: YOUR ACTIVE WINDOWS 11 SCREEN */}
+          <div className="lg:col-span-6 rounded-[26px] bg-white border border-black/[0.06] shadow-[0_10px_36px_rgba(0,0,0,0.04)] p-6 md:p-7 flex flex-col justify-between">
+            <div>
+              <div className="flex items-center justify-between gap-3 mb-4">
+                <span className="text-[12px] font-semibold uppercase tracking-[0.06em] text-[#6e6e73]">
+                  DISPLAY 1 · YOUR ACTIVE SCREEN
+                </span>
+                <span className="px-2.5 py-1 rounded-full bg-[#f5f5f7] text-[#1d1d1f] text-[11px] font-medium tabular">
+                  0 Cursor Steal · 100% Free
+                </span>
+              </div>
+
+              <div
+                onClick={() => setUserClicks((c) => c + 1)}
+                className="relative aspect-[16/10] rounded-[18px] bg-[#0e1015] border border-black/10 overflow-hidden cursor-pointer select-none group"
+              >
+                <img
+                  src={
+                    viewMode === 'brought'
+                      ? '/opal/unique/wf_13_form_autofill.jpg'
+                      : '/opal/unique/wf_21_dual_dpi_monitors.jpg'
+                  }
+                  alt="Your active Windows 11 desktop stays 100% yours"
+                  className="w-full h-full object-cover opacity-90 group-hover:opacity-100 transition-opacity"
+                />
+
+                {/* Top mini Opal Dynamic Island inside your monitor */}
+                <div className="absolute top-3 left-1/2 -translate-x-1/2 px-3 py-1 rounded-full bg-black/88 border border-white/15 text-white text-[10.5px] font-medium flex items-center gap-2 backdrop-blur-md">
+                  <span className="w-1.5 h-1.5 rounded-full bg-[#30d158]" />
+                  <span>
+                    {viewMode === 'brought'
+                      ? 'Brought to your screen · Ready for your click'
+                      : 'Virtual Screen active · 3/4 steps'}
+                  </span>
+                </div>
+
+                {/* Live PiP overlay when Peek is active */}
+                {viewMode === 'peek' && (
+                  <div className="absolute bottom-3 right-3 w-[44%] rounded-[12px] bg-[#090a0e]/95 border border-white/20 p-2 shadow-2xl backdrop-blur-md">
+                    <div className="flex items-center justify-between text-[9px] text-white/80 mb-1.5 px-0.5">
+                      <span className="flex items-center gap-1">
+                        <span className="w-1.5 h-1.5 rounded-full bg-[#30d158]" />
+                        Opal VScreen · 15 FPS
+                      </span>
+                      <span className="tabular text-white/55">1920×1080</span>
+                    </div>
+                    <img
+                      src="/opal/unique/wf_14_agent_arms.jpg"
+                      alt="Live Peek Picture-in-Picture preview"
+                      className="w-full aspect-[16/9] object-cover rounded-[7px]"
+                    />
+                  </div>
+                )}
+
+                <div className="absolute bottom-3 left-3 px-3 py-1.5 rounded-full bg-black/75 text-white/90 text-[11px] backdrop-blur-md">
+                  {userClicks === 0
+                    ? 'Click here to test — never disturbs Virtual Screen'
+                    : `Your screen clicked ${userClicks}× · Opal unaffected`}
+                </div>
+              </div>
+            </div>
+
+            <div className="mt-5 pt-4 border-t border-black/[0.06] flex items-center justify-between text-[13px] text-[#515154]">
+              <span>Work, watch streams, or code normally on one monitor</span>
+              <span className="font-semibold text-[#1d1d1f] tabular">Esc×2 stop</span>
+            </div>
+          </div>
+
+          {/* RIGHT: OPAL ISOLATED VIRTUAL SCREEN */}
+          <div className="lg:col-span-6 rounded-[26px] bg-[#0b0c10] text-white border border-white/[0.08] shadow-[0_18px_48px_rgba(0,0,0,0.18)] p-6 md:p-7 flex flex-col justify-between">
+            <div>
+              <div className="flex items-center justify-between gap-3 mb-4">
+                <span className="text-[12px] font-semibold uppercase tracking-[0.06em] text-white/60">
+                  OPAL VIRTUAL SCREEN · BACKGROUND 1920×1080
+                </span>
+                <span className="px-2.5 py-1 rounded-full bg-[#30d158]/20 text-[#30d158] text-[11px] font-semibold tabular">
+                  10× desktop_batch
+                </span>
+              </div>
+
+              <div className="relative aspect-[16/10] rounded-[18px] bg-[#050608] border border-white/10 overflow-hidden">
+                <img
+                  src="/opal/unique/wf_17_morning_routine.jpg"
+                  alt="Opal Virtual Screen executing background tasks"
+                  className={`w-full h-full object-cover transition-all duration-500 ${
+                    viewMode === 'background' ? 'opacity-65 scale-[1.01]' : 'opacity-95'
+                  }`}
+                />
+                <div className="absolute inset-x-3 bottom-3 rounded-[14px] bg-black/82 border border-white/12 p-3 backdrop-blur-md space-y-1.5">
+                  {VSCREEN_LOGS.map((row) => (
+                    <div
+                      key={row.t}
+                      className="flex items-center justify-between gap-3 text-[11px] leading-snug"
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="font-mono text-[#30d158] shrink-0">{row.t}</span>
+                        <span className="font-semibold text-white shrink-0">{row.action}</span>
+                        <span className="text-white/65 truncate">{row.detail}</span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <div className="mt-5 pt-4 border-t border-white/10 grid grid-cols-3 gap-3 text-[12px]">
+              <div>
+                <div className="text-white/50">Isolation</div>
+                <div className="font-semibold text-white mt-0.5">Win32 CreateDesktopW</div>
+              </div>
+              <div>
+                <div className="text-white/50">Burst Speed</div>
+                <div className="font-semibold text-white mt-0.5 tabular">25 actions / 150 ms</div>
+              </div>
+              <div>
+                <div className="text-white/50">Control</div>
+                <div className="font-semibold text-white mt-0.5">Peek · Bring Here</div>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
     </section>

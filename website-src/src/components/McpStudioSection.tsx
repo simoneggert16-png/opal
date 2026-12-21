@@ -10,6 +10,7 @@ type AgentKey = 'Claude Code' | 'OpenAI Codex' | 'Cursor' | 'Antigravity';
 const MCP_TOOLS = [
   'desktop_observe',
   'desktop_act',
+  'desktop_batch',
   'overlay_annotate',
   'session_status',
   'session_resume',

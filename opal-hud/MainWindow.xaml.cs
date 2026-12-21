@@ -532,7 +532,11 @@ public partial class MainWindow : Window
         if (!IsCurrentlyHidden())
         {
             RefreshLiquidBackdrop();
-            if ((_agPollCounter % 10) == 0) EnsureTopmostNoActivate();
+            if ((_agPollCounter % 10) == 0)
+            {
+                PositionTopCenter();
+                EnsureTopmostNoActivate();
+            }
         }
     }
 
@@ -966,6 +970,38 @@ public partial class MainWindow : Window
         e.Handled = true;
         SetVirtualScreenMode(true);
         ToggleVirtualScreenPreview();
+    }
+
+    private void OnBringToScreenClick(object sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        BringVirtualScreenToMonitor();
+    }
+
+    public void BringVirtualScreenToMonitor()
+    {
+        try
+        {
+            string script = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                ".gemini", "antigravity", "scratch", "OpalRepo", "scripts", "opal_vscreen_daemon.py");
+            if (File.Exists(script))
+            {
+                string currentUrl = "https://opalbridge.ch";
+                var (_, _, target, _) = _virtualScreen.ReadLatestFrame();
+                if (!string.IsNullOrWhiteSpace(target) && target.StartsWith("http", StringComparison.OrdinalIgnoreCase))
+                    currentUrl = target;
+
+                Process.Start(new ProcessStartInfo
+                {
+                    FileName = "python",
+                    Arguments = $"\"{script}\" login --url \"{currentUrl}\"",
+                    UseShellExecute = false,
+                    CreateNoWindow = true
+                });
+            }
+        }
+        catch { }
     }
 
     private void OnDismissClick(object sender, RoutedEventArgs e)

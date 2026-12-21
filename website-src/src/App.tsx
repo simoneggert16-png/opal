@@ -23,7 +23,7 @@ const LIBRARY_MODES = [
   'Learn Apps',
   'Auto-Fill',
   'Agent Arms',
-  'Downloads',
+  'Virtual Screen',
   'Bills → CSV',
   '147 ms Shot',
   '$0 Offline',
@@ -191,7 +191,7 @@ export function App() {
       const p = clamp01(-rect.top / scrollable);
       storyProgressRef.current = p;
       setStoryP(p);
-      const libIdx = Math.round(clamp01((p - 0.46) / 0.38) * 6);
+      const libIdx = Math.round(clamp01((p - 0.40) / 0.39) * 6);
       setActiveLibraryIdx(libIdx);
     };
     const onScroll = () => {
@@ -220,16 +220,16 @@ export function App() {
     }
   };
 
-  const heroOpacity = 1 - smoothstep(0.06, 0.13, storyP);
+  const heroOpacity = 1 - smoothstep(0.03, 0.11, storyP);
   const startGoodOpacity =
-    smoothstep(0.28, 0.32, storyP) * (1 - smoothstep(0.41, 0.45, storyP));
-  const startGoodCharProgress = smoothstep(0.285, 0.365, storyP);
+    smoothstep(0.12, 0.17, storyP) * (1 - smoothstep(0.34, 0.39, storyP));
+  const startGoodCharProgress = smoothstep(0.13, 0.25, storyP);
   const libraryOpacity =
-    smoothstep(0.475, 0.505, storyP) * (1 - smoothstep(0.83, 0.865, storyP));
-  const shortcutOpacity = smoothstep(0.86, 0.90, storyP);
-  const shortcutSweep = clamp01((storyP - 0.87) / 0.13);
+    smoothstep(0.40, 0.44, storyP) * (1 - smoothstep(0.79, 0.84, storyP));
+  const shortcutOpacity = smoothstep(0.83, 0.88, storyP);
+  const shortcutSweep = clamp01((storyP - 0.84) / 0.16);
 
-  const libFloat = clamp01((storyP - 0.46) / 0.38) * 6;
+  const libFloat = clamp01((storyP - 0.40) / 0.39) * 6;
   const totalLibTicks = 52;
   const activeLibTickPos = (libFloat / 6) * (totalLibTicks - 1);
 
@@ -339,12 +339,12 @@ export function App() {
       {/* ─── ROUTE SWITCHER ─── */}
       {route === 'overview' && (
         <>
-          {/* ACT 0–4: PERSISTENT 1200vh STICKY 36-CARD WEBGL2 STORY RUNWAY (24 UNIQUE CARDS!) */}
+          {/* ACT 0–4: SNAPPY 380vh STICKY 36-CARD WEBGL2 STORY RUNWAY (ZERO DEAD SCROLL!) */}
           <section
             id="top"
             ref={storyRunwayRef}
             className="relative w-full"
-            style={{ height: '1200vh' }}
+            style={{ height: '380vh' }}
           >
             <div className="sticky top-0 h-[100svh] w-full overflow-hidden bg-[#f5f5f7]">
               <PremotioStoryCanvas
@@ -438,13 +438,13 @@ export function App() {
                   <div className="mt-10 grid grid-cols-1 sm:grid-cols-2 gap-6">
                     <p
                       className="text-[13.5px] font-medium leading-[1.4] text-[#1d1d1f]"
-                      style={{ opacity: smoothstep(0.32, 0.36, storyP) }}
+                      style={{ opacity: smoothstep(0.16, 0.22, storyP) }}
                     >
                       Stuck in Blender, Photoshop, or Excel? Opal highlights the exact controls live on screen — or executes the steps itself.
                     </p>
                     <p
                       className="text-[13.5px] font-medium leading-[1.4] text-[#1d1d1f] sm:translate-y-8"
-                      style={{ opacity: smoothstep(0.33, 0.37, storyP) }}
+                      style={{ opacity: smoothstep(0.18, 0.24, storyP) }}
                     >
                       Auto-fill 28-field tax & expense forms from local receipts, pausing safely before Submit.
                     </p>
@@ -452,7 +452,7 @@ export function App() {
 
                   <div
                     className="mt-12 flex flex-wrap gap-3"
-                    style={{ opacity: smoothstep(0.34, 0.38, storyP) }}
+                    style={{ opacity: smoothstep(0.20, 0.26, storyP) }}
                   >
                     <button
                       type="button"
@@ -505,7 +505,7 @@ export function App() {
                         <li key={label}>
                           <button
                             type="button"
-                            onClick={() => scrollToStoryFraction(0.46 + (idx / 6) * 0.38)}
+                            onClick={() => scrollToStoryFraction(0.40 + (idx / 6) * 0.39)}
                             className={`flex items-center gap-3.5 text-left text-[clamp(2.9rem,5.2vw,4.7rem)] font-normal leading-[1.02] tracking-[-0.042em] transition-all duration-300 cursor-pointer ${
                               isActive
                                 ? 'text-[#1d1d1f] translate-x-1'
@@ -630,7 +630,7 @@ export function App() {
           {/* ACT 7: "Connect your AI agent through → MCP" */}
           <McpStudioSection posterUrls={posterUrls} />
 
-          {/* ACT 8: 3D SILVER TITANIUM STUDIO TRIO */}
+          {/* ACT 8: WINDOWS 11 VIRTUAL SCREEN & BACKGROUND ISOLATION */}
           <EveryDeviceSection />
 
           {/* ACT 9: 16-FILM OPUS 60-FPS LIVE CINEMA PLAYER */}

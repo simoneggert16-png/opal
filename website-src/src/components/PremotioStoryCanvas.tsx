@@ -694,21 +694,19 @@ export const PremotioStoryCanvas: React.FC<StoryCanvasProps> = ({
         pointer.x += (pointer.tx - pointer.x) * pDamp;
         pointer.y += (pointer.ty - pointer.y) * pDamp;
 
-        const inWall = smoothstep(0.24, 0.30, smoothP) * (1 - smoothstep(0.42, 0.47, smoothP));
+        const inWall = smoothstep(0.11, 0.16, smoothP) * (1 - smoothstep(0.35, 0.40, smoothP));
         const parallaxScale = 1 - inWall * 0.85;
         rootGroup.rotation.y = pointer.x * 0.045 * parallaxScale;
         rootGroup.rotation.x = -pointer.y * 0.03 * parallaxScale;
 
-        // Exact elevated camera pitch during Hero/Rolodex (pm_rolo_full.png & premotio_full10fps_06.jpg!),
-        // smoothly leveling to straight-on for the Isometric Wall & 7 Library modes!
-        const roloCam = 1 - smoothstep(0.18, 0.29, smoothP);
+        const roloCam = 1 - smoothstep(0.08, 0.16, smoothP);
         camera.position.set(0, 2.38 * roloCam, lerp(9.8, 7.75, roloCam));
         camera.lookAt(0, -0.30 * roloCam, 0);
 
-        const wallActive = smoothstep(0.27, 0.30, smoothP) * (1 - smoothstep(0.425, 0.45, smoothP));
+        const wallActive = smoothstep(0.12, 0.16, smoothP) * (1 - smoothstep(0.355, 0.39, smoothP));
         const clipRightX = wallActive > 0.5 ? 0.495 : 0.0;
 
-        const libFloat = clamp01((smoothP - 0.46) / 0.38) * 6.0;
+        const libFloat = clamp01((smoothP - 0.40) / 0.39) * 6.0;
         const libA = Math.min(6, Math.floor(libFloat));
         const libB = Math.min(6, libA + 1);
         const libFrac = smoothstep(0.18, 0.82, libFloat - libA);
@@ -717,22 +715,22 @@ export const PremotioStoryCanvas: React.FC<StoryCanvasProps> = ({
         for (let i = 0; i < CARD_COUNT; i++) {
           let pose: CardPose;
 
-          if (smoothP < 0.20) {
-            const cascadeK = smoothstep(0.11, 0.20, smoothP);
+          if (smoothP < 0.09) {
+            const cascadeK = smoothstep(0.03, 0.09, smoothP);
             pose = getPolarHeroCascadePose(i, t, introFrac, cascadeK);
-          } else if (smoothP < 0.27) {
-            const k = smoothstep(0.20, 0.27, smoothP);
+          } else if (smoothP < 0.14) {
+            const k = smoothstep(0.09, 0.14, smoothP);
             pose = mixPose(getPolarHeroCascadePose(i, t, introFrac, 1.0), getRolodexPose(i, t), k, i);
-          } else if (smoothP < 0.32) {
-            const k = smoothstep(0.27, 0.32, smoothP);
+          } else if (smoothP < 0.18) {
+            const k = smoothstep(0.14, 0.18, smoothP);
             pose = mixPose(getRolodexPose(i, t), getLeftWallPose(i, t, 0), k, i);
-          } else if (smoothP < 0.42) {
-            const localWall = clamp01((smoothP - 0.32) / 0.10);
+          } else if (smoothP < 0.35) {
+            const localWall = clamp01((smoothP - 0.18) / 0.17);
             pose = getLeftWallPose(i, t, localWall);
-          } else if (smoothP < 0.47) {
-            const k = smoothstep(0.42, 0.47, smoothP);
+          } else if (smoothP < 0.40) {
+            const k = smoothstep(0.35, 0.40, smoothP);
             pose = mixPose(getLeftWallPose(i, t, 1), getLibraryModePose(0, i, t), k, i);
-          } else if (smoothP < 0.85) {
+          } else if (smoothP < 0.81) {
             pose = mixPose(
               getLibraryModePose(libA, i, t),
               getLibraryModePose(libB, i, t),
@@ -740,7 +738,7 @@ export const PremotioStoryCanvas: React.FC<StoryCanvasProps> = ({
               i
             );
           } else {
-            const k = smoothstep(0.85, 0.90, smoothP);
+            const k = smoothstep(0.81, 0.87, smoothP);
             pose = mixPose(getLibraryModePose(6, i, t), getShortcutPose(i, t), k, i);
           }
 

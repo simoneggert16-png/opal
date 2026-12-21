@@ -177,7 +177,7 @@ export const StudioToDistortSection: React.FC<StudioToDistortSectionProps> = ({
       id="how-it-works"
       ref={containerRef}
       className="relative w-full"
-      style={{ height: '540vh' }}
+      style={{ height: '240vh' }}
     >
       <div className="sticky top-0 h-[100svh] w-full overflow-hidden bg-[#f5f5f7]">
         {editorFadeOut > 0.01 && (
