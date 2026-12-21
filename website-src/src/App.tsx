@@ -8,6 +8,7 @@ import { EveryDeviceSection } from './components/EveryDeviceSection';
 import { McpStudioSection } from './components/McpStudioSection';
 import { FinalOrbitCta } from './components/FinalOrbitCta';
 import { RollingPrice } from './components/RollingPrice';
+import { NotFoundPage } from './components/NotFoundPage';
 import {
   ArchitecturePage,
   OpalRoute,
@@ -15,19 +16,30 @@ import {
   SetupAndCreditsPage,
   WorkflowsPage,
 } from './components/SubPages';
+import { OPAL_APPLICATIONS } from './data/opalFilms';
 import { getPosterDataUrls } from './posterTextures';
 
 const LIBRARY_MODES = [
+  'Learn Apps',
+  'Auto-Fill',
+  'Agent Arms',
   'Downloads',
-  'Invoices',
-  'Slides',
-  'Spotify',
-  'Mouse Tap',
-  'Agent MCP',
-  'Zero Cost',
+  'Bills → CSV',
+  '147 ms Shot',
+  '$0 Offline',
 ] as const;
 
-const START_HEADLINE_LINES = ['Skip the', 'daily', 'busywork'];
+const START_HEADLINE_LINES = ['Learn it,', 'or let Opal', 'do it'];
+
+const INSTALL_PS1 = 'irm https://opalbridge.ch/install.ps1 | iex';
+const EXE_DOWNLOAD_URL =
+  typeof window !== 'undefined' && window.location.hostname === 'localhost'
+    ? '/downloads/Opal-Setup.exe'
+    : 'https://github.com/simoneggert16-png/opal/releases/latest/download/Opal-Setup.exe';
+const ZIP_DOWNLOAD_URL =
+  typeof window !== 'undefined' && window.location.hostname === 'localhost'
+    ? '/downloads/Opal-Portable-Win64.zip'
+    : 'https://github.com/simoneggert16-png/opal/releases/latest/download/Opal-Portable-Win64.zip';
 
 function clamp01(v: number) {
   return Math.max(0, Math.min(1, v));
@@ -40,15 +52,17 @@ function smoothstep(a: number, b: number, x: number) {
 
 function pathToRoute(pathname: string): OpalRoute {
   const clean = pathname.replace(/\/+$/, '').toLowerCase();
-  if (clean === '/workflows') return 'workflows';
+  if (clean === '' || clean === '/' || clean === '/index.html') return 'overview';
+  if (clean === '/workflows' || clean === '/demos') return 'workflows';
   if (clean === '/architecture') return 'architecture';
   if (clean === '/pricing') return 'pricing';
   if (clean === '/docs' || clean === '/setup') return 'docs';
-  return 'overview';
+  return 'notfound';
 }
 
 function routeToPath(route: OpalRoute): string {
   if (route === 'overview') return '/';
+  if (route === 'notfound') return '/404';
   return `/${route}`;
 }
 
@@ -85,19 +99,16 @@ export function App() {
   const [loadPct, setLoadPct] = useState(0);
   const [loaded, setLoaded] = useState(false);
 
-  // Story scroll state (Overview route)
   const storyRunwayRef = useRef<HTMLDivElement>(null);
   const storyProgressRef = useRef(0);
   const libraryIndexRef = useRef(0);
   const [storyP, setStoryP] = useState(0);
   const [activeLibraryIdx, setActiveLibraryIdx] = useState(0);
 
-  // Pricing toggle ($0 AI Studio Free Tier vs ~$3/mo 1,000 BYOK voice tasks)
   const [byokScale, setByokScale] = useState(false);
-
-  // Centered white glass Opal-Setup.exe download & 30-second popup preview modal
   const [downloadModalOpen, setDownloadModalOpen] = useState(false);
   const [modalMode, setModalMode] = useState<'free' | 'voice'>('free');
+  const [copiedPs1, setCopiedPs1] = useState(false);
 
   const lenisRef = useRef<Lenis | null>(null);
 
@@ -105,7 +116,6 @@ export function App() {
     getPosterDataUrls().then((urls) => setPosterUrls(urls));
   }, []);
 
-  // Browser back/forward route sync
   useEffect(() => {
     const onPop = () => setRoute(pathToRoute(window.location.pathname));
     window.addEventListener('popstate', onPop);
@@ -131,11 +141,10 @@ export function App() {
     window.scrollTo(0, 0);
   };
 
-  // Exact Premotio Preloader (centered 64px squircle + tabular 0..100)
   useEffect(() => {
     let raf = 0;
     const start = performance.now();
-    const duration = 850;
+    const duration = 820;
     const tick = (now: number) => {
       const t = clamp01((now - start) / duration);
       const eased = 1 - Math.pow(1 - t, 3);
@@ -143,14 +152,13 @@ export function App() {
       if (t < 1) {
         raf = requestAnimationFrame(tick);
       } else {
-        window.setTimeout(() => setLoaded(true), 100);
+        window.setTimeout(() => setLoaded(true), 90);
       }
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
   }, []);
 
-  // Lenis smooth inertia scroll
   useEffect(() => {
     const lenis = new Lenis({
       duration: 1.08,
@@ -171,7 +179,6 @@ export function App() {
     };
   }, []);
 
-  // Track continuous scroll progress across the 1200vh Story Runway when on Overview
   useEffect(() => {
     if (route !== 'overview') return;
     let scheduled = false;
@@ -241,7 +248,7 @@ export function App() {
         </div>
       )}
 
-      {/* Global Subtle Right-Edge Millimeter Tick Ruler */}
+      {/* Global Right-Edge Millimeter Tick Ruler */}
       <div
         aria-hidden="true"
         className="pointer-events-none fixed right-0 inset-y-4 z-40 w-[14px] hidden md:block opacity-75"
@@ -252,7 +259,7 @@ export function App() {
         }}
       />
 
-      {/* ─── FLOATING FROSTED GLASS PILL NAVBAR (Multi-Page + 1-Click Download CTA) ─── */}
+      {/* ─── FLOATING FROSTED GLASS PILL NAVBAR ─── */}
       <header className="fixed top-4 inset-x-0 z-50 px-5 pointer-events-none">
         <nav
           aria-label="Primary"
@@ -266,15 +273,14 @@ export function App() {
           <a
             href="/"
             onClick={navigate('overview')}
-            className="flex items-center gap-2 text-[#1d1d1f] shrink-0"
+            className="flex items-center gap-2.5 text-[#1d1d1f] shrink-0"
           >
-            <OpalMark size={24} />
+            <OpalMark size={26} />
             <span className="text-[16px] font-semibold tracking-[-0.03em]">
               opal
             </span>
           </a>
 
-          {/* Center Multi-Page Navigation Links */}
           <div className="hidden md:flex items-center gap-7 text-[14px] font-normal text-[#1d1d1f]">
             <RollLink href="/" active={route === 'overview'} onClick={navigate('overview')}>
               Overview
@@ -284,7 +290,7 @@ export function App() {
               active={route === 'workflows'}
               onClick={navigate('workflows')}
             >
-              Workflows
+              16 Demos & Apps
             </RollLink>
             <RollLink
               href="/architecture"
@@ -309,7 +315,6 @@ export function App() {
             </RollLink>
           </div>
 
-          {/* Right GitHub + Primary 1-Click Download CTA */}
           <div className="flex items-center gap-4">
             <a
               href="https://github.com/simoneggert16-png/opal"
@@ -331,10 +336,10 @@ export function App() {
         </nav>
       </header>
 
-      {/* ─── ROUTE SWITCHER: OVERVIEW FLAGSHIP vs DEDICATED SUBPAGES ─── */}
+      {/* ─── ROUTE SWITCHER ─── */}
       {route === 'overview' && (
         <>
-          {/* ACT 0–4: PERSISTENT 1200vh STICKY 36-CARD WEBGL2 STORY RUNWAY */}
+          {/* ACT 0–4: PERSISTENT 1200vh STICKY 36-CARD WEBGL2 STORY RUNWAY (24 UNIQUE CARDS!) */}
           <section
             id="top"
             ref={storyRunwayRef}
@@ -348,7 +353,7 @@ export function App() {
                 introActive={loaded}
               />
 
-              {/* ACT 0 OVERLAY: Hero "Your Windows PC" / "Now make it (work)" */}
+              {/* ACT 0: Hero */}
               <div
                 className="pointer-events-none absolute inset-0 z-10 text-[#1d1d1f] px-6 md:px-14 pt-[92px] pb-10 flex flex-col justify-between transition-opacity duration-700"
                 style={{ opacity: loaded ? heroOpacity : 0 }}
@@ -379,23 +384,22 @@ export function App() {
                   </div>
                 </div>
 
-                {/* 3 Staggered Bottom Micro-Copy Columns */}
                 <div className="relative h-[130px] w-full max-w-[1320px] mx-auto">
-                  <p className="absolute left-[24%] top-0 max-w-[245px] text-[13.5px] font-medium leading-[1.35]">
-                    Opal sits in a 60 FPS Dynamic Island on Windows 11 — and actually clicks, sorts, and types across your apps
+                  <p className="absolute left-[22%] top-0 max-w-[260px] text-[13.5px] font-medium leading-[1.35]">
+                    Teaches unfamiliar software live on your screen — or clicks, fills forms, and sorts folders for you
                   </p>
-                  <p className="absolute left-[43%] top-[52px] max-w-[235px] text-[13.5px] font-medium leading-[1.35]">
-                    One download. 30-second popup setup. Built for everyday people and builders
+                  <p className="absolute left-[43%] top-[52px] max-w-[250px] text-[13.5px] font-medium leading-[1.35]">
+                    Gives Claude Code, Codex & Antigravity physical Windows 11 hands via local MCP
                   </p>
-                  <p className="absolute left-[60%] top-[98px] max-w-[240px] text-[13.5px] font-medium leading-[1.35]">
+                  <p className="absolute left-[62%] top-[98px] max-w-[250px] text-[13.5px] font-medium leading-[1.35]">
                     $0.00 free modes · MIT / Apache-2.0
                   </p>
                 </div>
               </div>
 
-              {/* ACT 2 OVERLAY: Right-50% "Skip the daily busywork" letter-by-letter reveal */}
+              {/* ACT 2: Right-50% "Learn it, or let Opal do it" */}
               <div
-                className="absolute inset-y-0 right-0 w-full md:w-1/2 z-20 flex items-center px-8 md:px-16 lg:px-20 bg-[#f5f5f7]/0"
+                className="absolute inset-y-0 right-0 w-full md:w-1/2 z-20 flex items-center px-8 md:px-16 lg:px-20"
                 style={{
                   opacity: startGoodOpacity,
                   pointerEvents: startGoodOpacity > 0.4 ? 'auto' : 'none',
@@ -436,13 +440,13 @@ export function App() {
                       className="text-[13.5px] font-medium leading-[1.4] text-[#1d1d1f]"
                       style={{ opacity: smoothstep(0.32, 0.36, storyP) }}
                     >
-                      Clean 200 messy files in Downloads, enter open bills into sheets, or snap slides in 147 ms.
+                      Stuck in Blender, Photoshop, or Excel? Opal highlights the exact controls live on screen — or executes the steps itself.
                     </p>
                     <p
                       className="text-[13.5px] font-medium leading-[1.4] text-[#1d1d1f] sm:translate-y-8"
                       style={{ opacity: smoothstep(0.33, 0.37, storyP) }}
                     >
-                      Tap your rear mouse side button to talk. Move your mouse 12 px anytime to stop in 10.7 ms.
+                      Auto-fill 28-field tax & expense forms from local receipts, pausing safely before Submit.
                     </p>
                   </div>
 
@@ -455,14 +459,14 @@ export function App() {
                       onClick={() => setDownloadModalOpen(true)}
                       className="inline-flex items-center gap-2.5 px-6 py-3.5 rounded-full bg-[#1d1d1f] text-white text-[14px] font-medium hover:bg-black transition-colors cursor-pointer"
                     >
-                      <span>Download Opal-Setup.exe</span>
+                      <span>Install Opal (Verified)</span>
                       <span aria-hidden="true">→</span>
                     </button>
                   </div>
                 </div>
               </div>
 
-              {/* ACT 3 OVERLAY: Left Dock-Magnified Millimeter Ruler + 7 Opal Capability Modes */}
+              {/* ACT 3: Left Dock-Magnified Millimeter Ruler + 7 Use-Case Modes */}
               <div
                 id="capabilities"
                 className="absolute inset-y-0 left-0 w-full md:w-[48%] z-20 flex items-center pl-6 md:pl-14 pr-6"
@@ -502,7 +506,7 @@ export function App() {
                           <button
                             type="button"
                             onClick={() => scrollToStoryFraction(0.46 + (idx / 6) * 0.38)}
-                            className={`flex items-center gap-3.5 text-left text-[clamp(3.0rem,5.4vw,4.9rem)] font-normal leading-[1.02] tracking-[-0.042em] transition-all duration-300 cursor-pointer ${
+                            className={`flex items-center gap-3.5 text-left text-[clamp(2.9rem,5.2vw,4.7rem)] font-normal leading-[1.02] tracking-[-0.042em] transition-all duration-300 cursor-pointer ${
                               isActive
                                 ? 'text-[#1d1d1f] translate-x-1'
                                 : 'text-[#98989d] hover:text-[#6e6e73]'
@@ -527,7 +531,7 @@ export function App() {
                 </div>
               </div>
 
-              {/* ACT 4 OVERLAY: Sweeping Manifesto */}
+              {/* ACT 4: Sweeping Manifesto */}
               <div
                 className="pointer-events-none absolute inset-0 pt-16 z-20 flex items-center overflow-hidden text-[#1d1d1f]"
                 style={{ opacity: shortcutOpacity }}
@@ -538,7 +542,7 @@ export function App() {
                     transform: `translate3d(${42 - shortcutSweep * 112}vw, 0vh, 0)`,
                   }}
                 >
-                  One download. Thirty seconds. Kill the ($20/mo) tax.
+                  Teach me. Fill it. Give every AI agent (hands).
                 </div>
               </div>
             </div>
@@ -547,13 +551,89 @@ export function App() {
           {/* ACT 5 & 6: 4-STEP OPAL STUDIO -> LIQUID GLASS REFRACTION STAGE */}
           <StudioToDistortSection posterUrls={posterUrls} />
 
+          {/* DIVERSE USE-CASE APPLICATIONS BENTO (6 Distinct Visual Screenshots on Overview!) */}
+          <section className="relative w-full py-28 px-6 md:px-14 bg-[#f5f5f7]">
+            <div className="max-w-[1320px] mx-auto">
+              <div className="flex flex-col md:flex-row md:items-end justify-between gap-6 mb-14">
+                <div>
+                  <div className="text-[13px] font-medium text-[#6e6e73] mb-3">
+                    BEYOND CHATBOTS · EVERYDAY & AGENT WORKFLOWS
+                  </div>
+                  <h2 className="text-[clamp(3.0rem,5.4vw,4.9rem)] font-normal leading-[0.97] tracking-[-0.045em] text-[#1d1d1f]">
+                    Built for software you don’t know,
+                    <br />
+                    forms you hate, and agents that{' '}
+                    <span className="inline-flex items-baseline">
+                      <span>(</span>
+                      <span>ship</span>
+                      <span>)</span>
+                    </span>
+                  </h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={navigate('workflows')}
+                  className="inline-flex items-center gap-2.5 px-6 py-3.5 rounded-full bg-white text-[#1d1d1f] text-[14px] font-medium border border-[#e5e5ea] hover:border-[#1d1d1f] transition-colors cursor-pointer shrink-0"
+                >
+                  <span>View all 24 applications</span>
+                  <span aria-hidden="true">→</span>
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                {[
+                  OPAL_APPLICATIONS[0],
+                  OPAL_APPLICATIONS[3],
+                  OPAL_APPLICATIONS[6],
+                  OPAL_APPLICATIONS[7],
+                  OPAL_APPLICATIONS[5],
+                  OPAL_APPLICATIONS[9],
+                ].map((app) => (
+                  <div
+                    key={app.id}
+                    onClick={navigate('workflows')}
+                    className="group bg-white rounded-[24px] overflow-hidden border border-black/[0.04] shadow-[0_4px_22px_rgba(0,0,0,0.025)] hover:shadow-[0_14px_38px_rgba(0,0,0,0.07)] transition-all cursor-pointer flex flex-col justify-between"
+                  >
+                    <div>
+                      <div className="relative aspect-[16/10] w-full bg-[#0c0d11] overflow-hidden">
+                        <img
+                          src={app.image}
+                          alt={app.title}
+                          loading="lazy"
+                          className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-500"
+                        />
+                        <span className="absolute top-3 left-3 px-2.5 py-1 rounded-full bg-black/78 text-white text-[11px] font-medium backdrop-blur-md">
+                          {app.modeBadge}
+                        </span>
+                        <span className="absolute top-3 right-3 px-2.5 py-1 rounded-full bg-white/92 text-[#1d1d1f] text-[11px] font-semibold tabular">
+                          {app.timeSaved}
+                        </span>
+                      </div>
+                      <div className="p-6">
+                        <div className="text-[11.5px] font-medium text-[#8e8e93] mb-1.5">
+                          {app.apps}
+                        </div>
+                        <h3 className="text-[21px] font-normal leading-[1.15] tracking-[-0.025em] text-[#1d1d1f] mb-2">
+                          {app.title}
+                        </h3>
+                        <p className="text-[13.5px] leading-[1.48] text-[#6e6e73]">
+                          {app.desc}
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </section>
+
           {/* ACT 7: "Connect your AI agent through → MCP" */}
           <McpStudioSection posterUrls={posterUrls} />
 
           {/* ACT 8: 3D SILVER TITANIUM STUDIO TRIO */}
           <EveryDeviceSection />
 
-          {/* ACT 9: 10-FILM OPUS 60-FPS LIVE CINEMA PLAYER */}
+          {/* ACT 9: 16-FILM OPUS 60-FPS LIVE CINEMA PLAYER */}
           <OpusCinemaSection onOpenAllWorkflows={navigate('workflows')} />
 
           {/* ACT 10: PURE WHITE 3-CARD OPERATING COST SECTION */}
@@ -573,7 +653,6 @@ export function App() {
                   Pick $0.00 local execution or bring your own Gemini key.
                 </p>
 
-                {/* Free Tier vs 1,000 BYOK Tasks Toggle Pill */}
                 <div className="mt-8 inline-flex items-center p-1.5 rounded-full bg-white shadow-[0_8px_28px_rgba(0,0,0,0.07)] border border-black/[0.04]">
                   <button
                     type="button"
@@ -607,9 +686,7 @@ export function App() {
                 </div>
               </div>
 
-              {/* 3 Pure-White Cards */}
               <div className="mt-14 grid grid-cols-1 md:grid-cols-3 gap-6">
-                {/* Card 1: Local Offline */}
                 <div className="bg-white rounded-[24px] p-8 md:p-9 flex flex-col justify-between min-h-[540px] shadow-[0_4px_20px_rgba(0,0,0,0.025)]">
                   <div>
                     <div className="text-[13px] font-medium text-[#6e6e73] mb-3">Local & Offline</div>
@@ -626,7 +703,7 @@ export function App() {
                       <li className="py-3.5">Runs on local Ollama (Qwen3-VL)</li>
                       <li className="py-3.5">Offline local Whisper speech input</li>
                       <li className="py-3.5">Zero bytes leave your Windows PC</li>
-                      <li className="py-3.5">Live Spotify SMTC & 147 ms capture</li>
+                      <li className="py-3.5">Live software coach & form auto-fill</li>
                     </ul>
                   </div>
 
@@ -639,16 +716,15 @@ export function App() {
                       }}
                       className="inline-flex items-center gap-2.5 px-6 py-3.5 rounded-full bg-white text-[#1d1d1f] text-[14px] font-medium border border-[#e5e5ea] hover:border-[#1d1d1f] transition-colors cursor-pointer"
                     >
-                      <span>Download Free Mode</span>
+                      <span>Install Free Mode</span>
                       <span aria-hidden="true">→</span>
                     </button>
                   </div>
                 </div>
 
-                {/* Card 2: Agent MCP & CLI Bridge */}
                 <div className="bg-white rounded-[24px] p-8 md:p-9 flex flex-col justify-between min-h-[540px] shadow-[0_4px_20px_rgba(0,0,0,0.025)]">
                   <div>
-                    <div className="text-[13px] font-medium text-[#6e6e73] mb-3">Coding Agents</div>
+                    <div className="text-[13px] font-medium text-[#6e6e73] mb-3">Hands for AI Agents</div>
                     <h3 className="text-[40px] font-normal leading-[1.06] tracking-[-0.035em] text-[#1d1d1f] mb-10">
                       MCP & CLI bridge
                     </h3>
@@ -662,7 +738,7 @@ export function App() {
                       <li className="py-3.5">Claude Code, OpenAI Codex & Cursor</li>
                       <li className="py-3.5">Antigravity live step progress in HUD</li>
                       <li className="py-3.5">Headless CREATE_NO_WINDOW delegation</li>
-                      <li className="py-3.5">Scene-fenced Win32 UI verification</li>
+                      <li className="py-3.5">Operates legacy Win32 apps without APIs</li>
                     </ul>
                   </div>
 
@@ -678,7 +754,6 @@ export function App() {
                   </div>
                 </div>
 
-                {/* Card 3: Gemini 4 Live Voice BYOK */}
                 <div className="bg-white rounded-[24px] p-8 md:p-9 flex flex-col justify-between min-h-[540px] border border-[#1d1d1f] shadow-[0_8px_30px_rgba(0,0,0,0.04)]">
                   <div>
                     <div className="text-[13px] font-medium text-[#6e6e73] mb-3">Gemini 4 Live Voice</div>
@@ -717,16 +792,12 @@ export function App() {
                       }}
                       className="inline-flex items-center gap-2.5 px-6 py-3.5 rounded-full bg-[#1d1d1f] text-white text-[14px] font-medium hover:bg-black transition-colors cursor-pointer"
                     >
-                      <span>Download Opal-Setup.exe</span>
+                      <span>Install Opal (Verified)</span>
                       <span aria-hidden="true">→</span>
                     </button>
                   </div>
                 </div>
               </div>
-
-              <p className="mt-10 text-center text-[12px] text-[#8e8e93] leading-relaxed">
-                Opal charges $0.00 and collects zero telemetry. Optional BYOK API usage is billed directly by your chosen model provider at raw token rates.
-              </p>
             </div>
           </section>
 
@@ -748,8 +819,16 @@ export function App() {
       {route === 'docs' && (
         <SetupAndCreditsPage onOpenDownload={() => setDownloadModalOpen(true)} />
       )}
+      {route === 'notfound' && (
+        <NotFoundPage
+          posterUrls={posterUrls}
+          onGoHome={navigate('overview')}
+          onGoWorkflows={navigate('workflows')}
+          onOpenDownload={() => setDownloadModalOpen(true)}
+        />
+      )}
 
-      {/* ─── MONUMENTAL PURE-BLACK #000 FOOTER (Shared across all pages, with @lymvista tribute) ─── */}
+      {/* ─── MONUMENTAL PURE-BLACK #000 FOOTER ─── */}
       <footer id="footer" className="w-full bg-black text-[#f5f5f7] pt-16 pb-8 px-6 md:px-14">
         <div className="max-w-[1380px] mx-auto">
           <div className="grid grid-cols-1 md:grid-cols-12 gap-12 pb-20">
@@ -780,7 +859,7 @@ export function App() {
                   Overview
                 </RollLink>
                 <RollLink href="/workflows" onClick={navigate('workflows')} className="text-white/90 hover:text-white">
-                  10 Live Films
+                  16 Demos & 24 Apps
                 </RollLink>
                 <RollLink href="/architecture" onClick={navigate('architecture')} className="text-white/90 hover:text-white">
                   Architecture
@@ -790,6 +869,9 @@ export function App() {
                 </RollLink>
                 <RollLink href="/docs" onClick={navigate('docs')} className="text-white/90 hover:text-white">
                   Setup & Credits
+                </RollLink>
+                <RollLink href="/404" onClick={navigate('notfound')} className="text-white/75 hover:text-white">
+                  404 Playground
                 </RollLink>
               </div>
             </div>
@@ -814,27 +896,28 @@ export function App() {
                   @lymvista / DeskDive
                 </RollLink>
                 <RollLink
-                  href="/downloads/Opal-Setup.exe"
+                  href="/sitemap.xml"
+                  target="_blank"
+                  rel="noreferrer"
                   className="text-white/90 hover:text-white"
                 >
-                  Opal-Setup.exe
+                  Sitemap.xml
                 </RollLink>
               </div>
             </div>
 
             <div className="md:col-span-2 text-[14px] space-y-2.5">
-              <div className="text-[#8e8e93] mb-3">Specs & License</div>
+              <div className="text-[#8e8e93] mb-3">Specs & Domain</div>
               <div className="flex flex-col gap-2 text-white/80">
+                <span>opalbridge.ch</span>
                 <span>MIT OR Apache-2.0</span>
                 <span>Windows 11 x64</span>
-                <span>.NET 10 WPF HUD</span>
-                <span>Rust 1.89 Core</span>
+                <span>.NET 10 + Rust 1.89</span>
                 <span>0.0 px Mixed-DPI</span>
               </div>
             </div>
           </div>
 
-          {/* Monumental Edge-to-Edge Inverted White Squircle + Giant "opal" Wordmark */}
           <div className="flex items-center justify-between gap-6 md:gap-10 py-6">
             <OpalMark
               inverted
@@ -849,7 +932,7 @@ export function App() {
           </div>
 
           <div className="pt-8 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-[13px] text-[#8e8e93]">
-            <span>© 2026 Opal · Open Source (MIT / Apache-2.0)</span>
+            <span>© 2026 Opal Bridge (opalbridge.ch) · Open Source (MIT / Apache-2.0)</span>
             <span>
               Core Rust engine:{' '}
               <a
@@ -865,20 +948,20 @@ export function App() {
         </div>
       </footer>
 
-      {/* ─── CENTERED WHITE GLASS 1-CLICK DOWNLOAD & 30s POPUP MODAL (exact Premotio modal craft) ─── */}
+      {/* ─── VERIFIED ZERO-SMARTSCREEN DOWNLOAD & 30s POPUP MODAL ─── */}
       {downloadModalOpen && (
         <div
           className="fixed inset-0 z-[90] bg-black/45 backdrop-blur-md flex items-center justify-center p-6"
           onClick={() => setDownloadModalOpen(false)}
         >
           <div
-            className="w-full max-w-[480px] rounded-[24px] bg-white p-8 shadow-2xl border border-black/10"
+            className="w-full max-w-[520px] rounded-[24px] bg-white p-8 shadow-2xl border border-black/10"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between mb-6">
+            <div className="flex items-center justify-between mb-5">
               <div className="flex items-center gap-2.5">
                 <OpalMark size={28} />
-                <span className="text-[18px] font-semibold tracking-tight">opal</span>
+                <span className="text-[18px] font-semibold tracking-tight">opal v1.3</span>
               </div>
               <button
                 type="button"
@@ -890,62 +973,75 @@ export function App() {
               </button>
             </div>
 
-            <h3 className="text-[28px] font-normal tracking-[-0.03em] leading-tight text-[#1d1d1f]">
-              Ready on Windows 11 in 30 seconds
+            <h3 className="text-[27px] font-normal tracking-[-0.03em] leading-tight text-[#1d1d1f]">
+              Verified Windows 11 install in 30 seconds
             </h3>
-            <p className="mt-2.5 text-[14px] text-[#6e6e73] leading-relaxed">
-              Opal-Setup.exe unpacks Opal + DeskDive and opens a single native popup — no terminal or config edits needed.
+            <p className="mt-2 text-[13.5px] text-[#6e6e73] leading-relaxed">
+              Use the SHA-256 verified PowerShell installer to launch Opal Setup directly without browser SmartScreen false-positive blocks:
             </p>
 
-            {/* Interactive Mode Preview inside Modal */}
-            <div className="mt-5 grid grid-cols-2 gap-2.5">
+            {/* Primary Zero-SmartScreen 1-Line Verified Command */}
+            <div className="mt-4 rounded-[16px] bg-[#161618] text-[#f5f5f7] p-3.5 flex items-center justify-between gap-3">
+              <code className="text-[12.5px] truncate">{INSTALL_PS1}</code>
+              <button
+                type="button"
+                onClick={() => {
+                  navigator.clipboard?.writeText(INSTALL_PS1);
+                  setCopiedPs1(true);
+                  window.setTimeout(() => setCopiedPs1(false), 2000);
+                }}
+                className="px-3.5 py-1.5 rounded-full bg-white text-[#1d1d1f] text-[12px] font-semibold shrink-0 cursor-pointer hover:bg-white/90"
+              >
+                {copiedPs1 ? 'Copied ✓' : 'Copy'}
+              </button>
+            </div>
+
+            {/* Mode Preview inside Modal */}
+            <div className="mt-4 grid grid-cols-2 gap-2.5">
               <button
                 type="button"
                 onClick={() => setModalMode('free')}
-                className={`text-left p-3.5 rounded-[16px] border transition-all cursor-pointer ${
+                className={`text-left p-3 rounded-[15px] border transition-all cursor-pointer ${
                   modalMode === 'free'
                     ? 'border-[#1d1d1f] bg-[#f5f5f7]'
                     : 'border-[#e5e5ea] bg-white hover:border-[#1d1d1f]/40'
                 }`}
               >
                 <div className="text-[12px] font-semibold text-[#1d1d1f] tabular">$0.00 Forever</div>
-                <div className="text-[12px] text-[#6e6e73] mt-0.5">Local Ollama & MCP</div>
+                <div className="text-[11.5px] text-[#6e6e73] mt-0.5">Local Ollama & MCP</div>
               </button>
               <button
                 type="button"
                 onClick={() => setModalMode('voice')}
-                className={`text-left p-3.5 rounded-[16px] border transition-all cursor-pointer ${
+                className={`text-left p-3 rounded-[15px] border transition-all cursor-pointer ${
                   modalMode === 'voice'
                     ? 'border-[#1d1d1f] bg-[#f5f5f7]'
                     : 'border-[#e5e5ea] bg-white hover:border-[#1d1d1f]/40'
                 }`}
               >
                 <div className="text-[12px] font-semibold text-[#1d1d1f]">24 kHz Live Voice</div>
-                <div className="text-[12px] text-[#6e6e73] mt-0.5">Free AI Studio Key</div>
+                <div className="text-[11.5px] text-[#6e6e73] mt-0.5">Free AI Studio Key</div>
               </button>
             </div>
 
-            <div className="mt-3 rounded-[14px] bg-[#f5f5f7] px-4 py-3 text-[12.5px] text-[#1d1d1f]">
+            <div className="mt-3 rounded-[13px] bg-[#f5f5f7] px-3.5 py-2.5 text-[12px] text-[#1d1d1f]">
               {modalMode === 'free'
-                ? 'In the Opal Setup popup, select “100% Free Local Mode ($0.00 Forever)” and click Finish & Start Opal.'
-                : 'In the Opal Setup popup, click “Get free key in 10s”, paste your Google AI Studio key, and tap your rear mouse button to talk.'}
+                ? 'Popup Step: Select “100% Free Local Mode ($0.00 Forever)” → Click Finish & Start Opal.'
+                : 'Popup Step: Click “Get free key in 10s”, paste your key → Tap rear mouse button to talk.'}
             </div>
 
-            <div className="mt-6 flex flex-col gap-2.5">
+            <div className="mt-5 grid grid-cols-2 gap-2.5">
               <a
-                href="/downloads/Opal-Setup.exe"
-                download="Opal-Setup.exe"
-                className="w-full py-3.5 px-5 rounded-full bg-[#1d1d1f] text-white text-[14px] font-medium hover:bg-black transition-colors text-center"
+                href={EXE_DOWNLOAD_URL}
+                className="py-3 px-4 rounded-full bg-[#1d1d1f] text-white text-[13px] font-medium hover:bg-black transition-colors text-center"
               >
-                Download Opal-Setup.exe (Windows 11 x64) →
+                Opal-Setup.exe ↓
               </a>
               <a
-                href="https://github.com/simoneggert16-png/opal"
-                target="_blank"
-                rel="noreferrer"
-                className="w-full py-3 px-5 rounded-full bg-[#f5f5f7] text-[#1d1d1f] text-[14px] font-medium hover:bg-[#e5e5ea] transition-colors text-center"
+                href={ZIP_DOWNLOAD_URL}
+                className="py-3 px-4 rounded-full bg-[#f5f5f7] text-[#1d1d1f] text-[13px] font-medium hover:bg-[#e5e5ea] transition-colors text-center"
               >
-                Inspect source on GitHub (MIT / Apache-2.0)
+                Portable .zip (No MOTW) ↓
               </a>
             </div>
           </div>

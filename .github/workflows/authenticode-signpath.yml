@@ -1,0 +1,57 @@
+name: Build & Authenticode Sign (SignPath Foundation OSS)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-sign:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout Opal repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Setup Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build DeskDive pure-Rust core (@lymvista)
+        working-directory: deskdive-core
+        run: cargo build --release
+
+      - name: Publish Opal .NET 10 HUD
+        working-directory: opal-hud
+        run: dotnet publish -c Release -r win-x64 --self-contained true -o ../publish_hud
+
+      - name: Generate SHA-256 Checksum Manifest
+        shell: pwsh
+        run: |
+          Get-ChildItem publish_hud/*.exe | ForEach-Object {
+            $h = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
+            "$h  $($_.Name)" | Add-Content -Path publish_hud/SHA256SUMS.txt
+          }
+
+      # SignPath Foundation free Authenticode code-signing for MIT / Apache-2.0 open-source projects
+      # Once SignPath project 'opal' is approved at https://app.signpath.io, set SIGNPATH_API_TOKEN in repo secrets.
+      - name: Submit to SignPath Foundation for Trusted Windows Authenticode Signing
+        if: ${{ env.SIGNPATH_API_TOKEN != '' }}
+        uses: SignPath/github-action-submit-signing-request@v1
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ secrets.SIGNPATH_ORG_ID }}
+          project-slug: 'opal'
+          signing-policy-slug: 'release-signing'
+          github-artifact-id: 'opal-unsigned'
+          wait-for-completion: true
+          output-artifact-directory: 'signed'

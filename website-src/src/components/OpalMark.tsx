@@ -7,19 +7,21 @@ interface OpalMarkProps {
 }
 
 /**
- * Architectural Opal squircle emblem (rx=28 in 120x120 viewBox, matching Premotio's exact
- * 24px navbar mark, 64px preloader mark, and 286px monumental footer squircle):
- * Concentric Dynamic Island capsule + precision optical refraction ring.
+ * Sculptural Capsule-Iris Opal Brand Emblem:
+ * Matches the new machined dark-titanium Dynamic Island capsule + Leica optical iris lens
+ * (1:1 crisp readability from 16px navbar mark to 260px monumental footer emblem).
  */
 export const OpalMark: React.FC<OpalMarkProps> = ({
   size,
   inverted = false,
   className = '',
 }) => {
-  const bg = inverted ? '#ffffff' : '#0b0b0d';
-  const fg = inverted ? '#09090b' : '#ffffff';
-  const mid = inverted ? '#6e6e75' : '#9c9ca4';
-  const faint = inverted ? '#c4c4cc' : '#45454c';
+  const sqBg = inverted ? '#ffffff' : '#08080a';
+  const railFill = inverted ? '#f2f2f5' : '#18191e';
+  const railStroke = inverted ? '#1d1d1f' : '#7b7e8a';
+  const wellFill = inverted ? '#111216' : '#0b0c10';
+  const ringBright = inverted ? '#ffffff' : '#f5f5f7';
+  const ringMid = inverted ? '#8e929f' : '#8b8f9c';
 
   return (
     <svg
@@ -31,25 +33,54 @@ export const OpalMark: React.FC<OpalMarkProps> = ({
       className={`shrink-0 ${className}`}
       aria-hidden="true"
     >
-      <rect width="120" height="120" rx="28" fill={bg} />
+      <rect width="120" height="120" rx="28" fill={sqBg} />
 
-      {/* Outer precision orbital ring */}
-      <circle cx="60" cy="63" r="34" stroke={faint} strokeWidth="3.5" />
+      {/* Outer machined titanium Dynamic Island capsule bezel */}
+      <rect
+        x="12"
+        y="33"
+        width="96"
+        height="54"
+        rx="27"
+        fill={railFill}
+        stroke={railStroke}
+        strokeWidth="3.2"
+      />
+
+      {/* Inner recessed smoked-glass optical chamber */}
+      <rect
+        x="18.5"
+        y="39.5"
+        width="83"
+        height="41"
+        rx="20.5"
+        fill={wellFill}
+        stroke={ringMid}
+        strokeOpacity="0.42"
+        strokeWidth="1.5"
+      />
+
+      {/* Left & right subtle acoustic/refraction crescents inside the capsule */}
       <path
-        d="M32 49C37.5 36.8 48 29 60 29C72 29 82.5 36.8 88 49"
-        stroke={mid}
-        strokeWidth="4.5"
+        d="M35 46C28.8 49.2 28.8 70.8 35 74"
+        stroke={ringMid}
+        strokeOpacity="0.55"
+        strokeWidth="2"
+        strokeLinecap="round"
+      />
+      <path
+        d="M85 46C91.2 49.2 91.2 70.8 85 74"
+        stroke={ringMid}
+        strokeOpacity="0.55"
+        strokeWidth="2"
         strokeLinecap="round"
       />
 
-      {/* Top Dynamic Island capsule silhouette */}
-      <rect x="25" y="22" width="70" height="22" rx="11" fill={fg} />
-      <circle cx="36" cy="33" r="4.2" fill={bg} />
-      <rect x="74" y="30.5" width="11" height="5" rx="2.5" fill={bg} />
-
-      {/* Optical Liquid Glass focal ring below the Island */}
-      <circle cx="60" cy="70" r="18.5" stroke={fg} strokeWidth="7" />
-      <circle cx="60" cy="70" r="5.5" fill={mid} />
+      {/* Central Leica-grade concentric optical iris aperture */}
+      <circle cx="60" cy="60" r="16.2" stroke={ringBright} strokeWidth="3" />
+      <circle cx="60" cy="60" r="10.2" stroke={ringMid} strokeWidth="1.8" />
+      <circle cx="60" cy="60" r="4.8" fill={ringBright} />
+      <circle cx="54.8" cy="54.6" r="2.1" fill="#ffffff" />
     </svg>
   );
 };

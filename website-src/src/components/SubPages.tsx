@@ -1,144 +1,241 @@
 import React, { useState } from 'react';
-import { OPAL_FILMS } from '../data/opalFilms';
+import {
+  OPAL_APPLICATIONS,
+  OPAL_FILMS,
+  OpalAudience,
+  resolveVideoSrc,
+} from '../data/opalFilms';
 
-export type OpalRoute = 'overview' | 'workflows' | 'architecture' | 'pricing' | 'docs';
+export type OpalRoute =
+  | 'overview'
+  | 'workflows'
+  | 'architecture'
+  | 'pricing'
+  | 'docs'
+  | 'notfound';
 
-export const WorkflowsPage: React.FC<{ onOpenDownload: () => void }> = ({ onOpenDownload }) => {
-  const [filter, setFilter] = useState<'All' | 'Everyday' | 'Builders' | '$0 & Open'>('All');
+const INSTALL_CMD = 'irm https://opalbridge.ch/install.ps1 | iex';
+const EXE_RELEASE_URL =
+  'https://github.com/simoneggert16-png/opal/releases/latest/download/Opal-Setup.exe';
+const ZIP_RELEASE_URL =
+  'https://github.com/simoneggert16-png/opal/releases/latest/download/Opal-Portable-Win64.zip';
+
+export const WorkflowsPage: React.FC<{ onOpenDownload: () => void }> = ({
+  onOpenDownload,
+}) => {
+  const [filter, setFilter] = useState<'All' | OpalAudience>('All');
   const [soundId, setSoundId] = useState<string | null>(null);
-  const [hoveredId, setHoveredId] = useState<string>('overview');
+  const [hoveredId, setHoveredId] = useState<string>('software-coach');
 
-  const visible =
+  const visibleFilms =
     filter === 'All' ? OPAL_FILMS : OPAL_FILMS.filter((f) => f.audience === filter);
+  const visibleApps =
+    filter === 'All'
+      ? OPAL_APPLICATIONS
+      : OPAL_APPLICATIONS.filter((a) => a.category === filter);
 
   return (
     <div className="pt-[118px] pb-28 px-6 md:px-14 bg-[#f5f5f7] min-h-screen">
       <div className="max-w-[1320px] mx-auto">
         {/* Editorial Hero */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 items-end pb-16 border-b border-black/[0.08]">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 items-end pb-14 border-b border-black/[0.08]">
           <div className="lg:col-span-8">
             <div className="text-[13px] font-medium text-[#6e6e73] mb-4">
-              10 REAL WINDOWS 11 RECORDINGS · 1080×1920 @ 60 FPS
+              16 REAL 60-FPS FILMS · 24 USE-CASE APPLICATIONS · WINDOWS 11
             </div>
             <h1 className="text-[clamp(3.3rem,6.4vw,6.0rem)] font-normal leading-[0.95] tracking-[-0.045em] text-[#1d1d1f]">
-              What normal chat
+              Teach me. Do it.
               <br />
-              tabs cannot{' '}
+              Or give AI{' '}
               <span className="inline-flex items-baseline">
                 <span>(</span>
-                <span>touch</span>
+                <span>hands</span>
                 <span>)</span>
               </span>
             </h1>
           </div>
           <div className="lg:col-span-4 space-y-4">
             <p className="text-[14px] font-medium leading-[1.45] text-[#1d1d1f]">
-              Every clip below is a real ffmpeg gdigrab screen capture on Windows 11 — operating native File Explorer, Setup, Paint, Notepad, Calculator, Clipboard, Spotify SMTC, and local MCP.
+              From learning unfamiliar creative & 3D suites live on screen, to auto-filling 28-field tax forms, to giving Claude Code, Codex, and Antigravity physical Win32 arms.
             </p>
-            <div className="inline-flex items-center p-1.5 rounded-full bg-white shadow-[0_6px_24px_rgba(0,0,0,0.06)] border border-black/[0.04]">
-              {(['All', 'Everyday', 'Builders', '$0 & Open'] as const).map((tab) => (
-                <button
-                  key={tab}
-                  type="button"
-                  onClick={() => setFilter(tab)}
-                  className={`px-3.5 py-1.5 rounded-full text-[12.5px] font-medium transition-all cursor-pointer ${
-                    filter === tab
-                      ? 'bg-[#1d1d1f] text-white'
-                      : 'text-[#6e6e73] hover:text-[#1d1d1f]'
-                  }`}
-                >
-                  {tab}
-                </button>
-              ))}
-            </div>
           </div>
         </div>
 
-        {/* 10-Film Showcase Cards */}
-        <div className="mt-14 grid grid-cols-1 md:grid-cols-2 gap-7">
-          {visible.map((film, fIdx) => {
-            const unmuted = soundId === film.id;
-            const shouldPlay = unmuted || hoveredId === film.id || fIdx === 0;
-            const posterUrl = `/videos/poster_${film.num}.jpg`;
-            return (
+        {/* Filter Bar */}
+        <div className="mt-8 flex flex-wrap items-center p-1.5 rounded-full bg-white shadow-[0_6px_24px_rgba(0,0,0,0.05)] border border-black/[0.04] w-fit gap-1">
+          {(
+            [
+              'All',
+              'Learn Software',
+              'Auto-Fill & Forms',
+              'Hands for Agents',
+              'Time-Savers',
+              '$0 & Comfort',
+            ] as const
+          ).map((tab) => (
+            <button
+              key={tab}
+              type="button"
+              onClick={() => setFilter(tab)}
+              className={`px-4 py-1.5 rounded-full text-[13px] font-medium transition-all cursor-pointer ${
+                filter === tab
+                  ? 'bg-[#1d1d1f] text-white'
+                  : 'text-[#6e6e73] hover:text-[#1d1d1f]'
+              }`}
+            >
+              {tab}
+            </button>
+          ))}
+        </div>
+
+        {/* PART 1: 12 DISTINCT APPLICATION BLUEPRINTS (Unique 16:10 Windows 11 Visuals) */}
+        <div className="mt-14">
+          <div className="flex items-baseline justify-between mb-7">
+            <h2 className="text-[28px] font-normal tracking-[-0.03em] text-[#1d1d1f]">
+              Real-world applications across Windows 11
+            </h2>
+            <span className="text-[13px] text-[#8e8e93] tabular">
+              {visibleApps.length} distinct workflows
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+            {visibleApps.map((app) => (
               <div
-                key={film.id}
-                onMouseEnter={() => setHoveredId(film.id)}
-                className="bg-white rounded-[24px] p-6 md:p-8 shadow-[0_4px_24px_rgba(0,0,0,0.03)] border border-black/[0.04] grid grid-cols-1 sm:grid-cols-12 gap-6 items-center"
+                key={app.id}
+                className="bg-white rounded-[22px] overflow-hidden border border-black/[0.04] shadow-[0_4px_22px_rgba(0,0,0,0.025)] flex flex-col justify-between"
               >
-                <div className="sm:col-span-5 flex justify-center">
-                  <div className="relative w-[210px] h-[373px] rounded-[22px] overflow-hidden bg-black shadow-[0_18px_45px_rgba(0,0,0,0.18)]">
+                <div>
+                  <div className="relative aspect-[16/10] w-full bg-[#0d0e12] overflow-hidden">
                     <img
-                      src={posterUrl}
-                      alt={film.title}
-                      className="absolute inset-0 w-full h-full object-cover"
+                      src={app.image}
+                      alt={app.title}
+                      loading="lazy"
+                      className="w-full h-full object-cover"
                     />
-                    {shouldPlay && (
-                      <video
-                        src={film.file}
-                        poster={posterUrl}
-                        autoPlay
-                        loop
-                        muted={!unmuted}
-                        playsInline
-                        controls={unmuted}
-                        className="relative z-10 w-full h-full object-cover"
-                      />
-                    )}
+                    <span className="absolute top-3 left-3 px-2.5 py-1 rounded-full bg-black/78 text-white text-[11px] font-medium backdrop-blur-md">
+                      {app.modeBadge}
+                    </span>
+                    <span className="absolute top-3 right-3 px-2.5 py-1 rounded-full bg-white/92 text-[#1d1d1f] text-[11px] font-semibold tabular">
+                      {app.timeSaved}
+                    </span>
                   </div>
-                </div>
 
-                <div className="sm:col-span-7 flex flex-col justify-between h-full py-1">
-                  <div>
-                    <div className="flex items-center justify-between gap-2 mb-3">
-                      <span className="text-[12px] font-medium text-[#8e8e93] tabular">
-                        FILM {film.num} · {film.audience.toUpperCase()}
-                      </span>
-                      <span className="px-2.5 py-0.5 rounded-full bg-[#f5f5f7] text-[11.5px] font-medium tabular text-[#1d1d1f]">
-                        {film.metric}
-                      </span>
+                  <div className="p-6">
+                    <div className="text-[11.5px] font-medium text-[#8e8e93] mb-1.5">
+                      {app.apps}
                     </div>
-                    <h2 className="text-[28px] font-normal leading-[1.08] tracking-[-0.03em] text-[#1d1d1f] mb-3">
-                      {film.title}
-                    </h2>
-                    <p className="text-[13.5px] font-medium leading-[1.45] text-[#1d1d1f] mb-3">
-                      {film.summary}
+                    <h3 className="text-[21px] font-normal leading-[1.15] tracking-[-0.025em] text-[#1d1d1f] mb-2.5">
+                      {app.title}
+                    </h3>
+                    <p className="text-[13.5px] leading-[1.48] text-[#6e6e73]">
+                      {app.desc}
                     </p>
-                    <p className="text-[13px] leading-[1.45] text-[#6e6e73] border-t border-[#f0f0f2] pt-3">
-                      {film.whyNonObvious}
-                    </p>
-                  </div>
-
-                  <div className="mt-5 flex items-center gap-2.5">
-                    <button
-                      type="button"
-                      onClick={() => setSoundId(unmuted ? null : film.id)}
-                      className="px-4 py-2 rounded-full bg-[#1d1d1f] text-white text-[12.5px] font-medium hover:bg-black transition-colors cursor-pointer"
-                    >
-                      {unmuted ? 'Mute audio' : 'Play with voiceover'}
-                    </button>
-                    <a
-                      href={film.file}
-                      download
-                      className="px-4 py-2 rounded-full bg-[#f5f5f7] text-[#1d1d1f] text-[12.5px] font-medium hover:bg-[#e5e5ea] transition-colors"
-                    >
-                      MP4 ↓
-                    </a>
                   </div>
                 </div>
               </div>
-            );
-          })}
+            ))}
+          </div>
+        </div>
+
+        {/* PART 2: ALL 16 REAL 60-FPS OPUS 9:16 FILMS */}
+        <div className="mt-20 pt-14 border-t border-black/[0.08]">
+          <div className="flex items-baseline justify-between mb-8">
+            <h2 className="text-[32px] font-normal tracking-[-0.035em] text-[#1d1d1f]">
+              16 vertical 60-FPS Opus live demos
+            </h2>
+            <span className="text-[13px] text-[#8e8e93] tabular">
+              1080×1920 · Charon narration
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-7">
+            {visibleFilms.map((film, fIdx) => {
+              const unmuted = soundId === film.id;
+              const shouldPlay = unmuted || hoveredId === film.id || fIdx === 0;
+              const posterUrl = `/videos/poster_${film.num}.jpg`;
+              const videoUrl = resolveVideoSrc(film.file);
+              return (
+                <div
+                  key={film.id}
+                  onMouseEnter={() => setHoveredId(film.id)}
+                  className="bg-white rounded-[24px] p-6 md:p-8 shadow-[0_4px_24px_rgba(0,0,0,0.03)] border border-black/[0.04] grid grid-cols-1 sm:grid-cols-12 gap-6 items-center"
+                >
+                  <div className="sm:col-span-5 flex justify-center">
+                    <div className="relative w-[210px] h-[373px] rounded-[22px] overflow-hidden bg-black shadow-[0_18px_45px_rgba(0,0,0,0.18)]">
+                      <img
+                        src={posterUrl}
+                        alt={film.title}
+                        className="absolute inset-0 w-full h-full object-cover"
+                      />
+                      {shouldPlay && (
+                        <video
+                          src={videoUrl}
+                          poster={posterUrl}
+                          autoPlay
+                          loop
+                          muted={!unmuted}
+                          playsInline
+                          controls={unmuted}
+                          className="relative z-10 w-full h-full object-cover"
+                        />
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="sm:col-span-7 flex flex-col justify-between h-full py-1">
+                    <div>
+                      <div className="flex items-center justify-between gap-2 mb-2.5">
+                        <span className="text-[12px] font-medium text-[#8e8e93] tabular">
+                          FILM #{film.num} · {film.audience.toUpperCase()}
+                        </span>
+                        <span className="px-2.5 py-0.5 rounded-full bg-[#f5f5f7] text-[11.5px] font-medium tabular text-[#1d1d1f]">
+                          {film.timeSaved}
+                        </span>
+                      </div>
+                      <h3 className="text-[26px] font-normal leading-[1.1] tracking-[-0.03em] text-[#1d1d1f] mb-3">
+                        {film.title}
+                      </h3>
+                      <p className="text-[13.5px] font-medium leading-[1.45] text-[#1d1d1f] mb-3">
+                        {film.summary}
+                      </p>
+                      <p className="text-[13px] leading-[1.45] text-[#6e6e73] border-t border-[#f0f0f2] pt-3">
+                        {film.whyNonObvious}
+                      </p>
+                    </div>
+
+                    <div className="mt-5 flex items-center gap-2.5">
+                      <button
+                        type="button"
+                        onClick={() => setSoundId(unmuted ? null : film.id)}
+                        className="px-4 py-2 rounded-full bg-[#1d1d1f] text-white text-[12.5px] font-medium hover:bg-black transition-colors cursor-pointer"
+                      >
+                        {unmuted ? 'Mute audio' : 'Play with voiceover'}
+                      </button>
+                      <a
+                        href={videoUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="px-4 py-2 rounded-full bg-[#f5f5f7] text-[#1d1d1f] text-[12.5px] font-medium hover:bg-[#e5e5ea] transition-colors"
+                      >
+                        MP4 ↓
+                      </a>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         </div>
 
         {/* Bottom CTA Bar */}
         <div className="mt-16 bg-white rounded-[24px] p-8 md:p-10 flex flex-col md:flex-row items-start md:items-center justify-between gap-6 border border-black/[0.05]">
           <div>
             <h3 className="text-[32px] font-normal tracking-[-0.035em] text-[#1d1d1f]">
-              Try every workflow on your own Windows 11 PC
+              Run all 24 workflows on your Windows 11 PC
             </h3>
             <p className="text-[14px] text-[#6e6e73] mt-1">
-              1-click Opal-Setup.exe installer with $0.00 Free Local Mode included.
+              SHA-256 verified 1-line install (zero SmartScreen block) with $0.00 Free Local Mode.
             </p>
           </div>
           <button
@@ -146,7 +243,7 @@ export const WorkflowsPage: React.FC<{ onOpenDownload: () => void }> = ({ onOpen
             onClick={onOpenDownload}
             className="inline-flex items-center gap-2.5 px-6 py-3.5 rounded-full bg-[#1d1d1f] text-white text-[14px] font-medium hover:bg-black transition-colors cursor-pointer shrink-0"
           >
-            <span>Download Opal-Setup.exe</span>
+            <span>Install Opal (Verified)</span>
             <span aria-hidden="true">→</span>
           </button>
         </div>
@@ -170,31 +267,31 @@ export const ArchitecturePage: React.FC = () => {
     },
     {
       num: '02',
-      title: 'PerMonitorV2 Virtual-Desktop Coordinate Engine',
+      title: 'Live Software Coach Overlay & PerMonitorV2 Precision',
       metric: '0.0 px Mixed-DPI Drift',
-      body: 'Built in pure Rust on top of @lymvista’s DeskDive core, every screen observation and pointer injection maps normalized [0..1] vision coordinates directly across asymmetric Windows virtual desktops — including negative-offset secondary displays and mixed scaling (e.g. 3440×1440 @ 100% paired with 2880×1800 @ 200%).',
+      body: 'Built in pure Rust on top of @lymvista’s DeskDive core, overlay_annotate draws non-intrusive click-through callouts directly over unfamiliar software controls to teach you live. When you ask Opal to take over, normalized [0..1] vision coordinates map across asymmetric mixed-DPI virtual desktops (3440×1440 @ 100% + 2880×1800 @ 200%) with 0.0 px cursor error.',
       points: [
+        'Switch seamlessly between step-by-step live teaching callouts and autonomous Co-Pilot clicks',
         'Absolute virtual-screen SendInput normalization across all active HMONITORs',
-        'Single-call multi-stroke input batching draws complex vector paths smoothly',
-        'Debounced single-click vs Enter-submit guard prevents accidental double-send in chat apps',
+        'Human-review safety gate pauses right before irreversible Submit or Payment clicks',
       ],
     },
     {
       num: '03',
       title: 'Detached ShellExecuteW & 147 ms CF_DIB Capture',
       metric: '< 15 ms Launch · 147 ms Shot',
-      body: 'Apps opened by Opal launch via detached Win32 ShellExecuteW outside Opal’s Job Object in under 15 ms — so closing or restarting Opal never terminates Photoshop, Paint, browsers, or Excel. Screen capture writes device-independent bitmaps straight to the Windows CF_DIB clipboard + PNG in 147 ms.',
+      body: 'Apps opened by Opal launch via detached Win32 ShellExecuteW outside Opal’s Job Object in under 15 ms — so closing or restarting Opal never terminates Photoshop, Blender, browsers, or Excel. Screen capture writes device-independent bitmaps straight to the Windows CF_DIB clipboard + PNG in 147 ms.',
       points: [
         'Zero parent-process handle inheritance or orphan child-kill side effects',
         'Direct Ctrl+V paste into Word, OneNote, Notion, Slack, or WhatsApp',
-        'Hardware GPU state left untouched in creative suites like Photoshop',
+        'Hardware GPU state left untouched in creative suites like Photoshop & Blender',
       ],
     },
     {
       num: '04',
       title: '24 kHz Gemini Live Duplex Audio & Ambient Room Shield',
       metric: '100 ms Barge-In · 0 Self-Echo',
-      body: 'Opal streams 24 kHz PCM voice directly over Gemini Live WebSockets. On open desktop speakers, acoustic anti-echo gating prevents Opal from transcribing its own voice; on headphones or a rear-mouse-button tap (XBUTTON1), 100 ms barge-in interrupts speech immediately. Background conversations in your room trigger the silent stay_silent tool.',
+      body: 'Opal streams 24 kHz PCM voice directly over Gemini Live WebSockets. On open desktop speakers, acoustic anti-echo gating prevents Opal from transcribing its own voice; on headphones or a rear-mouse-button tap (XBUTTON1), 100 ms barge-in interrupts speech immediately. Background conversations in your room trigger stay_silent().',
       points: [
         'XBUTTON1 rear mouse side button + Alt+Space global push/toggle',
         'Ambient Room Shield distinguishes side chatter with roommates from commands directed at Opal',
@@ -205,11 +302,11 @@ export const ArchitecturePage: React.FC = () => {
       num: '05',
       title: 'Scene-Fenced Local MCP & Zero-Tab CLI Delegation',
       metric: '$0 stdio MCP · 10.74 ms Yield',
-      body: 'Running deskdive mcp exposes 6 structured desktop tools over local stdio at $0.00. Every mutating action is fenced by (generation_id, seq, scene_revision) so stale actions never fire if a window changed. Voice queries about code or private vaults delegate to Antigravity, Claude Code, or OpenAI Codex via CREATE_NO_WINDOW.',
+      body: 'Running deskdive mcp exposes 6 structured desktop tools over local stdio at $0.00 — giving Claude Code, OpenAI Codex, Cursor, and Antigravity physical desktop hands and eyes. Every mutating action is fenced by (generation_id, seq, scene_revision) so stale actions never fire if a window changed.',
       points: [
         'WH_MOUSE_LL hardware hook detects a 12 px human mouse nudge and aborts automation in 10.74 ms',
         '6 MCP tools: desktop_observe, desktop_act, overlay_annotate, session_status, session_resume, session_stop',
-        'Zero terminal windows popped open on your desktop during background agent queries',
+        'CREATE_NO_WINDOW delegates voice queries to local coding CLIs with zero terminal popups',
       ],
     },
   ];
@@ -236,7 +333,6 @@ export const ArchitecturePage: React.FC = () => {
           </p>
         </div>
 
-        {/* Measured Benchmark Strip */}
         <div className="mt-12 grid grid-cols-2 md:grid-cols-5 gap-4">
           {[
             { k: 'Cursor Drift', v: '0.0 px', s: 'Mixed-DPI virtual desktop' },
@@ -258,7 +354,6 @@ export const ArchitecturePage: React.FC = () => {
           ))}
         </div>
 
-        {/* 5 Deep Architectural Subsystems */}
         <div className="mt-12 space-y-6">
           {subsystems.map((sub) => (
             <div
@@ -301,21 +396,22 @@ export const ArchitecturePage: React.FC = () => {
 export const PricingPage: React.FC<{ onOpenDownload: () => void }> = ({ onOpenDownload }) => {
   const [tasksPerMonth, setTasksPerMonth] = useState(350);
   const byokMonthly = (tasksPerMonth * 0.0032).toFixed(2);
+  const hoursSaved = ((tasksPerMonth * 3.2) / 60).toFixed(1);
 
   return (
     <div className="pt-[118px] pb-28 px-6 md:px-14 bg-[#f5f5f7] min-h-screen">
       <div className="max-w-[1260px] mx-auto">
         <div className="max-w-[820px] pb-14 border-b border-black/[0.08]">
           <div className="text-[13px] font-medium text-[#6e6e73] mb-4">
-            OPERATING COSTS · ZERO SUBSCRIPTION LOCK-IN
+            OPERATING COSTS & TIME SAVED · ZERO SUBSCRIPTION LOCK-IN
           </div>
           <h1 className="text-[clamp(3.3rem,6.4vw,6.0rem)] font-normal leading-[0.95] tracking-[-0.045em] text-[#1d1d1f]">
             Run Opal for $0.00.
             <br />
-            Or pennies per{' '}
+            Save {hoursSaved} hours a{' '}
             <span className="inline-flex items-baseline">
               <span>(</span>
-              <span>task</span>
+              <span>month</span>
               <span>)</span>
             </span>
           </h1>
@@ -324,13 +420,12 @@ export const PricingPage: React.FC<{ onOpenDownload: () => void }> = ({ onOpenDo
           </p>
         </div>
 
-        {/* Interactive Monthly Cost Calculator */}
         <div className="mt-12 bg-white rounded-[24px] p-8 md:p-10 border border-black/[0.05] shadow-[0_6px_28px_rgba(0,0,0,0.03)]">
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-6 pb-8 border-b border-[#f0f0f2]">
             <div>
               <div className="text-[13px] font-medium text-[#6e6e73]">INTERACTIVE MONTHLY ESTIMATOR</div>
               <h2 className="text-[28px] font-normal tracking-[-0.03em] text-[#1d1d1f] mt-1">
-                {tasksPerMonth} desktop tasks / month
+                {tasksPerMonth} tasks / month · ~{hoursSaved} hrs saved
               </h2>
             </div>
             <div className="flex items-center gap-4 w-full md:w-[360px]">
@@ -391,7 +486,7 @@ export const PricingPage: React.FC<{ onOpenDownload: () => void }> = ({ onOpenDo
             onClick={onOpenDownload}
             className="inline-flex items-center gap-2.5 px-7 py-3.5 rounded-full bg-[#1d1d1f] text-white text-[14px] font-medium hover:bg-black transition-colors cursor-pointer"
           >
-            <span>Download Opal-Setup.exe ($0.00)</span>
+            <span>Install Opal (Verified · $0.00)</span>
             <span aria-hidden="true">→</span>
           </button>
         </div>
@@ -425,10 +520,10 @@ export const SetupAndCreditsPage: React.FC<{ onOpenDownload: () => void }> = ({
       <div className="max-w-[1280px] mx-auto">
         <div className="max-w-[840px] pb-14 border-b border-black/[0.08]">
           <div className="text-[13px] font-medium text-[#6e6e73] mb-4">
-            30-SECOND ONBOARDING · DEVELOPER MCP · OPEN-SOURCE CREDITS
+            VERIFIED WINDOWS 11 INSTALL · DEVELOPER MCP · OPEN-SOURCE CREDITS
           </div>
           <h1 className="text-[clamp(3.3rem,6.4vw,6.0rem)] font-normal leading-[0.95] tracking-[-0.045em] text-[#1d1d1f]">
-            One installer.
+            Verified setup.
             <br />
             Built on open{' '}
             <span className="inline-flex items-baseline">
@@ -439,43 +534,68 @@ export const SetupAndCreditsPage: React.FC<{ onOpenDownload: () => void }> = ({
           </h1>
         </div>
 
-        {/* Consumer 1-Click Setup Visual Card */}
+        {/* Verified Zero-SmartScreen 1-Line Install + Popup Visual Card */}
         <div className="mt-12 bg-white rounded-[24px] p-8 md:p-10 border border-black/[0.04] grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
           <div className="lg:col-span-6 space-y-5">
             <span className="px-3 py-1 rounded-full bg-[#f5f5f7] text-[12px] font-medium text-[#1d1d1f]">
-              FOR EVERYDAY USERS · NO TERMINAL
+              RECOMMENDED · SHA-256 VERIFIED · NO SMARTSCREEN BLOCK
             </span>
-            <h2 className="text-[36px] font-normal leading-[1.06] tracking-[-0.035em] text-[#1d1d1f]">
-              Download Opal-Setup.exe and pick your mode in the popup
+            <h2 className="text-[34px] font-normal leading-[1.08] tracking-[-0.035em] text-[#1d1d1f]">
+              Install in 5 seconds without Windows SmartScreen friction
             </h2>
-            <ol className="divide-y divide-[#f0f0f2] border-t border-b border-[#f0f0f2] text-[14px] font-medium text-[#1d1d1f]">
-              <li className="py-3.5">1. Download and launch Opal-Setup.exe on Windows 11 (x64).</li>
-              <li className="py-3.5">2. Select 100% Free Local Mode ($0.00) or paste a Google AI Studio key.</li>
-              <li className="py-3.5">3. Tap your rear mouse side button (XBUTTON1) or Alt+Space anytime.</li>
-              <li className="py-3.5">4. Move your mouse 12 px to stop and reclaim control in 10.74 ms.</li>
-            </ol>
-            <button
-              type="button"
-              onClick={onOpenDownload}
-              className="inline-flex items-center gap-2.5 px-6 py-3.5 rounded-full bg-[#1d1d1f] text-white text-[14px] font-medium hover:bg-black transition-colors cursor-pointer"
-            >
-              <span>Download Opal-Setup.exe</span>
-              <span aria-hidden="true">→</span>
-            </button>
+            <p className="text-[13.5px] leading-[1.5] text-[#6e6e73]">
+              Paste one command into Windows PowerShell — it verifies the cryptographic SHA-256 hash against GitHub Releases and opens the native Opal Setup popup immediately:
+            </p>
+            <div className="rounded-[16px] bg-[#161618] text-[#f5f5f7] p-4 flex items-center justify-between gap-3">
+              <code className="text-[13px] truncate">{INSTALL_CMD}</code>
+              <button
+                type="button"
+                onClick={() => copyText('ps1', INSTALL_CMD)}
+                className="px-3.5 py-1.5 rounded-full bg-white text-[#1d1d1f] text-[12px] font-medium shrink-0 cursor-pointer hover:bg-white/90"
+              >
+                {copied === 'ps1' ? 'Copied ✓' : 'Copy'}
+              </button>
+            </div>
+
+            <div className="pt-2 flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                onClick={onOpenDownload}
+                className="inline-flex items-center gap-2.5 px-6 py-3 rounded-full bg-[#1d1d1f] text-white text-[13.5px] font-medium hover:bg-black transition-colors cursor-pointer"
+              >
+                <span>All download options (.exe / .zip)</span>
+                <span aria-hidden="true">→</span>
+              </button>
+              <a
+                href={EXE_RELEASE_URL}
+                className="px-5 py-3 rounded-full bg-[#f5f5f7] text-[#1d1d1f] text-[13.5px] font-medium hover:bg-[#e5e5ea] transition-colors"
+              >
+                Direct Opal-Setup.exe ↓
+              </a>
+              <a
+                href={ZIP_RELEASE_URL}
+                className="px-5 py-3 rounded-full bg-[#f5f5f7] text-[#1d1d1f] text-[13.5px] font-medium hover:bg-[#e5e5ea] transition-colors"
+              >
+                Portable .zip ↓
+              </a>
+            </div>
+
+            <p className="text-[12px] text-[#8e8e93] leading-relaxed">
+              SHA-256 (v1.3.0): <code className="text-[11px]">49f632ec9b1c9f070729ba13752fcd3ebd120f16d146331ff431d01d1311efe4</code> · Automated Authenticode pipeline configured via SignPath Foundation OSS.
+            </p>
           </div>
 
           <div className="lg:col-span-6 flex justify-center">
             <img
               src="/opal/setup_free.png"
-              alt="Real Windows 11 Opal Setup Popup"
+              alt="Real Windows 11 Opal Setup Popup with Capsule-Iris Logo"
               className="w-full max-w-[440px] rounded-[20px] shadow-[0_24px_65px_rgba(0,0,0,0.14)] border border-black/10"
             />
           </div>
         </div>
 
-        {/* Developer MCP Config + Upstream @lymvista Attribution Side-by-Side */}
+        {/* Developer MCP Config + Upstream @lymvista Attribution */}
         <div className="mt-8 grid grid-cols-1 lg:grid-cols-2 gap-8">
-          {/* Developer MCP Card */}
           <div className="bg-white rounded-[24px] p-8 md:p-9 border border-black/[0.04] flex flex-col justify-between">
             <div>
               <div className="text-[12px] font-medium text-[#8e8e93] mb-2">FOR CODING AGENTS · $0.00 LOCAL STDIO</div>
@@ -483,7 +603,7 @@ export const SetupAndCreditsPage: React.FC<{ onOpenDownload: () => void }> = ({
                 Connect Claude Code, OpenAI Codex, Cursor & Antigravity
               </h3>
               <p className="text-[13.5px] leading-[1.48] text-[#6e6e73] mb-5">
-                Opal-Setup.exe installs deskdive.exe automatically under %LOCALAPPDATA%\DeskDive\bin. Add this snippet to your agent’s mcp.json:
+                Opal installs deskdive.exe automatically under %LOCALAPPDATA%\DeskDive\bin. Add this snippet to your agent’s mcp.json:
               </p>
               <pre className="rounded-[16px] bg-[#161618] text-[#f5f5f7] p-5 text-[12.5px] leading-relaxed overflow-x-auto">
                 <code>{mcpSnippet}</code>
@@ -500,7 +620,6 @@ export const SetupAndCreditsPage: React.FC<{ onOpenDownload: () => void }> = ({
             </div>
           </div>
 
-          {/* Dedicated @lymvista Upstream Attribution Card */}
           <div className="bg-[#161618] text-[#f5f5f7] rounded-[24px] p-8 md:p-9 flex flex-col justify-between">
             <div>
               <div className="text-[12px] font-medium text-[#98989d] mb-2">
@@ -510,7 +629,7 @@ export const SetupAndCreditsPage: React.FC<{ onOpenDownload: () => void }> = ({
                 Core Rust engine created by @lymvista
               </h3>
               <p className="text-[14px] leading-[1.55] text-white/80 mb-6">
-                Opal builds directly upon DeskDive — the pure-Rust computer-use engine, scene-fenced MCP server, and Win32 / Linux / macOS input substrate authored by @lymvista. Opal adds the .NET 10 Smoked-Obsidian Liquid Glass Dynamic Island, 1-click consumer setup wizard, PerMonitorV2 mixed-DPI pipeline, Gemini 4 Live duplex voice with Ambient Room Shield, and CREATE_NO_WINDOW CLI delegation.
+                Opal builds directly upon DeskDive — the pure-Rust computer-use engine, scene-fenced MCP server, and Win32 / Linux / macOS input substrate authored by @lymvista. Opal adds the .NET 10 Smoked-Obsidian Liquid Glass Dynamic Island, live software-coach callout workflows, 30-second consumer setup wizard, PerMonitorV2 mixed-DPI pipeline, Gemini 4 Live duplex voice with Ambient Room Shield, and CREATE_NO_WINDOW CLI delegation.
               </p>
               <ul className="divide-y divide-white/10 border-t border-b border-white/10 text-[13.5px] text-white/85">
                 <li className="py-3 flex justify-between">
@@ -536,8 +655,8 @@ export const SetupAndCreditsPage: React.FC<{ onOpenDownload: () => void }> = ({
                   </a>
                 </li>
                 <li className="py-3 flex justify-between">
-                  <span>Dual License</span>
-                  <span className="text-white/70">MIT OR Apache-2.0</span>
+                  <span>Official Domain</span>
+                  <span className="text-white/90">opalbridge.ch</span>
                 </li>
               </ul>
             </div>

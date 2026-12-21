@@ -158,9 +158,9 @@ export const DistortShaderStage: React.FC<{ active?: boolean }> = ({ active = tr
       const rowH = (collage.height - gutter * 2) / 2;
 
       const cols: Array<{ posters: [number, number]; yOff: number }> = [
-        { posters: [0, 3], yOff: 90 },
-        { posters: [2, 6], yOff: -120 },
-        { posters: [1, 4], yOff: 40 },
+        { posters: [2, 13], yOff: 90 },
+        { posters: [5, 16], yOff: -120 },
+        { posters: [8, 19], yOff: 40 },
       ];
 
       cols.forEach((col, ci) => {

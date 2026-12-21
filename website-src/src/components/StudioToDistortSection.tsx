@@ -254,10 +254,10 @@ export const StudioToDistortSection: React.FC<StudioToDistortSectionProps> = ({
                         </div>
                         <div className="grid grid-cols-2 gap-1.5 mt-0.5">
                           {[
-                            { name: 'Downloads', sub: '200 sorted', img: posterUrls[4], active: activeStep === 2 },
-                            { name: '30s Setup', sub: '$0 popup', img: posterUrls[1], active: activeStep <= 1 },
-                            { name: '147 ms', sub: 'CF_DIB shot', img: posterUrls[6], active: false },
-                            { name: '10.7 ms', sub: 'Takeover', img: posterUrls[8], active: activeStep === 3 },
+                            { name: 'Teach Mode', sub: 'Live overlay', img: posterUrls[2], active: activeStep === 0 },
+                            { name: 'Auto-Fill', sub: '28 fields', img: posterUrls[4], active: activeStep === 1 },
+                            { name: 'Downloads', sub: 'Sorted live', img: posterUrls[23], active: activeStep === 2 },
+                            { name: '10.7 ms', sub: 'Takeover', img: posterUrls[22], active: activeStep === 3 },
                           ].map((item) => (
                             <div key={item.name} className="flex flex-col gap-0.5">
                               <div
@@ -307,9 +307,9 @@ export const StudioToDistortSection: React.FC<StudioToDistortSectionProps> = ({
                               </span>
                             </div>
 
-                            {/* 60 FPS GPU-animated fanned Opal workflow cards */}
+                            {/* 60 FPS GPU-animated fanned Opal workflow cards (disjoint slice 6..11 -> zero repetition!) */}
                             <div className="relative w-full h-full flex items-center justify-center pt-5">
-                              {posterUrls.slice(0, 6).map((url, idx) => (
+                              {posterUrls.slice(6, 12).map((url, idx) => (
                                 <img
                                   key={idx}
                                   ref={(node) => {
@@ -355,9 +355,9 @@ export const StudioToDistortSection: React.FC<StudioToDistortSectionProps> = ({
 
                           <div className="flex items-center gap-1 h-7 relative">
                             {[
-                              { label: 'Setup Popup', dur: '30s', img: posterUrls[1] },
-                              { label: 'Explorer Sort', dur: '4.0s', img: posterUrls[4] },
-                              { label: 'CF_DIB Shot', dur: '147ms', img: posterUrls[6] },
+                              { label: 'Teach / Co-Pilot', dur: '3.1s', img: posterUrls[3] },
+                              { label: '28-Field Form', dur: '4.0s', img: posterUrls[4] },
+                              { label: 'CF_DIB Shot', dur: '147ms', img: posterUrls[17] },
                             ].map((clip) => (
                               <div
                                 key={clip.label}

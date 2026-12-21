@@ -260,12 +260,12 @@ export const McpStudioSection: React.FC<McpStudioSectionProps> = ({ posterUrls }
                 </div>
                 <div className="grid grid-cols-2 gap-1.5">
                   {[
-                    { name: 'Opal HUD', img: posterUrls[0], active: true },
-                    { name: 'Setup.exe', img: posterUrls[1], active: step === 1 },
-                    { name: 'Paint', img: posterUrls[2], active: false },
-                    { name: 'Explorer', img: posterUrls[4], active: step === 2 },
-                    { name: 'Clipboard', img: posterUrls[6], active: false },
-                    { name: 'Takeover', img: posterUrls[8], active: false },
+                    { name: 'Win32 QA', img: posterUrls[5], active: true },
+                    { name: 'Legacy ERP', img: posterUrls[6], active: step === 1 },
+                    { name: 'Blender 3D', img: posterUrls[9], active: false },
+                    { name: 'Dual-DPI', img: posterUrls[12], active: step === 2 },
+                    { name: 'Ollama $0', img: posterUrls[13], active: false },
+                    { name: 'install.ps1', img: posterUrls[15], active: false },
                   ].map((r) => (
                     <div key={r.name} className="flex flex-col gap-0.5">
                       <div
@@ -315,7 +315,7 @@ export const McpStudioSection: React.FC<McpStudioSectionProps> = ({ posterUrls }
                           const a = (i / 10) * Math.PI * 2;
                           const x = Math.sin(a) * 102;
                           const z = Math.cos(a) * 102;
-                          const url = posterUrls[i % posterUrls.length];
+                          const url = posterUrls[(14 + i) % Math.max(1, posterUrls.length)];
                           return (
                             <div
                               key={i}
