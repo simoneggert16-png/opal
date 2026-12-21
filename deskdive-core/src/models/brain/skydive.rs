@@ -27,7 +27,95 @@ pub(super) enum TaskOutcome {
         steps: usize,
         socket_closed: bool,
     },
+    VoiceInterrupted {
+        pre_roll: Vec<Vec<i16>>,
+        socket_closed: bool,
+    },
     Cancelled,
+}
+
+/// Detects deliberate user speech while a background tool (`run_agent`, `web_search`,
+/// or `desktop_task`) is executing so Opal NEVER ignores follow-up questions or
+/// "Stopp / Warte" voice interruptions!
+pub(super) struct BusyVoiceDetector {
+    noise_floor_rms: f64,
+    min_rms: f64,
+    floor_mult: f64,
+    required_windows: usize,
+    voiced_windows: usize,
+    quiet_windows: usize,
+    pre_roll: VecDeque<Vec<i16>>,
+}
+
+impl BusyVoiceDetector {
+    /// Sensitive detector while silently waiting on `run_agent` or `web_search` (~220 ms speech).
+    pub(super) fn for_background_wait(noise_floor_rms: f64) -> Self {
+        Self {
+            noise_floor_rms: noise_floor_rms.clamp(60.0, 420.0),
+            min_rms: 240.0,
+            floor_mult: 2.6,
+            required_windows: 11,
+            voiced_windows: 0,
+            quiet_windows: 0,
+            pre_roll: VecDeque::with_capacity(12),
+        }
+    }
+
+    /// Slightly stricter detector during `desktop_task` (~300 ms speech) so keystrokes/clicks don't false-trigger.
+    pub(super) fn for_desktop_task(noise_floor_rms: f64) -> Self {
+        Self {
+            noise_floor_rms: noise_floor_rms.clamp(60.0, 420.0),
+            min_rms: 340.0,
+            floor_mult: 3.0,
+            required_windows: 15,
+            voiced_windows: 0,
+            quiet_windows: 0,
+            pre_roll: VecDeque::with_capacity(12),
+        }
+    }
+
+    pub(super) fn push(&mut self, pcm: Vec<i16>) -> Option<Vec<Vec<i16>>> {
+        if pcm.is_empty() {
+            return None;
+        }
+        if self.pre_roll.len() >= 12 {
+            self.pre_roll.pop_front();
+        }
+        self.pre_roll.push_back(pcm);
+        let latest = self.pre_roll.back().expect("just pushed");
+        let mut triggered = false;
+        for sub in latest.chunks(320) {
+            let rms = (sub.iter().map(|&s| f64::from(s).powi(2)).sum::<f64>()
+                / sub.len().max(1) as f64)
+                .sqrt();
+            let thresh = (self.noise_floor_rms * self.floor_mult).max(self.min_rms);
+            if rms >= thresh {
+                self.voiced_windows += 1;
+                self.quiet_windows = 0;
+                if self.voiced_windows >= self.required_windows {
+                    triggered = true;
+                }
+            } else {
+                self.noise_floor_rms =
+                    (0.95 * self.noise_floor_rms + 0.05 * rms).clamp(60.0, 420.0);
+                if self.voiced_windows > 0 {
+                    self.quiet_windows += 1;
+                    // Allow up to 120 ms inter-syllable dips (6 * 20 ms) before resetting.
+                    if self.quiet_windows > 6 {
+                        self.voiced_windows = 0;
+                        self.quiet_windows = 0;
+                    }
+                }
+            }
+        }
+        if triggered {
+            self.voiced_windows = 0;
+            self.quiet_windows = 0;
+            Some(self.pre_roll.drain(..).collect())
+        } else {
+            None
+        }
+    }
 }
 
 struct FastLaunch {
@@ -390,7 +478,9 @@ pub(super) async fn execute_task(
     last_observation: &mut Option<(Observation, u64)>,
     pool: &Arc<LivePool>,
     resumption_handle: &mut Option<String>,
+    noise_floor_rms: f64,
 ) -> Result<TaskOutcome, ModelError> {
+    let mut busy_voice = BusyVoiceDetector::for_desktop_task(noise_floor_rms);
     let active_window = last_observation
         .as_ref()
         .and_then(|(o, _)| o.active_window.as_ref())
@@ -745,8 +835,18 @@ pub(super) async fn execute_task(
                             let _ = exec_tx.send(other).await;
                         }
                     }
-                    Some(BrainInput::Audio(_)) => {
-                        // Ignore ambient mic audio while the autonomous executor is clicking/typing.
+                    Some(BrainInput::Audio(pcm)) => {
+                        if let Some(pre_roll) = busy_voice.push(pcm) {
+                            exec_cancel.cancel();
+                            crate::session_log::record(
+                                "skydive_voice_barge_in",
+                                json!({ "task_seq": task_seq, "steps": steps, "pre_roll_chunks": pre_roll.len() }),
+                            );
+                            return Ok(TaskOutcome::VoiceInterrupted {
+                                pre_roll,
+                                socket_closed,
+                            });
+                        }
                     }
                     Some(BrainInput::Text(extra)) => {
                         // Treat unexpected typed text during a task as an interruption hint.

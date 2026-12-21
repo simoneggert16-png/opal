@@ -4,7 +4,7 @@ use std::{collections::VecDeque, time::Duration};
 use tokio::time::Instant;
 
 const ECHO_TAIL: Duration = Duration::from_millis(150);
-const BARGE_ECHO_TAIL: Duration = Duration::from_millis(650);
+const BARGE_ECHO_TAIL: Duration = Duration::from_millis(260);
 const BARGE_CALIBRATION_MS: u64 = 650;
 const BARGE_REARM_COOLDOWN: Duration = Duration::from_millis(1200);
 const VOICE_HOLD: Duration = Duration::from_millis(400);

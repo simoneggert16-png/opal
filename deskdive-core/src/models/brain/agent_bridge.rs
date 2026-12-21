@@ -16,7 +16,7 @@ use serde_json::json;
 use super::{
     BrainEvent, BrainInput, Ctx, Input, ModelError,
     gemini_live::LivePool,
-    skydive::TaskOutcome,
+    skydive::{BusyVoiceDetector, TaskOutcome},
     transport::{Events, Socket, receive},
 };
 
@@ -692,8 +692,11 @@ pub(super) async fn execute_agent_task(
     events: &Events<BrainEvent>,
     pool: &Arc<LivePool>,
     resumption_handle: &mut Option<String>,
+    noise_floor_rms: f64,
 ) -> Result<TaskOutcome, ModelError> {
     let started = Instant::now();
+    let mut busy_voice = BusyVoiceDetector::for_background_wait(noise_floor_rms);
+    let timeout_at = tokio::time::Instant::now() + std::time::Duration::from_secs(45);
     let installed = detect_installed_agents();
     let Some(agent) = select_agent(&installed, &requested_agent) else {
         let report = "Kein lokaler Agent (Antigravity `agy`, Claude Code `claude`, Codex `codex` oder Gemini CLI `gemini`) wurde auf diesem Computer gefunden.".to_owned();
@@ -786,6 +789,7 @@ pub(super) async fn execute_agent_task(
     tokio::pin!(output_fut);
 
     let mut socket_closed = false;
+    let mut timed_out = false;
     let output = loop {
         tokio::select! {
             biased;
@@ -794,14 +798,37 @@ pub(super) async fn execute_agent_task(
                 crate::session_log::record("agent_bridge_cancelled", json!({ "task_seq": task_seq, "agent": agent.kind.id() }));
                 return Ok(TaskOutcome::Cancelled);
             }
+            _ = tokio::time::sleep_until(timeout_at) => {
+                timed_out = true;
+                break Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "45s agent timeout"));
+            }
             res = &mut output_fut => break res,
-            item = input.next(), if *open => {
-                if item.is_none() {
+            item = input.next(), if *open => match item {
+                None => {
                     *open = false;
                     drop(codex_tmp_file);
                     return Ok(TaskOutcome::Cancelled);
                 }
-            }
+                Some(BrainInput::Audio(pcm)) => {
+                    if let Some(pre_roll) = busy_voice.push(pcm) {
+                        drop(codex_tmp_file);
+                        crate::session_log::record(
+                            "agent_bridge_voice_barge_in",
+                            json!({
+                                "task_seq": task_seq,
+                                "agent": agent.kind.id(),
+                                "elapsed_ms": started.elapsed().as_millis(),
+                                "pre_roll_chunks": pre_roll.len(),
+                            }),
+                        );
+                        return Ok(TaskOutcome::VoiceInterrupted {
+                            pre_roll,
+                            socket_closed,
+                        });
+                    }
+                }
+                Some(_) => {}
+            },
             live_msg = receive(socket), if !socket_closed => match live_msg {
                 Ok(Some(value)) => {
                     if let Some(h) = value["sessionResumptionUpdate"]["newHandle"].as_str()
@@ -830,6 +857,12 @@ pub(super) async fn execute_agent_task(
                 &codex_tmp,
             )
         }
+        Err(_) if timed_out => (
+            false,
+            format!(
+                "{agent_name} hat nach 45 Sekunden nicht geantwortet (Timeout). Frage gerne kürzer oder direkt per Web-Suche."
+            ),
+        ),
         Err(err) => (false, format!("{agent_name} Prozessfehler: {err}")),
     };
     drop(codex_tmp_file);
@@ -1065,8 +1098,8 @@ mod tests {
         assert!(validate_agent_request("Summarize today's math notes", None, AutonomyMode::Safe).is_ok());
 
         for bad_cwd in [
-            Path::new(r"C:\Users\Alice\.config\deskdive"),
-            Path::new(r"C:\Users\Alice\.ssh"),
+            Path::new(r"C:\Users\Simon\.config\deskdive"),
+            Path::new(r"C:\Users\Simon\.ssh"),
             Path::new(r"C:\Windows\System32"),
         ] {
             assert!(

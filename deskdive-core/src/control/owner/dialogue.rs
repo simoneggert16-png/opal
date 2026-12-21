@@ -442,6 +442,9 @@ impl Owner {
         };
         if self.interrupt(state).await.is_ok() {
             self.speech = microphone;
+            if self.is_headless_voice() && self.speech.is_some() && self.dialogue.is_none() && self.job.is_none() {
+                self.prepare_brain(BrainInput::Audio(Vec::new()), None);
+            }
         }
     }
 
@@ -747,6 +750,11 @@ impl Owner {
         });
         if self.status.state == Ready {
             self.status.state = Listening;
+        }
+        // In Opal headless voice mode, pre-warm the Gemini Live WebSocket immediately
+        // so the very first spoken word starts streaming at 0 ms latency (no SpeechOnset lag!).
+        if self.is_headless_voice() && self.dialogue.is_none() && self.job.is_none() {
+            self.prepare_brain(BrainInput::Audio(Vec::new()), None);
         }
     }
 

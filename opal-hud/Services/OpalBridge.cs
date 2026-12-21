@@ -55,7 +55,8 @@ public sealed class OpalBridge : IDisposable
         Process? targetToInterrupt = null;
         lock (_gate)
         {
-            if (_process is not null && !SafeHasExited(_process) && _phase == VoicePhase.Speaking)
+            if (_process is not null && !SafeHasExited(_process)
+                && (_phase == VoicePhase.Speaking || _phase == VoicePhase.Agent || _phase == VoicePhase.Executing))
             {
                 targetToInterrupt = _process;
                 _phase = VoicePhase.Listening;
@@ -312,6 +313,23 @@ public sealed class OpalBridge : IDisposable
                         case "gemini_live_user_heard":
                             string heard = GetStr(payload, "text");
                             if (!string.IsNullOrWhiteSpace(heard)) { _phase = VoicePhase.Listening; _statusText = Truncate(heard.Trim(), 32); _detailText = "Understood · Gemini 4 Live"; }
+                            break;
+                        case "web_search_start":
+                            string q = GetStr(payload, "query");
+                            _phase = VoicePhase.Agent;
+                            _statusText = string.IsNullOrWhiteSpace(q) ? "Searching web" : Truncate(q, 32);
+                            _detailText = "Live Google Search · ~1s";
+                            break;
+                        case "web_search_complete":
+                            string webReply = GetStr(payload, "reply");
+                            _phase = VoicePhase.Speaking; _lastSpeakUtc = DateTime.UtcNow;
+                            _statusText = "Speaking"; _detailText = "Web Search → Gemini 4 Live";
+                            if (!string.IsNullOrWhiteSpace(webReply)) _lastReplyText = webReply;
+                            break;
+                        case "gemini_live_busy_voice_barge_in":
+                        case "agent_bridge_voice_barge_in":
+                        case "skydive_voice_barge_in":
+                            _phase = VoicePhase.Listening; _statusText = "Listening"; _detailText = "Switched to your question";
                             break;
                         case "agent_bridge_start":
                         case "antigravity_bridge_start":

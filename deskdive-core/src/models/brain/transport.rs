@@ -399,13 +399,44 @@ pub struct Records {
 
 impl Records {
     pub async fn send(request: RequestBuilder) -> Result<Self, ModelError> {
-        let response = request
-            .send()
-            .await
-            .map_err(|_| ModelError::Transport("HTTP request failed".into()))?;
-        if !response.status().is_success() {
-            return Err(http_error(response).await);
-        }
+        let backoffs = [Duration::from_millis(300), Duration::from_millis(850)];
+        let mut attempt = 0usize;
+        let response = loop {
+            let cloned = request.try_clone();
+            let req = match cloned {
+                Some(c) => c,
+                None => {
+                    // Non-cloneable stream body: send directly without retry.
+                    let resp = request
+                        .send()
+                        .await
+                        .map_err(|_| ModelError::Transport("HTTP request failed".into()))?;
+                    if !resp.status().is_success() {
+                        return Err(http_error(resp).await);
+                    }
+                    break resp;
+                }
+            };
+            match req.send().await {
+                Ok(resp) if resp.status().is_success() => break resp,
+                Ok(resp) => {
+                    let code = resp.status().as_u16();
+                    let retryable = matches!(code, 429 | 500 | 502 | 503 | 504);
+                    if retryable && attempt < backoffs.len() {
+                        tokio::time::sleep(backoffs[attempt]).await;
+                        attempt += 1;
+                        continue;
+                    }
+                    return Err(http_error(resp).await);
+                }
+                Err(_) if attempt < backoffs.len() => {
+                    tokio::time::sleep(backoffs[attempt]).await;
+                    attempt += 1;
+                    continue;
+                }
+                Err(_) => return Err(ModelError::Transport("HTTP request failed".into())),
+            }
+        };
         let single = response
             .headers()
             .get(CONTENT_TYPE)

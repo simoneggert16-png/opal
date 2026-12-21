@@ -418,14 +418,28 @@ pub(super) fn skydive_live_declarations() -> Vec<Value> {
             }
         }),
         json!({
+            "name": "web_search",
+            "description": "Ultra-fast (~1s) live Google Search for up-to-date facts, prices (e.g. German/Swiss supermarkets, products, stocks), news, sports scores, weather, comparisons, and quick web lookups. ALWAYS prefer `web_search` over `run_agent` for web facts and price comparisons — it is 20x faster!",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "Clear search question or comparison query (e.g. 'Aktuelle Preise für eine Mango bei Rewe, Edeka und Aldi in Deutschland')."
+                    }
+                },
+                "required": ["query"]
+            }
+        }),
+        json!({
             "name": "run_agent",
-            "description": "Run a locally installed agentic CLI completely headlessly in the background (NO terminal window, NO terminal tabs!) on the user's existing subscription: supports Antigravity (`antigravity` / `agy` — full Obsidian Second Brain Vault, Gmail, Calendar, web search), Claude Code (`claude_code` / `claude`), OpenAI Codex (`codex`), and Gemini CLI (`gemini_cli`). Use this for coding, debugging, editing repos, git, Obsidian Vault lookups, emails, school/notes, and live web/X research. NEVER open a terminal window to run claude, codex, or agy — always call `run_agent` internally.",
+            "description": "Run a locally installed agentic CLI completely headlessly in the background (NO terminal window, NO terminal tabs!) on the user's existing subscription: supports Antigravity (`antigravity` / `agy` — full Obsidian Second Brain Vault, Gmail, Calendar), Claude Code (`claude_code` / `claude`), OpenAI Codex (`codex`), and Gemini CLI (`gemini_cli`). Use this ONLY for coding, debugging, editing local files/repos, git, Obsidian Second Brain Vault lookups, emails, or school notes. For ordinary live web facts/prices/news, use `web_search` instead!",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "prompt": {
                         "type": "string",
-                        "description": "The complete task, coding instruction, Obsidian Vault lookup, or web research query to pass to the local agent."
+                        "description": "The complete task, coding instruction, or Obsidian Vault lookup to pass to the local agent."
                     },
                     "agent": {
                         "type": "string",
@@ -434,8 +448,8 @@ pub(super) fn skydive_live_declarations() -> Vec<Value> {
                     },
                     "mode": {
                         "type": "string",
-                        "enum": ["deep", "quick"],
-                        "description": "Use 'deep' (default, e.g. Gemini Helium Medium / standard effort) for Obsidian Vault, web research, coding, or multi-step tasks; use 'quick' (e.g. Gemini 4 Hydrogen Low / low effort) for short fast questions."
+                        "enum": ["quick", "deep"],
+                        "description": "Use 'quick' (default, fast Gemini 4 Hydrogen Low) for Vault lookups, notes, and short tasks; use 'deep' (Gemini Helium Medium) ONLY for complex multi-file coding or deep debugging."
                     },
                     "cwd": {
                         "type": "string",

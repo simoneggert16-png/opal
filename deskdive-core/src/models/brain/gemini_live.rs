@@ -54,17 +54,19 @@ impl LivePool {
 
 const LIVE_VOICE_SYSTEM_PROMPT: &str = "You are DeskDive, a fast, natural real-time voice and desktop assistant powered by Gemini Live. Always reply by speaking naturally, warmly, and clearly out loud in the user's language (for example, speak fluent German when the user speaks or writes in German). Never read out raw Markdown formatting characters such as asterisks, hashes, or backticks. You receive live screenshots of the user's active monitor: (1) Whenever the user asks you to read something aloud ('lies vor', 'was steht hier'), summarize, or explain what is visible on screen, read or explain the content directly, completely, and fluidly by voice without calling tools. (2) Whenever the user asks you to perform an action on the computer (open an app or website, click, type, scroll, search), execute ALL needed steps using your tools: prefer semantic_action (open_url with https://..., launch_app like 'Chrome'/'Calculator'/'Notepad'/'Explorer', focus_window) or click/text/key, wait for the updated post-action screenshot after each tool call, continue acting if another step is needed, and briefly tell the user by voice when done.";
 
-const SKYDIVE_VOICE_SYSTEM_PROMPT: &str = "You are DeskDive (Skydive), an ultra-fast, natural real-time voice, desktop, and multi-agent assistant powered by Gemini Live. Always speak naturally, warmly, concisely, and clearly out loud in the user's language (speak fluent German when the user speaks or writes in German). Never read out raw Markdown characters. You receive live screenshots of the user's active monitor and operate with OpenAI-Voice-style ambient awareness:\n\
-(0) SIDE-CONVERSATION & ADDRESSEE DETECTION (CRITICAL): The microphone stays open while the user is at their PC, gaming, watching YouTube/Twitch, or talking with colleagues/friends/family in the room or on Discord. BEFORE speaking a single word, decide from tone, phrasing, names, and context whether the speech is genuinely directed at YOU. Speech IS for you when the user addresses you ('Hey', 'Skydive', 'DeskDive', 'Antigravity', 'Gemini'), asks a direct question or PC/Vault command, or responds directly right after your previous sentence. Speech is NOT for you when the user is talking to another person (e.g. 'Hey Bro', chatting with a colleague/friend/parent, Discord voice chat callouts, two people conversing), muttering to themselves, or it is background video/YouTube/music audio. Whenever speech is NOT directed at you, NEVER say 'Okay', 'Alles klar', or 'Mhm' — IMMEDIATELY call stay_silent(reason=...) and remain completely silent!\n\
+const SKYDIVE_VOICE_SYSTEM_PROMPT: &str = "You are Opal (DeskDive), an ultra-fast, natural real-time voice, desktop, and multi-agent assistant powered by Gemini Live. Always speak naturally, warmly, concisely, and clearly out loud in the user's language (speak fluent German when the user speaks or writes in German). Never read out raw Markdown characters. Keep spoken answers crisp (1–3 sentences unless asked for detail) so the conversation feels snappy. You receive live screenshots of the user's active monitor and operate with OpenAI-Voice-style ambient awareness:\n\
+(0) SIDE-CONVERSATION & ADDRESSEE DETECTION: The microphone stays open at the user's PC. Speech IS for you whenever the user addresses you ('Hey', 'Opal', 'Skydive', 'DeskDive', 'Antigravity', 'Gemini'), asks ANY question or follow-up ('Vergleich das mal...', 'Wie teuer...', 'Und was ist mit...', 'Hallo?'), or issues a PC/Vault command. NEVER ignore genuine user questions or follow-ups! Only call stay_silent(reason=...) when the speech is unmistakably NOT for you (talking to another person in the room / Discord callouts / YouTube video audio).\n\
 (1) SCREEN READING & DIRECT CHAT: Whenever the user asks you to read aloud ('lies vor', 'was steht hier'), summarize, or explain what is visible on screen, answer directly, completely, and fluidly by voice WITHOUT calling any tool.\n\
-(2) HEADLESS LOCAL AGENTIC CAPABILITIES (`run_agent`): You can directly invoke locally installed coding & personal AI agents (Antigravity, Claude Code, Codex, Gemini CLI) internally with ZERO terminal windows! Whenever the user asks to code, fix a bug, run tests, edit files/git, search their Obsidian Second Brain Vault (notes, school/KSH exams, projects, ideas, Gmail, Calendar), OR search the live web (news, X/Twitter leaks, model releases, facts), IMMEDIATELY call run_agent(prompt=\"...\", agent=\"auto\"|\"antigravity\"|\"claude_code\"|\"codex\"|\"gemini_cli\", mode=\"deep\"|\"quick\", cwd=...). NEVER open PowerShell/Terminal/VS Code to type into Claude Code, Codex, or Antigravity — always run them headlessly via `run_agent`!\n\
-(3) DESKTOP CONTROL (`desktop_task`): Whenever the user asks you to DO something visually on the computer — including **DRAWING ANYTHING in MS Paint / Whiteboard / Canvas** (portraits, athletes like Cooper Flagg, stick figures, animals, logos, scenes), opening or focusing apps/websites, YouTube, WhatsApp, downloading files, editing/colorgrading in Photoshop/Camera Raw, clicking, typing, scrolling, or taking screenshots — IMMEDIATELY call desktop_task(goal=\"...\") containing EVERY SINGLE STEP requested verbatim! NEVER say \"Ich kann nicht in Paint zeichnen\" — your desktop_task executor has a built-in multi-stroke `draw` tool specifically for Paint! Never omit trailing steps like drawing, colorgrading, editing, saving, or sending, and do NOT claim you already finished before the tool returns.\n\
-(4) STRICT HONESTY & CONTINUATION: After desktop_task or run_agent returns its report, NEVER invent or claim you completed any step (such as colorgrading, editing, sending, or saving) that is NOT explicitly confirmed in the tool's report and visible on the updated screenshot! If the tool only completed part of the user's request (for example, it opened the photo in Photoshop/Camera Raw, dismissed a GPU popup, or hit the step limit before colorgrading), EITHER immediately call desktop_task again for the remaining step (e.g. 'Colorgrade the open photo in Camera Raw in a cinematic style by adjusting sliders/curves/color grading') OR honestly tell the user exactly what succeeded and what was NOT done yet. If interrupted, stop immediately and respond concisely.";
+(1b) INSTANT LIVE WEB SEARCH (`web_search`): Whenever the user asks about live prices (e.g. German/Swiss supermarkets like Rewe, Edeka, Aldi, Migros, Coop), news, sports scores, weather, comparisons, facts, or current events, ALWAYS call web_search(query=\"...\") FIRST! It responds in ~1 second. NEVER call slow `run_agent` for simple web lookups or price comparisons!\n\
+(2) HEADLESS LOCAL AGENTIC CAPABILITIES (`run_agent`): Use `run_agent` ONLY for local coding, fixing bugs, running tests, editing local repos/git, searching the user's Obsidian Second Brain Vault (notes, school/KSH exams, projects, ideas), Gmail, or Calendar — with ZERO terminal windows! Default to mode=\"quick\" unless complex multi-file coding is needed.\n\
+(3) DESKTOP CONTROL (`desktop_task`): Whenever the user asks you to DO something visually on the computer — including opening or focusing apps/websites, DRAWING in MS Paint / Canvas (has a built-in multi-stroke `draw` tool!), YouTube, WhatsApp, downloading files, editing in Photoshop/Camera Raw, clicking, typing, scrolling, or taking screenshots — IMMEDIATELY call desktop_task(goal=\"...\") containing EVERY SINGLE STEP verbatim.\n\
+(4) STRICT HONESTY & BARGE-IN: After any tool returns, report ONLY what is confirmed in the tool's report. If the user interrupts mid-task with a new question, immediately drop the old task and answer the new question concisely.";
 
 #[derive(Clone)]
 pub(in crate::models) struct Live {
     motor: super::MotorMode,
     transport: Transport,
+    web_transport: Option<Transport>,
     model: String,
     pool: Arc<LivePool>,
     executor: Option<Arc<chat::Chat>>,
@@ -130,9 +132,20 @@ impl Live {
         } else {
             None
         };
+        let web_transport = if real_google_live {
+            Transport::new(
+                "https://generativelanguage.googleapis.com/v1beta",
+                key,
+                "x-goog-api-key",
+            )
+            .ok()
+        } else {
+            None
+        };
         Ok(Self {
             motor,
             transport,
+            web_transport,
             model: format!("models/{}", model.trim_start_matches("models/")),
             pool: Arc::default(),
             executor,
@@ -316,7 +329,10 @@ impl Live {
                     if invalidated {
                         ready_frame = None;
                     }
-                    if session.pending_skydive.is_some() || session.pending_agent.is_some() {
+                    if session.pending_skydive.is_some()
+                        || session.pending_agent.is_some()
+                        || session.pending_web_search.is_some()
+                    {
                         break;
                     }
                     if open
@@ -382,6 +398,88 @@ impl Live {
                 break;
             }
 
+            if let Some((call_id, query)) = session.pending_web_search.take()
+                && let Destination::Brain(events) = &destination
+            {
+                session.task_seq += 1;
+                let outcome = self
+                    .execute_web_search(
+                        &ctx,
+                        session.task_seq,
+                        &call_id,
+                        &query,
+                        &mut input,
+                        &mut open,
+                        &mut socket,
+                        events,
+                        &mut session.resumption_handle,
+                        session.noise_floor_rms,
+                    )
+                    .await?;
+                match outcome {
+                    skydive::TaskOutcome::Cancelled => {
+                        if !open || ctx.cancellation_token.is_cancelled() {
+                            return Ok(());
+                        }
+                    }
+                    skydive::TaskOutcome::VoiceInterrupted {
+                        pre_roll,
+                        socket_closed,
+                    } => {
+                        socket = self
+                            .resume_after_busy_barge_in(
+                                &ctx,
+                                real_gemini,
+                                is_brain,
+                                socket,
+                                socket_closed,
+                                &call_id,
+                                "web_search",
+                                pre_roll,
+                                events,
+                                &mut session,
+                            )
+                            .await?;
+                    }
+                    skydive::TaskOutcome::Completed {
+                        report,
+                        socket_closed,
+                        ..
+                    } => {
+                        let sent_existing = if socket_closed {
+                            false
+                        } else {
+                            send(
+                                &mut socket,
+                                json!({"toolResponse":{"functionResponses":[{
+                                    "id": call_id,
+                                    "name": "web_search",
+                                    "response": {
+                                        "result": {
+                                            "status": "completed",
+                                            "answer": report,
+                                        }
+                                    }
+                                }]}}),
+                            )
+                            .await
+                            .is_ok()
+                        };
+                        if !sent_existing {
+                            socket = self
+                                .acquire_socket(&ctx.session_id, real_gemini, is_brain)
+                                .await?;
+                            let prompt = format!(
+                                "Web-Suche fertig. Ergebnis: {report}. Antworte dem Nutzer jetzt kurz, klar und natürlich per Sprache auf Deutsch ohne weitere Tools aufzurufen."
+                            );
+                            send(&mut socket, json!({"realtimeInput":{"text":prompt}})).await?;
+                        }
+                        session.awaiting_turn = true;
+                    }
+                }
+                continue;
+            }
+
             if let Some(pending) = session.pending_agent.take()
                 && let Destination::Brain(events) = &destination
             {
@@ -400,6 +498,7 @@ impl Live {
                     events,
                     &self.pool,
                     &mut session.resumption_handle,
+                    session.noise_floor_rms,
                 )
                 .await?;
                 match outcome {
@@ -407,6 +506,25 @@ impl Live {
                         if !open || ctx.cancellation_token.is_cancelled() {
                             return Ok(());
                         }
+                    }
+                    skydive::TaskOutcome::VoiceInterrupted {
+                        pre_roll,
+                        socket_closed,
+                    } => {
+                        socket = self
+                            .resume_after_busy_barge_in(
+                                &ctx,
+                                real_gemini,
+                                is_brain,
+                                socket,
+                                socket_closed,
+                                &pending.call_id,
+                                &pending.tool_name,
+                                pre_roll,
+                                events,
+                                &mut session,
+                            )
+                            .await?;
                     }
                     skydive::TaskOutcome::Completed {
                         report,
@@ -467,6 +585,7 @@ impl Live {
                     &mut session.last_observation,
                     &self.pool,
                     &mut session.resumption_handle,
+                    session.noise_floor_rms,
                 )
                 .await?;
                 match outcome {
@@ -474,6 +593,25 @@ impl Live {
                         if !open || ctx.cancellation_token.is_cancelled() {
                             return Ok(());
                         }
+                    }
+                    skydive::TaskOutcome::VoiceInterrupted {
+                        pre_roll,
+                        socket_closed,
+                    } => {
+                        socket = self
+                            .resume_after_busy_barge_in(
+                                &ctx,
+                                real_gemini,
+                                is_brain,
+                                socket,
+                                socket_closed,
+                                &live_call_id,
+                                "desktop_task",
+                                pre_roll,
+                                events,
+                                &mut session,
+                            )
+                            .await?;
                     }
                     skydive::TaskOutcome::Completed {
                         report,
@@ -617,8 +755,221 @@ impl Live {
                 }
                 _ = tokio::time::sleep_until(next_frame),
                     if open && session.encoding.is_empty() && ready_frame.is_none() && session.latest.is_some() => {}
+                // Keep persistent duplex Gemini Live sessions alive across idle listening intervals
+                // without hitting Owner's 60s model_timeout!
+                _ = tokio::time::sleep(Duration::from_secs(18)),
+                    if real_gemini && is_brain && open && !session.awaiting_turn => {
+                    if let Destination::Brain(events) = &destination {
+                        let _ = events.emit(BrainEvent::TextDelta(String::new())).await;
+                    }
+                }
             }
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn resume_after_busy_barge_in(
+        &self,
+        ctx: &Ctx,
+        real_gemini: bool,
+        is_brain: bool,
+        mut socket: Socket,
+        socket_closed: bool,
+        call_id: &str,
+        tool_name: &str,
+        pre_roll: Vec<Vec<i16>>,
+        events: &Events<BrainEvent>,
+        session: &mut Session,
+    ) -> Result<Socket, ModelError> {
+        crate::session_log::record(
+            "gemini_live_busy_voice_barge_in",
+            json!({
+                "tool": tool_name,
+                "pre_roll_chunks": pre_roll.len(),
+                "socket_closed": socket_closed,
+            }),
+        );
+        let cancel_ok = if socket_closed {
+            false
+        } else {
+            send(
+                &mut socket,
+                json!({"toolResponse":{"functionResponses":[{
+                    "id": call_id,
+                    "name": tool_name,
+                    "response": {
+                        "result": {
+                            "status": "cancelled_by_user_voice",
+                            "note": "User started speaking a new question or interruption. Stop waiting on the previous tool and immediately listen and respond to what the user is saying right now."
+                        }
+                    }
+                }]}}),
+            )
+            .await
+            .is_ok()
+        };
+        if !cancel_ok {
+            socket = self
+                .acquire_socket(&ctx.session_id, real_gemini, is_brain)
+                .await?;
+        }
+        let _ = events.emit(BrainEvent::Interrupted).await;
+        session.utterance_ended = false;
+        session.utterance_ended_at = None;
+        session.voiced_packets = 6;
+        session.quiet_packets = 0;
+        session.audio_out_samples = 0;
+        session.output_transcript.clear();
+        session.interrupted = false;
+        for chunk in pre_roll {
+            session.audio = true;
+            let bytes: Vec<_> = chunk.iter().flat_map(|s| s.to_le_bytes()).collect();
+            let _ = send(
+                &mut socket,
+                json!({"realtimeInput":{"audio":{"mimeType":"audio/pcm;rate=16000","data":STANDARD.encode(bytes)}}}),
+            )
+            .await;
+        }
+        session.awaiting_turn = true;
+        Ok(socket)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn execute_web_search(
+        &self,
+        ctx: &Ctx,
+        task_seq: u64,
+        call_id: &str,
+        query: &str,
+        input: &mut Input<BrainInput>,
+        open: &mut bool,
+        socket: &mut Socket,
+        events: &Events<BrainEvent>,
+        resumption_handle: &mut Option<String>,
+        noise_floor_rms: f64,
+    ) -> Result<skydive::TaskOutcome, ModelError> {
+        let started = Instant::now();
+        crate::session_log::record(
+            "web_search_start",
+            json!({
+                "task_seq": task_seq,
+                "live_call_id": call_id,
+                "query": query,
+            }),
+        );
+        let _ = events.emit(BrainEvent::TextDelta(String::new())).await;
+
+        let Some(transport) = self.web_transport.clone() else {
+            return Ok(skydive::TaskOutcome::Completed {
+                report: "Web-Suche ist im aktuellen Modus nicht verfügbar.".into(),
+                steps: 0,
+                socket_closed: false,
+            });
+        };
+
+        let query_owned = query.to_owned();
+        let search_fut = async move {
+            let prompt = format!(
+                "Beantworte die folgende Frage mithilfe der aktuellen Google-Suche kurz, direkt und mit konkreten Zahlen/Preisen in 2 bis 3 klaren gesprochenen Sätzen auf Deutsch (keine Markdown-Sternchen, keine langen Listen): {query_owned}"
+            );
+            for (model, with_thinking_zero) in [
+                ("gemini-4-helium", true),
+                ("gemini-2.5-flash", true),
+                ("gemini-2.5-flash", false),
+            ] {
+                let mut body = json!({
+                    "contents": [{"parts": [{"text": prompt}]}],
+                    "tools": [{"google_search": {}}],
+                });
+                if with_thinking_zero {
+                    body["generationConfig"] = json!({"thinkingConfig": {"thinkingBudget": 0}});
+                }
+                let path = format!("/models/{model}:generateContent");
+                let req = transport.post(&path).json(&body);
+                if let Ok(mut records) = super::transport::Records::send(req).await
+                    && let Ok(Some(val)) = records.next().await
+                    && let Some(parts) = val["candidates"][0]["content"]["parts"].as_array()
+                {
+                    let text: String = parts
+                        .iter()
+                        .filter(|p| p["thought"] != true)
+                        .filter_map(|p| p["text"].as_str())
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    let trimmed = text.trim();
+                    if !trimmed.is_empty() {
+                        return Ok::<String, String>(trimmed.to_owned());
+                    }
+                }
+            }
+            Err("Aktuelle Web-Suche hat kein Ergebnis geliefert.".into())
+        };
+        tokio::pin!(search_fut);
+
+        let mut busy_voice = skydive::BusyVoiceDetector::for_background_wait(noise_floor_rms);
+        let timeout_at = Instant::now() + Duration::from_secs(12);
+        let mut socket_closed = false;
+
+        let result = loop {
+            tokio::select! {
+                biased;
+                _ = ctx.cancellation_token.cancelled() => {
+                    return Ok(skydive::TaskOutcome::Cancelled);
+                }
+                _ = tokio::time::sleep_until(timeout_at) => {
+                    break Err("Web-Suche Zeitüberschreitung (12 Sekunden).".to_owned());
+                }
+                res = &mut search_fut => break res,
+                item = input.next(), if *open => match item {
+                    None => {
+                        *open = false;
+                        return Ok(skydive::TaskOutcome::Cancelled);
+                    }
+                    Some(BrainInput::Audio(pcm)) => {
+                        if let Some(pre_roll) = busy_voice.push(pcm) {
+                            return Ok(skydive::TaskOutcome::VoiceInterrupted {
+                                pre_roll,
+                                socket_closed,
+                            });
+                        }
+                    }
+                    Some(_) => {}
+                },
+                live_msg = receive(socket), if !socket_closed => match live_msg {
+                    Ok(Some(value)) => {
+                        if let Some(h) = value["sessionResumptionUpdate"]["newHandle"].as_str()
+                            && value["sessionResumptionUpdate"]["resumable"] == true
+                            && !h.is_empty()
+                        {
+                            *resumption_handle = Some(h.to_owned());
+                            self.pool.save_handle(&ctx.session_id, h).await;
+                        }
+                    }
+                    Ok(None) | Err(_) => socket_closed = true,
+                }
+            }
+        };
+
+        let elapsed_ms = started.elapsed().as_millis();
+        let (ok, report) = match result {
+            Ok(ans) => (true, ans),
+            Err(err) => (false, err),
+        };
+        crate::session_log::record(
+            "web_search_complete",
+            json!({
+                "task_seq": task_seq,
+                "elapsed_ms": elapsed_ms,
+                "ok": ok,
+                "socket_closed": socket_closed,
+                "reply": report.chars().take(360).collect::<String>(),
+            }),
+        );
+        Ok(skydive::TaskOutcome::Completed {
+            report,
+            steps: 1,
+            socket_closed,
+        })
     }
 }
 
@@ -732,7 +1083,9 @@ struct Session {
     voiced_packets: usize,
     quiet_packets: usize,
     noise_floor_rms: f64,
+    idle_pre_roll: VecDeque<Vec<i16>>,
     utterance_ended: bool,
+    utterance_ended_at: Option<Instant>,
     audio_out_samples: usize,
     output_transcript: String,
     encoding: FuturesUnordered<BoxFuture<'static, EncodedFrame>>,
@@ -741,6 +1094,7 @@ struct Session {
     last_observation: Option<(crate::desktop::Observation, u64)>,
     pending_skydive: Option<(String, String)>,
     pending_agent: Option<PendingAgentCall>,
+    pending_web_search: Option<(String, String)>,
     task_seq: u64,
     deferred_tools: VecDeque<(String, ResultMsg)>,
     scene: tools::Scene,
@@ -932,46 +1286,79 @@ impl Session {
                     // If the user merely paused mid-sentence (utterance_ended == true) and
                     // continues speaking BEFORE Gemini starts talking, resume streaming seamlessly
                     // WITHOUT emitting BrainEvent::Interrupted (which would bump scene_revision!).
+                    // Also auto-unlock after 4s of silence so the mic can NEVER stay stuck muted.
                     if self.utterance_ended {
-                        let voice_thresh = (self.noise_floor_rms * 2.5).max(260.0);
-                        let resumed = pcm.chunks(320).any(|sub| {
-                            let rms = (sub.iter().map(|&s| f64::from(s).powi(2)).sum::<f64>()
-                                / sub.len().max(1) as f64)
-                                .sqrt();
-                            rms >= voice_thresh
-                        });
+                        let timed_out = self
+                            .utterance_ended_at
+                            .is_some_and(|t| t.elapsed() > Duration::from_secs(4));
+                        let voice_thresh = (self.noise_floor_rms * 2.2).max(155.0);
+                        let resumed = timed_out
+                            || pcm.chunks(320).any(|sub| {
+                                let rms = (sub.iter().map(|&s| f64::from(s).powi(2)).sum::<f64>()
+                                    / sub.len().max(1) as f64)
+                                    .sqrt();
+                                rms >= voice_thresh
+                            });
                         if resumed {
                             self.utterance_ended = false;
+                            self.utterance_ended_at = None;
                             self.quiet_packets = 0;
+                            if timed_out {
+                                self.voiced_packets = 0;
+                            }
                         } else {
                             return Ok(());
                         }
                     }
+                    let mut newly_voiced = false;
+                    let was_idle = !self.audio && self.voiced_packets == 0;
                     for sub in pcm.chunks(320) {
                         let rms = (sub.iter().map(|&s| f64::from(s).powi(2)).sum::<f64>()
                             / sub.len().max(1) as f64)
                             .sqrt();
                         if self.noise_floor_rms == 0.0 {
-                            self.noise_floor_rms = rms.clamp(80.0, 450.0);
+                            self.noise_floor_rms = rms.clamp(60.0, 420.0);
                         }
-                        let voice_thresh = (self.noise_floor_rms * 2.1).max(200.0);
+                        let voice_thresh = (self.noise_floor_rms * 2.0).max(125.0);
                         if rms >= voice_thresh {
                             self.voiced_packets += 1;
                             self.quiet_packets = 0;
+                            newly_voiced = true;
                         } else {
                             self.noise_floor_rms =
-                                (0.94 * self.noise_floor_rms + 0.06 * rms).clamp(60.0, 500.0);
+                                (0.94 * self.noise_floor_rms + 0.06 * rms).clamp(60.0, 450.0);
                             if self.voiced_packets > 0 {
                                 self.quiet_packets += 1;
                             }
                         }
                     }
-                    // After >= 100ms of speech (5 * 20ms windows) followed by ~400ms of silence
-                    // (20 * 20ms windows), flush end-of-utterance so natural mid-sentence clause
-                    // pauses (~200-350ms) never chop German sentences in half!
-                    if self.voiced_packets >= 5 && self.quiet_packets >= 20 {
+                    // On a persistent hot WebSocket, buffer 300ms of quiet room audio locally
+                    // instead of streaming pure silence (zero idle token burn, instant 20ms start!).
+                    if was_idle && !newly_voiced {
+                        if self.idle_pre_roll.len() >= 8 {
+                            self.idle_pre_roll.pop_front();
+                        }
+                        self.idle_pre_roll.push_back(pcm);
+                        return Ok(());
+                    }
+                    if was_idle && newly_voiced && !self.idle_pre_roll.is_empty() {
+                        for pre in self.idle_pre_roll.drain(..) {
+                            self.audio = true;
+                            let bytes: Vec<_> = pre.iter().flat_map(|s| s.to_le_bytes()).collect();
+                            send(
+                                socket,
+                                json!({"realtimeInput":{"audio":{"mimeType":"audio/pcm;rate=16000","data":STANDARD.encode(bytes)}}}),
+                            )
+                            .await?;
+                        }
+                    }
+                    // After >= 100ms of speech (5 * 20ms windows) followed by ~320ms of silence
+                    // (16 * 20ms windows), flush end-of-utterance for fast, natural German turn-taking!
+                    if self.voiced_packets >= 5 && self.quiet_packets >= 16 {
                         self.utterance_ended = true;
+                        self.utterance_ended_at = Some(Instant::now());
                         self.audio = false;
+                        self.idle_pre_roll.clear();
                         crate::session_log::record(
                             "gemini_live_audio_stream_end",
                             json!({
@@ -1051,7 +1438,8 @@ impl Session {
                 || (self.pending.is_empty()
                     && self.deferred_tools.is_empty()
                     && self.pending_skydive.is_none()
-                    && self.pending_agent.is_none()))
+                    && self.pending_agent.is_none()
+                    && self.pending_web_search.is_none()))
         {
             self.awaiting_turn = false;
         }
@@ -1108,13 +1496,14 @@ impl Session {
             && calls.iter().any(|c| {
                 matches!(
                     c["name"].as_str(),
-                    Some("desktop_task" | "run_agent" | "ask_antigravity")
+                    Some("web_search" | "desktop_task" | "run_agent" | "ask_antigravity")
                 )
             })
         {
             let mut goals = Vec::new();
             let mut primary_desktop_id = None;
             let mut primary_agent: Option<PendingAgentCall> = None;
+            let mut primary_web_search: Option<(String, String)> = None;
             let mut extra_responses = Vec::new();
             for c in calls {
                 let id = c["id"].as_str().unwrap_or_default();
@@ -1124,7 +1513,34 @@ impl Session {
                         "Live tool call requires a nonempty string id and name".into(),
                     ));
                 }
-                if matches!(name, "run_agent" | "ask_antigravity") {
+                if name == "web_search" {
+                    let query = c
+                        .get("args")
+                        .and_then(|a| a.get("query").or_else(|| a.get("q")))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    if let Some(q) = query {
+                        if primary_web_search.is_none()
+                            && primary_agent.is_none()
+                            && primary_desktop_id.is_none()
+                        {
+                            primary_web_search = Some((id.to_owned(), q.to_owned()));
+                        } else {
+                            extra_responses.push(json!({
+                                "id": id,
+                                "name": name,
+                                "response": { "result": { "status": "queued_after_primary" } }
+                            }));
+                        }
+                    } else {
+                        extra_responses.push(json!({
+                            "id": id,
+                            "name": name,
+                            "response": { "error": "web_search requires a nonempty string 'query'" }
+                        }));
+                    }
+                } else if matches!(name, "run_agent" | "ask_antigravity") {
                     let args = c.get("args");
                     let prompt = args
                         .and_then(|a| a.get("prompt").or_else(|| a.get("query")))
@@ -1146,7 +1562,7 @@ impl Session {
                         .and_then(Value::as_str)
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
-                        .unwrap_or("deep");
+                        .unwrap_or("quick");
                     let cwd = args
                         .and_then(|a| a.get("cwd"))
                         .and_then(Value::as_str)
@@ -1154,7 +1570,10 @@ impl Session {
                         .filter(|s| !s.is_empty())
                         .map(str::to_owned);
                     if let Some(prompt) = prompt {
-                        if primary_agent.is_none() && primary_desktop_id.is_none() {
+                        if primary_web_search.is_none()
+                            && primary_agent.is_none()
+                            && primary_desktop_id.is_none()
+                        {
                             primary_agent = Some(PendingAgentCall {
                                 call_id: id.to_owned(),
                                 tool_name: name.to_owned(),
@@ -1185,11 +1604,11 @@ impl Session {
                         .map(str::trim)
                         .filter(|s| !s.is_empty());
                     if let Some(g) = g {
-                        if primary_agent.is_some() {
+                        if primary_agent.is_some() || primary_web_search.is_some() {
                             extra_responses.push(json!({
                                 "id": id,
                                 "name": name,
-                                "response": { "result": { "status": "skipped_during_agent_task" } }
+                                "response": { "result": { "status": "skipped_during_primary_task" } }
                             }));
                         } else {
                             goals.push(g.to_owned());
@@ -1225,7 +1644,13 @@ impl Session {
                 )
                 .await?;
             }
-            if let Some(pending) = primary_agent {
+            if let Some((wid, query)) = primary_web_search {
+                crate::session_log::record(
+                    "gemini_live_tool_call",
+                    json!({ "id": wid, "name": "web_search", "args": { "query": query } }),
+                );
+                self.pending_web_search = Some((wid, query));
+            } else if let Some(pending) = primary_agent {
                 crate::session_log::record(
                     "gemini_live_tool_call",
                     json!({
@@ -1443,7 +1868,8 @@ impl Session {
                     || (self.pending.is_empty()
                         && self.deferred_tools.is_empty()
                         && self.pending_skydive.is_none()
-                        && self.pending_agent.is_none()))
+                        && self.pending_agent.is_none()
+                        && self.pending_web_search.is_none()))
             {
                 if self.real_gemini {
                     crate::session_log::record(
@@ -1458,10 +1884,19 @@ impl Session {
                     );
                     self.audio_out_samples = 0;
                     self.utterance_ended = false;
+                    self.utterance_ended_at = None;
                     self.voiced_packets = 0;
                     self.quiet_packets = 0;
+                    self.audio = false;
+                    self.idle_pre_roll.clear();
+                    self.awaiting_turn = false;
+                    // Keep the hot Gemini Live WebSocket open continuously across voice turns
+                    // (0 ms reconnect delay, zero SpeechOnset gap — just like a live phone call!).
+                    // Emit empty TextDelta to refresh Owner's turn deadline cleanly.
+                    events.emit(BrainEvent::TextDelta(String::new())).await?;
+                } else {
+                    events.emit(BrainEvent::Finished).await?;
                 }
-                events.emit(BrainEvent::Finished).await?;
             }
         }
         Ok(invalidated)
