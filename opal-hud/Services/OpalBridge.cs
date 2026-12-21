@@ -38,7 +38,11 @@ public sealed class OpalBridge : IDisposable
     {
         string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        _exePath = Path.Combine(localAppData, "DeskDive", "bin", "deskdive.exe");
+        string localEngine = Path.Combine(localAppData, "DeskDive", "bin", "deskdive.exe");
+        string bundledEngine = Path.Combine(AppContext.BaseDirectory, "deskdive.exe");
+        _exePath = File.Exists(localEngine)
+            ? localEngine
+            : (File.Exists(bundledEngine) ? bundledEngine : localEngine);
         _configPath = Path.Combine(home, ".config", "deskdive", "config.toml");
         _sessionLogPath = Path.Combine(home, ".config", "deskdive", "logs", "session.jsonl");
     }

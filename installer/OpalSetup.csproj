@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <PublishSingleFile>true</PublishSingleFile>
+    <SelfContained>true</SelfContained>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <AssemblyName>Opal-Setup</AssemblyName>
+    <Product>Opal Setup for Windows 11</Product>
+    <Company>Opal Bridge (opalbridge.ch)</Company>
+    <Authors>Simon Eggert &amp; @lymvista (DeskDive Core)</Authors>
+    <Copyright>Copyright (c) 2026 Opal Bridge &amp; @lymvista · MIT OR Apache-2.0</Copyright>
+    <Version>1.4.6</Version>
+    <AssemblyVersion>1.4.6.0</AssemblyVersion>
+    <FileVersion>1.4.6.0</FileVersion>
+    <RepositoryUrl>https://github.com/simoneggert16-png/opal</RepositoryUrl>
+    <ApplicationIcon Condition="Exists('opal.ico')">opal.ico</ApplicationIcon>
+    <Description>Verified Windows 11 Self-Contained Installer for Opal Liquid Glass Dynamic Island &amp; DeskDive Rust Core.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="payload.zip" Condition="Exists('payload.zip')" />
+  </ItemGroup>
+</Project>

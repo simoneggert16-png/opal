@@ -5,13 +5,21 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Optional GitHub release tag to attach signed binaries to (e.g. v1.4.6)'
+        required: false
+        default: ''
 
 permissions:
   contents: write
 
 jobs:
-  build-and-sign:
+  build-unsigned:
     runs-on: windows-latest
+    env:
+      SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+      SIGNPATH_ORGANIZATION_ID: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
     steps:
       - name: Checkout Opal repository
         uses: actions/checkout@v4
@@ -30,28 +38,51 @@ jobs:
 
       - name: Publish Opal .NET 10 HUD
         working-directory: opal-hud
-        run: dotnet publish -c Release -r win-x64 --self-contained true -o ../publish_hud
+        run: dotnet publish -c Release -r win-x64 --self-contained true -o ../stage/Opal
 
-      - name: Generate SHA-256 Checksum Manifest
+      - name: Stage payload and build Opal-Setup.exe
         shell: pwsh
         run: |
-          Get-ChildItem publish_hud/*.exe | ForEach-Object {
+          New-Item -ItemType Directory -Force -Path stage/DeskDive | Out-Null
+          Copy-Item deskdive-core/target/release/deskdive.exe stage/DeskDive/deskdive.exe -Force
+          Compress-Archive -Path stage/Opal, stage/DeskDive -DestinationPath installer/payload.zip -CompressionLevel Optimal -Force
+          dotnet publish installer/OpalSetup.csproj -c Release -r win-x64 --self-contained true -o dist/unsigned
+          Copy-Item deskdive-core/target/release/deskdive.exe dist/unsigned/deskdive.exe -Force
+          Copy-Item stage/Opal/Opal.exe dist/unsigned/Opal.exe -Force
+          Get-ChildItem dist/unsigned/*.exe | ForEach-Object {
             $h = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
-            "$h  $($_.Name)" | Add-Content -Path publish_hud/SHA256SUMS.txt
+            "$h  $($_.Name)" | Add-Content -Path dist/unsigned/SHA256SUMS.txt
           }
 
-      # SignPath Foundation free Authenticode code-signing for MIT / Apache-2.0 open-source projects
-      # Once SignPath project 'opal' is approved at https://app.signpath.io, set SIGNPATH_API_TOKEN in repo secrets.
-      - name: Submit to SignPath Foundation for Trusted Windows Authenticode Signing
-        if: ${{ env.SIGNPATH_API_TOKEN != '' }}
-        uses: SignPath/github-action-submit-signing-request@v1
-        env:
-          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+      - name: Upload unsigned build artifact
+        id: upload-unsigned
+        uses: actions/upload-artifact@v4
         with:
-          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
-          organization-id: ${{ secrets.SIGNPATH_ORG_ID }}
+          name: opal-unsigned
+          path: |
+            dist/unsigned/Opal-Setup.exe
+            dist/unsigned/Opal.exe
+            dist/unsigned/deskdive.exe
+            dist/unsigned/SHA256SUMS.txt
+
+      # SignPath Foundation free Authenticode code-signing for MIT / Apache-2.0 open-source projects.
+      # Once SignPath project 'opal' is approved at https://signpath.org/open-source, set repository secrets:
+      #   SIGNPATH_API_TOKEN & SIGNPATH_ORGANIZATION_ID
+      - name: Submit to SignPath Foundation for Trusted Authenticode Signing
+        if: ${{ env.SIGNPATH_API_TOKEN != '' && env.SIGNPATH_ORGANIZATION_ID != '' }}
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: '${{ env.SIGNPATH_API_TOKEN }}'
+          organization-id: '${{ env.SIGNPATH_ORGANIZATION_ID }}'
           project-slug: 'opal'
           signing-policy-slug: 'release-signing'
-          github-artifact-id: 'opal-unsigned'
+          github-artifact-id: '${{ steps.upload-unsigned.outputs.artifact-id }}'
           wait-for-completion: true
-          output-artifact-directory: 'signed'
+          output-artifact-directory: 'dist/signed'
+
+      - name: Upload signed artifact
+        if: ${{ env.SIGNPATH_API_TOKEN != '' && env.SIGNPATH_ORGANIZATION_ID != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: opal-signed
+          path: dist/signed/

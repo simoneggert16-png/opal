@@ -67,7 +67,11 @@ opal/
 ## Quickstart (Windows 11)
 
 ### Option A — For Everyone (30-Second 1-Click Installer, Zero Terminal)
-1. Download **`Opal-Setup.exe`** from [**GitHub Releases**](https://github.com/simoneggert16-png/opal/releases/latest) and open it.
+1. Download **`Opal-Setup.exe`** from [**GitHub Releases**](https://github.com/simoneggert16-png/opal/releases/latest) and open it (supports silent unattended install via `Opal-Setup.exe /S` and clean uninstall via Windows Installed Apps).
+   - Or install in one line via PowerShell (verifies SHA-256 directly from GitHub Releases):
+     ```powershell
+     irm https://opalbridge.ch/install.ps1 | iex
+     ```
 2. The **Opal Setup** popup opens automatically: choose **`$0.00` Free Local Mode** or paste a free Google AI Studio key for real-time Gemini Live voice.
 3. Click **Finish & Start Opal** — the Dynamic Island glides to the top of your screen, ready to clean up messy `Downloads`, type PDF bills into spreadsheets, summarize lecture slides, and control Spotify while auto-hiding in fullscreen games.
 
@@ -99,6 +103,16 @@ Add `deskdive` to Claude Code, Cursor, OpenAI Codex, or Antigravity (`mcp-plugin
 - **`Ctrl + Shift + Space`** — Show or hide the Dynamic Island
 - **`Move Physical Mouse`** or **`2× Escape`** — Instant `10.74 ms` human cursor takeover
 - **`%LOCALAPPDATA%\Opal\inbox.txt`** — Write `!start`, `!stop`, `!expand 5`, `!collapse`, or any plain-text task command to automate Opal without opening a window
+
+---
+
+## Code Signing Policy
+
+Free code signing is provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/) (pending OSS approval / active once enabled in [`.github/workflows/authenticode-signpath.yml`](./.github/workflows/authenticode-signpath.yml)).
+
+- **Committers & Reviewers:** Maintainers with write access to `simoneggert16-png/opal` (currently `@simoneggert16-png`), all protected with mandatory GitHub 2FA.
+- **Approvers:** Only tagged releases built cleanly on GitHub-hosted `windows-latest` runners from public source are submitted for signing after manual review.
+- **Privacy:** Opal sends zero telemetry or user data to the maintainers. All desktop automation runs locally (`deskdive mcp` / local Ollama `$0` mode); optional BYOK Gemini Live audio goes directly from the user's machine to Google's API using the user's own key.
 
 ---
 
