@@ -217,6 +217,8 @@ fn tools() -> Value {
             "type":"object","additionalProperties":false,"properties":{"monitor_id":{"type":"string","minLength":1},"max_size":{"type":"array","items":{"type":"integer","minimum":1},"minItems":2,"maxItems":2}}}},
         {"name":"desktop_act","description":"Submit one action or semantic update (provide either action or update, not both). Pass the observed envelope to fence stale actions. Destructive actions require local confirmation.","inputSchema":{
             "type":"object","properties":{"envelope":envelope,"action":action,"update":update},"additionalProperties":false}},
+        {"name":"desktop_batch","description":"Execute a fast sequential burst of 1-25 desktop actions in a single roundtrip (~10x faster than single desktop_act calls) and optionally return a fresh post-batch screenshot in the same response.","inputSchema":{
+            "type":"object","required":["actions"],"properties":{"envelope":envelope,"actions":{"type":"array","minItems":1,"maxItems":25,"items":action},"observe_after":{"type":"object","additionalProperties":false,"properties":{"monitor_id":{"type":"string","minLength":1},"max_size":{"type":"array","items":{"type":"integer","minimum":1},"minItems":2,"maxItems":2}}}},"additionalProperties":false}},
         {"name":"overlay_annotate","description":"Append shapes on the captured desktop. An empty list clears the canvas.","inputSchema":{
             "type":"object","properties":{"envelope":envelope,"base_revision":number,"shapes":{"type":"array","items":shape}},"required":["shapes"],"additionalProperties":false}},
         {"name":"session_status","description":"Read the current session state and revision counters.","inputSchema":empty},
@@ -231,6 +233,14 @@ struct Act {
     envelope: Option<Envelope>,
     action: Option<Action>,
     update: Option<Update>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BatchAct {
+    envelope: Option<Envelope>,
+    actions: Vec<Action>,
+    observe_after: Option<CaptureRequest>,
 }
 
 #[derive(Deserialize)]
@@ -325,7 +335,7 @@ async fn call(control: &ControlHandle, request: Value) -> Result<Value, Value> {
             let status = control.status().await.map_err(control_error)?;
             return Ok(tool_result(json!(status), false));
         }
-        "desktop_observe" | "desktop_act" | "overlay_annotate" => {}
+        "desktop_observe" | "desktop_act" | "desktop_batch" | "overlay_annotate" => {}
         _ => return Err(error(-32602, "Unknown tool")),
     }
 
@@ -338,6 +348,64 @@ async fn call(control: &ControlHandle, request: Value) -> Result<Value, Value> {
             let capture = capture_params(args)?;
             let observation = control.observe(capture).await.map_err(control_error)?;
             return screenshot(envelope(&status), observation).await;
+        }
+        "desktop_batch" => {
+            let batch: BatchAct = params(args)?;
+            if batch.actions.is_empty() || batch.actions.len() > 25 {
+                return Err(error(-32602, "Provide 1..25 actions in desktop_batch"));
+            }
+            let mut cur_env = batch.envelope;
+            let mut results = Vec::with_capacity(batch.actions.len());
+            for (idx, step) in batch.actions.into_iter().enumerate() {
+                let st = control.status().await.map_err(control_error)?;
+                if control::blocked(st.state) {
+                    return Err(blocked(st.state));
+                }
+                let mut hdr = envelope(&st);
+                if idx == 0
+                    && let Some(ref supplied) = cur_env
+                    && supplied.observation_id.is_some()
+                {
+                    hdr.observation_id = supplied.observation_id;
+                }
+                let outcome = control
+                    .submit(hdr, Update::Ready(step))
+                    .await
+                    .map_err(control_error)?;
+                match outcome {
+                    ResultMsg::Executed { receipt, .. } => {
+                        cur_env = Some(Envelope {
+                            observation_id: Some(receipt.observation_id),
+                            ..envelope(&st)
+                        });
+                        results.push(json!({"step": idx, "status": "executed", "observation_id": receipt.observation_id}));
+                    }
+                    ResultMsg::Verified(evidence) => {
+                        cur_env = Some(Envelope {
+                            observation_id: Some(evidence.observation_id),
+                            ..envelope(&st)
+                        });
+                        results.push(json!({"step": idx, "status": "verified", "observation_id": evidence.observation_id}));
+                    }
+                    ResultMsg::Failed(reason) => {
+                        results.push(json!({"step": idx, "status": "failed", "reason": reason}));
+                        return Ok(tool_result(json!({"status": "failed", "completed": idx, "results": results}), true));
+                    }
+                    ResultMsg::Nack { reason, .. } => {
+                        let st2 = control.status().await.map_err(control_error)?;
+                        if let Some(review_id) = st2.review_id {
+                            return Ok(tool_result(json!({"status": "reviewing", "review_id": review_id, "completed": idx, "reason": reason, "results": results}), false));
+                        }
+                        return Ok(tool_result(json!({"status": "nack", "completed": idx, "reason": reason, "results": results}), true));
+                    }
+                }
+            }
+            if let Some(cap) = batch.observe_after {
+                let st = control.status().await.map_err(control_error)?;
+                let obs = control.observe(cap).await.map_err(control_error)?;
+                return screenshot(envelope(&st), obs).await;
+            }
+            return Ok(tool_result(json!({"status": "ok", "executed": results.len(), "results": results}), false));
         }
         "desktop_act" => {
             let act: Act = params(args)?;

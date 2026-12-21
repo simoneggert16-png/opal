@@ -27,6 +27,8 @@ public partial class MainWindow : Window
     private readonly AntigravityMonitor _agMonitor = new();
     private readonly FullscreenWatcher _fullscreenWatcher = new();
     private readonly OpalBridge _voice = new();
+    private readonly VirtualScreenService _virtualScreen = new();
+    private VirtualScreenWindow? _virtualScreenWin;
     private readonly LiquidBackdropSampler _backdropSampler = new();
     private MouseButtonHook? _mouseHook;
 
@@ -141,6 +143,7 @@ public partial class MainWindow : Window
 
         PositionTopCenter();
         UpdateClockTexts();
+        RefreshWorkspaceModeUi();
         RefreshLiquidBackdrop(force: true);
         CompositionTarget.Rendering += OnRenderFrame;
         _localTimer.Start();
@@ -327,6 +330,8 @@ public partial class MainWindow : Window
         _hwndSource?.RemoveHook(WndProc);
         _mouseHook?.Dispose(); _mouseHook = null;
         _voice.Dispose();
+        _virtualScreenWin?.Close();
+        _virtualScreen.Dispose();
         _backdropSampler.Dispose();
     }
 
@@ -912,6 +917,56 @@ public partial class MainWindow : Window
     }
 
     private void OnVoiceToggleClick(object sender, RoutedEventArgs e) { e.Handled = true; if (!_showcaseMode) ForceToggleVoiceFromButton(); }
+
+    public bool IsVirtualScreenMode => _virtualScreen.IsVirtualMode;
+
+    public void SetVirtualScreenMode(bool enabled)
+    {
+        _virtualScreen.SetVirtualMode(enabled);
+        RefreshWorkspaceModeUi();
+    }
+
+    public void ToggleVirtualScreenPreview()
+    {
+        if (_virtualScreenWin is null || !_virtualScreenWin.IsLoaded)
+        {
+            _virtualScreenWin = new VirtualScreenWindow(_virtualScreen);
+            _virtualScreenWin.Closed += (_, _) => _virtualScreenWin = null;
+        }
+        if (_virtualScreenWin.IsVisible) _virtualScreenWin.Hide();
+        else { _virtualScreenWin.Show(); _virtualScreenWin.Activate(); }
+    }
+
+    private void RefreshWorkspaceModeUi()
+    {
+        bool v = _virtualScreen.IsVirtualMode;
+        if (BtnLiveScreenMode is not null && BtnVirtualScreenMode is not null)
+        {
+            BtnLiveScreenMode.Background = v ? Freeze(Color.FromArgb(34, 255, 255, 255)) : BrushWhite;
+            BtnLiveScreenMode.Foreground = v ? BrushMutedLight : BrushObsidian;
+            BtnVirtualScreenMode.Background = v ? BrushGreen : Freeze(Color.FromArgb(34, 255, 255, 255));
+            BtnVirtualScreenMode.Foreground = v ? BrushObsidian : BrushMutedLight;
+        }
+    }
+
+    private void OnSelectLiveScreenClick(object sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        SetVirtualScreenMode(false);
+    }
+
+    private void OnSelectVirtualScreenClick(object sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        SetVirtualScreenMode(true);
+    }
+
+    private void OnPeekVirtualScreenClick(object sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        SetVirtualScreenMode(true);
+        ToggleVirtualScreenPreview();
+    }
 
     private void OnDismissClick(object sender, RoutedEventArgs e)
     {

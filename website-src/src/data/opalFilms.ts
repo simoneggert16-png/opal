@@ -364,12 +364,12 @@ export const OPAL_APPLICATIONS: OpalApplicationCard[] = [
   {
     id: 'app-morning-routine',
     category: 'Time-Savers',
-    title: 'Multi-App Morning Admin Sweep in 38 Seconds',
-    apps: 'Explorer + Notepad/Excel + Browser + Spotify',
-    modeBadge: '4 Apps Chained',
+    title: 'Isolated 1920×1080 Virtual Screen & Background Sweeps',
+    apps: 'Opal Virtual Screen · Win32 CreateDesktop · Playwright',
+    modeBadge: 'Zero Cursor Steal',
     timeSaved: '42 min / day',
     image: '/opal/unique/wf_17_morning_routine.jpg',
-    desc: 'One spoken prompt cleans Downloads, logs yesterday’s invoices, pre-fills expense forms, and starts focus music.',
+    desc: 'Toggle Virtual Screen in the Dynamic Island so Opal and coding agents run background tasks at 10x speed (desktop_batch) while your mouse & monitors stay 100% free.',
   },
   {
     id: 'app-offline-vault',

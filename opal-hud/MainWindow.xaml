@@ -587,6 +587,63 @@
                             </StackPanel>
                         </Border>
 
+                        <!-- SECTION D: WORKSPACE MODE (MY SCREEN vs ISOLATED VIRTUAL SCREEN) -->
+                        <Border x:Name="WorkspaceModeBar"
+                                Margin="0,9,0,0"
+                                Padding="8,6"
+                                CornerRadius="13"
+                                Background="#14FFFFFF"
+                                BorderBrush="#26FFFFFF"
+                                BorderThickness="1">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <Button x:Name="BtnLiveScreenMode"
+                                        Grid.Column="0"
+                                        Height="24"
+                                        Margin="0,0,4,0"
+                                        Content="My Screen"
+                                        FontSize="11"
+                                        FontWeight="SemiBold"
+                                        Foreground="#FF080A10"
+                                        Background="#EEFFFFFF"
+                                        BorderThickness="0"
+                                        Cursor="Hand"
+                                        ToolTip="Co-Pilot acts directly on your visible monitors"
+                                        Click="OnSelectLiveScreenClick"/>
+                                <Button x:Name="BtnVirtualScreenMode"
+                                        Grid.Column="1"
+                                        Height="24"
+                                        Margin="0,0,6,0"
+                                        Content="Virtual Screen"
+                                        FontSize="11"
+                                        FontWeight="SemiBold"
+                                        Foreground="#CCFFFFFF"
+                                        Background="#22FFFFFF"
+                                        BorderThickness="0"
+                                        Cursor="Hand"
+                                        ToolTip="Run Opal on its own 1920x1080 background Virtual Screen so your mouse &amp; screen stay 100% free"
+                                        Click="OnSelectVirtualScreenClick"/>
+                                <Button x:Name="BtnPeekVirtualScreen"
+                                        Grid.Column="2"
+                                        Height="24"
+                                        Padding="9,0"
+                                        Content="Peek"
+                                        FontSize="11"
+                                        FontWeight="SemiBold"
+                                        Foreground="#FFFFFFFF"
+                                        Background="#2C30D158"
+                                        BorderBrush="#5530D158"
+                                        BorderThickness="1"
+                                        Cursor="Hand"
+                                        ToolTip="Open live Picture-in-Picture view of Opal's Virtual Screen"
+                                        Click="OnPeekVirtualScreenClick"/>
+                            </Grid>
+                        </Border>
+
                         <!-- SUBTLE ATTRIBUTION FOOTER -->
                         <TextBlock Margin="0,9,0,0"
                                    Text="Opal · Open-Source Liquid Glass  ·  Core: DeskDive (@lymvista)"

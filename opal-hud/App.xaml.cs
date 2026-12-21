@@ -192,6 +192,19 @@ public partial class App : System.Windows.Application
         setupItem.Click += (_, _) => Dispatcher.Invoke(ShowSetupWizard);
         menu.Items.Add(setupItem);
 
+        var vscreenModeItem = new Forms.ToolStripMenuItem("Virtual Screen Mode (Work in Background)")
+        {
+            Checked = VirtualScreenService.LoadPersistedMode(),
+            CheckOnClick = true
+        };
+        vscreenModeItem.CheckedChanged += (_, _) =>
+            Dispatcher.Invoke(() => _mainWindow?.SetVirtualScreenMode(vscreenModeItem.Checked));
+        menu.Items.Add(vscreenModeItem);
+
+        var peekVScreenItem = new Forms.ToolStripMenuItem("Peek Virtual Screen (Live Preview)");
+        peekVScreenItem.Click += (_, _) => Dispatcher.Invoke(() => _mainWindow?.ToggleVirtualScreenPreview());
+        menu.Items.Add(peekVScreenItem);
+
         menu.Items.Add(new Forms.ToolStripSeparator());
 
         var mouseSideItem = new Forms.ToolStripMenuItem("Rear Mouse Button → Opal Voice (1-Tap)")
