@@ -742,15 +742,16 @@ impl Live {
                 }
                 continue;
             }
+            let wants_live_frame = !session.skydive_enabled
+                || (live_media::is_live_screen() && !session.awaiting_turn)
+                || session.audio
+                || session.scene.observation_id.is_none();
             if open
                 && session.encoding.is_empty()
                 && ready_frame.is_none()
                 && Instant::now() >= next_frame
                 && session.latest.is_some()
-                && (!session.skydive_enabled
-                    || (live_media::is_live_screen() && !session.awaiting_turn)
-                    || session.audio
-                    || session.scene.observation_id.is_none())
+                && wants_live_frame
             {
                 session
                     .drain_and_admit(&mut input, &mut socket, &destination, &mut open, next_frame, false)
@@ -865,7 +866,12 @@ impl Live {
                         .await?;
                 }
                 _ = tokio::time::sleep_until(next_frame),
-                    if open && session.encoding.is_empty() && ready_frame.is_none() && session.latest.is_some() => {}
+                    if open
+                        && wants_live_frame
+                        && session.encoding.is_empty()
+                        && ready_frame.is_none()
+                        && session.latest.is_some()
+                        && Instant::now() < next_frame => {}
                 // Keep persistent duplex Gemini Live sessions alive across idle listening intervals
                 // without hitting Owner's 60s model_timeout, and auto-standby 1-FPS Live Screen if idle 120s.
                 _ = tokio::time::sleep(Duration::from_secs(18)),
@@ -1496,11 +1502,25 @@ impl Session {
                         if self.noise_floor_rms == 0.0 {
                             self.noise_floor_rms = rms.clamp(60.0, 420.0);
                         }
-                        let voice_thresh = (self.noise_floor_rms * 2.0).max(125.0);
+                        // Use a slightly higher continuation floor once speech has started so
+                        // steady laptop fan / ambient hum (~130-190 RMS) can NEVER trap
+                        // quiet_packets at 0 and block audioStreamEnd!
+                        let start_thresh = (self.noise_floor_rms * 2.1).max(145.0);
+                        let keep_thresh = (self.noise_floor_rms * 2.5).max(190.0);
+                        let voice_thresh = if was_idle && !newly_voiced {
+                            start_thresh
+                        } else {
+                            keep_thresh
+                        };
                         if rms >= voice_thresh {
                             self.voiced_packets += 1;
                             self.quiet_packets = 0;
                             newly_voiced = true;
+                            // Gently adapt floor upward if low-level steady fan hum lingers >1.5s
+                            if self.voiced_packets > 75 && rms < 340.0 {
+                                self.noise_floor_rms =
+                                    (0.985 * self.noise_floor_rms + 0.015 * rms).clamp(60.0, 420.0);
+                            }
                         } else {
                             self.noise_floor_rms =
                                 (0.94 * self.noise_floor_rms + 0.06 * rms).clamp(60.0, 450.0);
@@ -1517,6 +1537,15 @@ impl Session {
                         }
                         self.idle_pre_roll.push_back(pcm);
                         return Ok(());
+                    }
+                    if was_idle && newly_voiced {
+                        crate::session_log::record(
+                            "gemini_live_speech_start",
+                            json!({
+                                "noise_floor_rms": self.noise_floor_rms,
+                                "pre_roll_chunks": self.idle_pre_roll.len(),
+                            }),
+                        );
                     }
                     if was_idle && newly_voiced && !self.idle_pre_roll.is_empty() {
                         for pre in self.idle_pre_roll.drain(..) {

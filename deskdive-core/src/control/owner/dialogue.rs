@@ -848,10 +848,46 @@ impl Owner {
             }
             None | Some(Err(_)) => {
                 self.partial(String::new());
-                if let Some(Err(error)) = event {
-                    tracing::warn!("Voice input stopped. {error}");
+                let err_msg = match &event {
+                    Some(Err(error)) => {
+                        tracing::warn!("Voice input stopped. {error}");
+                        error.to_string()
+                    }
+                    _ => "eof".into(),
+                };
+                if self.config.deadband_px >= 32.0 {
+                    crate::session_log::record(
+                        "mic_stream_stopped",
+                        serde_json::json!({
+                            "reason": err_msg,
+                            "state": format!("{:?}", self.status.state),
+                        }),
+                    );
                 }
                 self.speech = None;
+                // In headless Opal voice mode, automatically re-open the microphone (rate-limited
+                // to at most once every 3s) on transient WASAPI hiccups so Opal never goes deaf.
+                if self.is_headless_voice()
+                    && !self.muted
+                    && self.status.state != Terminated
+                    && !err_msg.contains("NotFound")
+                {
+                    use std::sync::atomic::{AtomicU64, Ordering};
+                    static LAST_RECOVERY_MS: AtomicU64 = AtomicU64::new(0);
+                    let now_ms = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_millis() as u64)
+                        .unwrap_or(0);
+                    let prev = LAST_RECOVERY_MS.load(Ordering::Acquire);
+                    if now_ms.saturating_sub(prev) >= 3_000
+                        && LAST_RECOVERY_MS
+                            .compare_exchange(prev, now_ms, Ordering::AcqRel, Ordering::Relaxed)
+                            .is_ok()
+                    {
+                        self.listen();
+                        return;
+                    }
+                }
                 if self.status.state == Listening {
                     self.status.state = Ready;
                     let _ = self.present().await;
