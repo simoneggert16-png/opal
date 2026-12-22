@@ -420,6 +420,10 @@ pub(super) fn skydive_live_declarations() -> Vec<Value> {
                     "open_only": {
                         "type": "boolean",
                         "description": "Set true when opening `url` (or an app) and visually showing/reading the resulting page completes the request with no extra clicks/typing needed (10x faster!)."
+                    },
+                    "long_horizon": {
+                        "type": "boolean",
+                        "description": "Set true for multi-step or multi-round autonomous tasks — such as playing games (e.g. Krillion), answering multiple rounds in a row, shopping cart flows, filling multi-field forms, or complex multi-screen navigation — so Opal uses its strategic long-horizon reasoning executor (up to 65 steps with wait/animation handling)."
                     }
                 },
                 "required": ["goal"]

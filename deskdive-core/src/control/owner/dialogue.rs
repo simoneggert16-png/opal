@@ -226,6 +226,19 @@ impl Dialogue {
         self.flush_input();
     }
 
+    pub(super) fn push_live_observation(&mut self, observation: Observation, scene_revision: u64) {
+        // Coalesce unconsumed background observations so pending_feedback stays tiny & fresh.
+        self.pending_feedback
+            .retain(|item| !matches!(item, BrainInput::Observation { .. }));
+        if self.pending_feedback.len() < MAX_PENDING_FEEDBACK {
+            self.pending_feedback.push_back(BrainInput::Observation {
+                observation,
+                scene_revision,
+            });
+            self.flush_input();
+        }
+    }
+
     fn idle(&self) -> bool {
         self.deferred.is_empty() && self.pending_feedback.is_empty()
     }

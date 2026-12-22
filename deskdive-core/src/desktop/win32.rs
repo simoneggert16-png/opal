@@ -26,7 +26,7 @@ pub(crate) use input::is_own_input;
 
 pub(crate) const PILL_PROPERTY: PCWSTR = w!("DeskDive.Pill");
 // Back-to-back VK_PACKET bursts drop or repeat characters in Win11 Notepad; 5 ms still fails, 10 ms holds, 15 ms adds margin.
-const TEXT_CHAR_GAP: std::time::Duration = std::time::Duration::from_millis(15);
+const TEXT_CHAR_GAP: std::time::Duration = std::time::Duration::from_millis(4);
 
 #[derive(Clone)]
 pub struct Win32Desktop {

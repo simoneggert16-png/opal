@@ -170,18 +170,26 @@ impl Work {
         }
         if let Update::Ready(Action::Wait(delay)) = update {
             let started_at = Instant::now();
+            let clamped = delay.min(Duration::from_secs(4));
             let until = started_at
-                .checked_add(delay)
+                .checked_add(clamped)
                 .ok_or_else(|| ControlError::InvalidRequest("Invalid wait".into()))?;
             tokio::select! {
                 _ = self.ctx.cancellation_token.cancelled() => return Err(ModelError::Cancelled.into()),
                 _ = tokio::time::sleep_until(until) => {}
             }
-            let observation_id = self
-                .last
-                .as_ref()
-                .map(|o| o.observation_id)
-                .unwrap_or_default();
+            // Capture a fresh post-wait frame so animations/game transitions/page loads are
+            // immediately visible to the executor on the very next turn!
+            let observation_id = if self.desktop.capabilities().capture {
+                self.capture(self.capture_request.clone())
+                    .await?
+                    .observation_id
+            } else {
+                self.last
+                    .as_ref()
+                    .map(|o| o.observation_id)
+                    .unwrap_or_default()
+            };
             return Ok(executed(
                 Receipt {
                     observation_id,
@@ -359,7 +367,7 @@ impl Work {
             return Ok(executed(receipt, grounding));
         }
         let after = match self
-            .after_with_settle(if grounded { 110 } else { 45 })
+            .after_with_settle(if grounded { 75 } else { 40 })
             .await
         {
             Ok(frame) => frame,

@@ -6,6 +6,7 @@
 //! pipeline (grounded motor, confirmation gate, HUD cues, and 2x Escape cancel).
 use std::collections::VecDeque;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use futures::{FutureExt, StreamExt, stream};
 use serde_json::json;
@@ -44,6 +45,7 @@ pub(super) struct BusyVoiceDetector {
     required_windows: usize,
     voiced_windows: usize,
     quiet_windows: usize,
+    grace_until: Instant,
     pre_roll: VecDeque<Vec<i16>>,
 }
 
@@ -52,25 +54,38 @@ impl BusyVoiceDetector {
     pub(super) fn for_background_wait(noise_floor_rms: f64) -> Self {
         Self {
             noise_floor_rms: noise_floor_rms.clamp(60.0, 420.0),
-            min_rms: 420.0,
-            floor_mult: 3.5,
-            required_windows: 14,
+            min_rms: 480.0,
+            floor_mult: 3.6,
+            required_windows: 15,
             voiced_windows: 0,
             quiet_windows: 0,
+            grace_until: Instant::now() + Duration::from_millis(450),
             pre_roll: VecDeque::with_capacity(12),
         }
     }
 
-    /// Deliberate speech detector during `desktop_task` (~360 ms speech) so ambient noise,
-    /// breathing, or clicks never abort an active task while clear "Stopp/Warte" cuts in fast.
-    pub(super) fn for_desktop_task(noise_floor_rms: f64) -> Self {
+    /// Echo-safe deliberate speech detector during `desktop_task`.
+    /// On open laptop speakers (where speaker echo peaks around 1100-1350 RMS while real speech
+    /// exceeds 3500+ RMS), uses a grace window for trailing Gemini Live audio + 1750 RMS floor
+    /// so Opal NEVER self-aborts a desktop task on its own voice!
+    pub(super) fn for_desktop_task(
+        noise_floor_rms: f64,
+        open_speakers: bool,
+        grace_ms: u64,
+    ) -> Self {
+        let (min_rms, floor_mult, required_windows, effective_grace) = if open_speakers {
+            (1750.0, 4.5, 20, grace_ms.max(600))
+        } else {
+            (540.0, 3.6, 15, grace_ms.min(350))
+        };
         Self {
             noise_floor_rms: noise_floor_rms.clamp(60.0, 420.0),
-            min_rms: 640.0,
-            floor_mult: 4.2,
-            required_windows: 18,
+            min_rms,
+            floor_mult,
+            required_windows,
             voiced_windows: 0,
             quiet_windows: 0,
+            grace_until: Instant::now() + Duration::from_millis(effective_grace),
             pre_roll: VecDeque::with_capacity(12),
         }
     }
@@ -83,6 +98,11 @@ impl BusyVoiceDetector {
             self.pre_roll.pop_front();
         }
         self.pre_roll.push_back(pcm);
+        if Instant::now() < self.grace_until {
+            self.voiced_windows = 0;
+            self.quiet_windows = 0;
+            return None;
+        }
         let latest = self.pre_roll.back().expect("just pushed");
         let mut triggered = false;
         for sub in latest.chunks(320) {
@@ -526,6 +546,43 @@ fn detect_fast_launch(goal: &str, active_window: Option<&str>) -> Option<FastLau
     None
 }
 
+pub(super) fn is_long_horizon_goal(goal: &str, hint: bool) -> bool {
+    if hint {
+        return true;
+    }
+    let lower = goal.to_lowercase();
+    const LONG_KEYWORDS: &[&str] = &[
+        "krillion",
+        "spiel",
+        "play ",
+        "spielen",
+        "runde",
+        "round",
+        "nisch",
+        "obscure",
+        "kategorie",
+        "category",
+        "warenkorb",
+        "shopping cart",
+        "add to cart",
+        "checkout",
+        "formular",
+        "auto-fill",
+        "autofill",
+        "ausfüllen",
+        "mehrere",
+        "komplett",
+        "durchspielen",
+        "step by step",
+        "alle schritte",
+        "photoshop",
+        "colorgrad",
+        "excel",
+        "spreadsheet",
+    ];
+    LONG_KEYWORDS.iter().any(|kw| lower.contains(kw))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn execute_task(
     executor: Arc<chat::Chat>,
@@ -534,7 +591,10 @@ pub(super) async fn execute_task(
     live_call_id: String,
     goal: String,
     direct_url: Option<String>,
-    open_only_hint: bool,
+    _open_only_hint: bool,
+    open_speakers: bool,
+    barge_grace_ms: u64,
+    executor_tag: &'static str,
     input: &mut Input<BrainInput>,
     open: &mut bool,
     socket: &mut Socket,
@@ -545,7 +605,8 @@ pub(super) async fn execute_task(
     resumption_handle: &mut Option<String>,
     noise_floor_rms: f64,
 ) -> Result<TaskOutcome, ModelError> {
-    let mut busy_voice = BusyVoiceDetector::for_desktop_task(noise_floor_rms);
+    let mut busy_voice =
+        BusyVoiceDetector::for_desktop_task(noise_floor_rms, open_speakers, barge_grace_ms);
     let active_window = last_observation
         .as_ref()
         .and_then(|(o, _)| o.active_window.as_ref())
@@ -555,6 +616,7 @@ pub(super) async fn execute_task(
         json!({
             "task_seq": task_seq,
             "live_call_id": live_call_id,
+            "executor": executor_tag,
             "goal": goal,
             "active_window": active_window,
         }),
@@ -1211,5 +1273,17 @@ mod tests {
         assert_eq!(attach.intent, "take_screenshot");
         assert_eq!(attach.target, "window");
         assert!(!attach.is_only_open);
+    }
+
+    #[test]
+    fn long_horizon_routing_separates_games_from_quick_clicks() {
+        assert!(is_long_horizon_goal(
+            "Spiele eine neue Runde Krillion und tippe eine extrem nischige Antwort ein",
+            false
+        ));
+        assert!(is_long_horizon_goal("Add the best Mango to the shopping cart", false));
+        assert!(is_long_horizon_goal("Any custom task", true));
+        assert!(!is_long_horizon_goal("Klick auf Begin Descent", false));
+        assert!(!is_long_horizon_goal("Öffne YouTube", false));
     }
 }

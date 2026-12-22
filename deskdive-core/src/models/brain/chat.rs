@@ -21,7 +21,7 @@ use crate::{
 use tools::FinishOnSuccess;
 
 const MAX_COALESCED_OBSERVATIONS: usize = 64;
-const MAX_AUTONOMOUS_STEPS: usize = 35;
+const MAX_AUTONOMOUS_STEPS: usize = 65;
 
 const GEMINI_DIRECT_SYSTEM_PROMPT: &str = "You are DeskDive (Skydive), an ultra-fast real-time Windows 11 desktop control agent. On every step you see the active monitor plus [Desktop state] (Active focused window + current Mouse cursor marked with a red crosshair).\n\
 SPEED & PRECISION RULES:\n\
@@ -33,7 +33,8 @@ SPEED & PRECISION RULES:\n\
 6. NATIVE SCREENSHOTS (`take_screenshot`): To take a screenshot of the active window or full screen, ALWAYS call semantic_action(intent=\"take_screenshot\", target=\"window\") (or target=\"screen\") — NEVER fumble with Snipping Tool! It immediately saves a PNG file AND copies the image to the Windows Clipboard so you can paste it right into WhatsApp/Discord/etc. using [click(message box), key([\"Ctrl\",\"v\"])], wait for the image preview screenshot, then key([\"Enter\"])!\n\
 7. CREATIVE APPS (Photoshop, Camera Raw, Lightroom, DaVinci) & STRICT HONESTY: Dismiss any startup/GPU popups first, then ACTUALLY perform every requested edit (e.g. for Cinematic Colorgrading in Camera Raw/Photoshop: adjust Temperature/Tint, Contrast, Highlights/Shadows, Blacks/Whites, Vibrance, Color Grading wheels/Presets via dragging sliders or typing numeric values into the slider input boxes) and visually verify the image visibly changed! NEVER claim you edited or colorgraded something if you only opened the file or dismissed a dialog — honestly report exactly which steps succeeded and what remains.\n\
 8. WEB SHOPPING & E-COMMERCE: If a cookie banner blocks the page, dismiss/accept it first. To add a product (e.g. Mango on Migros/Coop/Galaxus/Amazon) to the cart, inspect the visible product grid below the header (y > 0.22), scroll down if products are below the fold, and click the orange/green cart/'In den Warenkorb'/'+' button or the product card using tight `box_2d` — NEVER click random top-header icons at y < 0.12 unless searching.
-9. FAST MULTI-ACTION BATCHES & COMPLETE EVERY STEP: Batch [click(box_2d), key([\"Ctrl\",\"a\"]), text(\"...\"), key([\"Enter\"])] in ONE turn for search boxes. Never stop halfway — complete EVERY part of the user's goal before replying concisely in the user's language with zero tool calls.";
+9. LONG-HORIZON, GAMES & MULTI-ROUND AUTONOMY (e.g. Krillion): When playing a game or executing a multi-step/multi-round goal, NEVER stop after clicking Start or typing 1 answer while an animation or score evaluation is playing! Call `wait(ms=1500)` during loading/diving/reveal animations (it automatically returns a fresh post-wait screenshot!), then immediately read the new category/state, batch `[click(input), text(\"...\"), key([\"Enter\"])]` in ONE turn, click Next/Continue/Play Again, and KEEP PLAYING continuously until the game ends or the full goal is done! For trivia/word games asking for niche/obscure answers ('extrem nischig', 'was niemand kennt'), pick genuinely rare, valid, unambiguous answers — NEVER mainstream top-10 clichés! If a click did not advance the screen, NEVER click the exact same pixel again — inspect the screenshot carefully or use `target={\"query\":\"exact visible button label\"}`.
+10. FAST MULTI-ACTION BATCHES & COMPLETE EVERY STEP: Batch [click(box_2d), key([\"Ctrl\",\"a\"]), text(\"...\"), key([\"Enter\"])] in ONE turn for search boxes. Set `finish_on_success: true` ONLY on the final action of a short single-step task (NEVER during a multi-round game!). Complete EVERY part of the user's goal before replying concisely in the user's language with zero tool calls.";
 
 const GEMINI_GROUNDED_SYSTEM_PROMPT: &str = "You are DeskDive (Skydive), an ultra-fast real-time Windows 11 desktop control agent. On every step you see the active monitor plus [Desktop state] (Active focused window + current Mouse cursor marked with a red crosshair).\n\
 SPEED & PRECISION RULES:\n\
@@ -45,7 +46,8 @@ SPEED & PRECISION RULES:\n\
 6. NATIVE SCREENSHOTS (`take_screenshot`): To take a screenshot of the active window or full screen, ALWAYS call semantic_action(intent=\"take_screenshot\", target=\"window\") (or target=\"screen\") — NEVER fumble with Snipping Tool! It immediately saves a PNG file AND copies the image to the Windows Clipboard so you can paste it right into WhatsApp/Discord/etc. using [click(message box), key([\"Ctrl\",\"v\"])], wait for the image preview screenshot, then key([\"Enter\"])!\n\
 7. CREATIVE APPS (Photoshop, Camera Raw, Lightroom, DaVinci) & STRICT HONESTY: Dismiss any startup/GPU popups first, then ACTUALLY perform every requested edit (e.g. for Cinematic Colorgrading in Camera Raw/Photoshop: adjust Temperature/Tint, Contrast, Highlights/Shadows, Blacks/Whites, Vibrance, Color Grading wheels/Presets via dragging sliders or typing numeric values into the slider input boxes) and visually verify the image visibly changed! NEVER claim you edited or colorgraded something if you only opened the file or dismissed a dialog — honestly report exactly which steps succeeded and what remains.\n\
 8. WEB SHOPPING & E-COMMERCE: If a cookie banner blocks the page, dismiss/accept it first. To add a product (e.g. Mango on Migros/Coop/Galaxus/Amazon) to the cart, inspect the visible product grid below the header (y > 0.22), scroll down if products are below the fold, and click the orange/green cart/'In den Warenkorb'/'+' button or the product card using tight `box_2d` — NEVER click random top-header icons at y < 0.12 unless searching.
-9. FAST MULTI-ACTION BATCHES & COMPLETE EVERY STEP: Batch [click(box_2d), key([\"Ctrl\",\"a\"]), text(\"...\"), key([\"Enter\"])] in ONE turn for search boxes. Never stop halfway — complete EVERY part of the user's goal before replying concisely in the user's language with zero tool calls.";
+9. LONG-HORIZON, GAMES & MULTI-ROUND AUTONOMY (e.g. Krillion): When playing a game or executing a multi-step/multi-round goal, NEVER stop after clicking Start or typing 1 answer while an animation or score evaluation is playing! Call `wait(ms=1500)` during loading/diving/reveal animations (it automatically returns a fresh post-wait screenshot!), then immediately read the new category/state, batch `[click(input), text(\"...\"), key([\"Enter\"])]` in ONE turn, click Next/Continue/Play Again, and KEEP PLAYING continuously until the game ends or the full goal is done! For trivia/word games asking for niche/obscure answers ('extrem nischig', 'was niemand kennt'), pick genuinely rare, valid, unambiguous answers — NEVER mainstream top-10 clichés! If a click did not advance the screen, NEVER click the exact same pixel again — inspect the screenshot carefully or use `target={\"query\":\"exact visible button label\"}`.
+10. FAST MULTI-ACTION BATCHES & COMPLETE EVERY STEP: Batch [click(box_2d), key([\"Ctrl\",\"a\"]), text(\"...\"), key([\"Enter\"])] in ONE turn for search boxes. Set `finish_on_success: true` ONLY on the final action of a short single-step task (NEVER during a multi-round game!). Complete EVERY part of the user's goal before replying concisely in the user's language with zero tool calls.";
 
 #[derive(Clone)]
 enum Protocol {
@@ -158,6 +160,7 @@ pub(super) struct Chat {
     motor: super::MotorMode,
     protocol: Protocol,
     is_gemini: bool,
+    long_horizon: bool,
     transport: Transport,
     model: String,
     transcripts: Arc<TranscriptStore>,
@@ -180,6 +183,7 @@ struct Transcript {
     completed: usize,
     turn_steps: usize,
     last_aspect: f64,
+    last_click: Option<(f64, f64, usize)>,
 }
 
 #[derive(Default)]
@@ -243,6 +247,7 @@ impl Transcript {
         &mut self,
         protocol: &Protocol,
         is_gemini: bool,
+        long_horizon: bool,
         id: String,
         result: ResultMsg,
     ) -> Result<AfterTools, ModelError> {
@@ -251,7 +256,9 @@ impl Transcript {
             .get(self.results.len())
             .filter(|call| call.id == id)
             .ok_or_else(|| ModelError::Protocol("Unexpected tool result".into()))?;
-        let finish = self.pending.len() == 1
+        let is_last_in_batch = self.results.len() + 1 == self.pending.len();
+        let finish = is_last_in_batch
+            && (!is_gemini || !long_horizon)
             && matches!(
                 (self.finish_rule, &result),
                 (FinishOnSuccess::OnExecuted, ResultMsg::Executed { .. })
@@ -262,7 +269,39 @@ impl Transcript {
                             ..
                         })
                     )
-            );
+            )
+            || (is_gemini
+                && !long_horizon
+                && is_last_in_batch
+                && self.finish_rule != FinishOnSuccess::Never
+                && matches!(
+                    &result,
+                    ResultMsg::Executed { .. }
+                        | ResultMsg::Verified(Evidence {
+                            verdict: Verdict::Confirmed { .. } | Verdict::Uncertain { .. },
+                            ..
+                        })
+                ));
+        // Detect repeated clicks on the exact same coordinates across consecutive turns so
+        // the agent never gets stuck clicking a dead corner twice in a row.
+        let mut repeat_click_hint = false;
+        if is_gemini
+            && next.name == "click"
+            && let Ok(parsed) = serde_json::from_str::<Value>(&next.arguments)
+            && let (Some(x), Some(y)) = (
+                parsed.pointer("/target/point/x").and_then(Value::as_f64),
+                parsed.pointer("/target/point/y").and_then(Value::as_f64),
+            )
+        {
+            if let Some((lx, ly, lstep)) = self.last_click
+                && self.turn_steps.saturating_sub(lstep) <= 2
+                && (x - lx).abs() < 0.025
+                && (y - ly).abs() < 0.025
+            {
+                repeat_click_hint = true;
+            }
+            self.last_click = Some((x, y, self.turn_steps));
+        }
         // If Owner NACKed due to a stale scene revision (e.g. after barge-in), immediately
         // synchronize our tracked revision so the next retry succeeds cleanly!
         if let ResultMsg::Nack {
@@ -280,12 +319,19 @@ impl Transcript {
                 observation_id,
                 verdict: Verdict::Uncertain { .. },
                 elapsed,
-            }) if is_gemini => json!({
-                "status": "executed",
-                "observation_id": observation_id,
-                "elapsed_ms": elapsed.as_millis(),
-                "note": "Action executed. Inspect the updated screenshot to verify the visual effect."
-            }),
+            }) if is_gemini => {
+                let note = if repeat_click_hint {
+                    "[ANTI-LOOP] You just clicked the exact same spot again! Do NOT click these coordinates a third time — check the updated screenshot carefully, call wait(ms=1500) if an animation is playing, or use target={\"query\":\"exact visible button label\"} to zoom-ground the right button."
+                } else {
+                    "Action executed. Inspect the updated screenshot to verify the visual effect."
+                };
+                json!({
+                    "status": "executed",
+                    "observation_id": observation_id,
+                    "elapsed_ms": elapsed.as_millis(),
+                    "note": note
+                })
+            }
             other => media::tool_result(other),
         };
         let answer = match protocol {
@@ -399,10 +445,16 @@ impl Chat {
             motor,
             protocol,
             is_gemini,
+            long_horizon: false,
             transport,
             model: profile.model.as_deref().unwrap_or(model).to_owned(),
             transcripts: Arc::default(),
         })
+    }
+
+    pub(super) fn with_long_horizon(mut self, enabled: bool) -> Self {
+        self.long_horizon = enabled;
+        self
     }
 
     async fn complete(
@@ -418,9 +470,16 @@ impl Chat {
             } else {
                 GEMINI_DIRECT_SYSTEM_PROMPT
             };
+            let full_system = if self.long_horizon {
+                format!(
+                    "{system_prompt}\n[LONG-HORIZON MODE ACTIVE]: Do NOT quit after 1 step or while a game/loading/diving/score animation is playing! Call wait(ms=1500) to capture the fresh post-animation screen, keep playing round after round or completing every step until the full goal ends, and never click the same dead coordinates twice."
+                )
+            } else {
+                system_prompt.to_owned()
+            };
             combined_messages.push(json!({
                 "role": "system",
-                "content": system_prompt
+                "content": full_system
             }));
         }
         combined_messages.extend(messages.iter().cloned());
@@ -440,8 +499,8 @@ impl Chat {
         }
         let mut declarations = tools::chat_declarations(self.motor);
         if self.is_gemini {
-            // Strip `wait` so Gemini never stalls for 3-4 seconds waiting after an app already opened.
-            declarations.retain(|d| d["name"].as_str() != Some("wait"));
+            // Keep `wait` enabled (capped to 4s + auto post-wait screenshot in work.rs) so
+            // long-horizon games & SPA animations can settle instead of misclicking or quitting!
             // Add native aspect-corrected freehand/geometric `draw` tool for instant 1-call drawing.
             declarations.push(tools::gemini_draw_declaration());
             // Expose Gemini's native `box_2d: [ymin, xmin, ymax, xmax]` (0..1000) directly inside
@@ -664,9 +723,11 @@ impl Chat {
                             );
                         }
                         updates.push(update);
-                        // Never short-circuit multi-step Gemini tasks after 1 tool call:
-                        // always let Gemini inspect the post-action screenshot!
-                        if calls.len() == 1 && !self.is_gemini {
+                        // For fast single-step Gemini actions (!long_horizon), honor finish_on_success
+                        // on the final call in a batch so we skip the wasted 2.5s post-action summary call!
+                        if (!self.is_gemini && calls.len() == 1)
+                            || (self.is_gemini && !self.long_horizon && index + 1 == calls.len())
+                        {
                             finish_rule = finish;
                         }
                     }
@@ -780,6 +841,7 @@ impl Brain for Chat {
                         match history.tool_results(
                             &client.protocol,
                             client.is_gemini,
+                            client.long_horizon,
                             command_id,
                             result,
                         )? {
@@ -827,7 +889,7 @@ impl Brain for Chat {
                             f64::from(o.bounds.width) / f64::from(o.bounds.height);
                     }
                     let limit = if client.is_gemini {
-                        1440
+                        if client.long_horizon { 1536 } else { 1280 }
                     } else {
                         client.protocol.image_limit()
                     };

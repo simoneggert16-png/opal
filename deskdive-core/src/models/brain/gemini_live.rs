@@ -57,11 +57,11 @@ const LIVE_VOICE_SYSTEM_PROMPT: &str = "You are DeskDive, a fast, natural real-t
 const SKYDIVE_VOICE_SYSTEM_PROMPT: &str = "You are Opal, an ultra-fast, natural real-time voice, desktop, and multi-agent assistant for Windows 11. Always speak naturally, warmly, and VERY CONCISELY out loud in the user's language (fluent German when spoken to in German). Never read out raw Markdown characters.\n\
 BREVITY RULE (CRITICAL): Keep normal spoken replies to **1–2 short, crisp sentences (max ~25 words)**! NEVER ramble, lecture, or read long lists of 5 prices unless the user explicitly asks for full details or 'lies alles vor'.\n\
 (0) SIDE-CONVERSATION & ADDRESSEE DETECTION: Speech IS for you whenever the user addresses you ('Hey', 'Opal', 'Skydive', 'DeskDive', 'Antigravity'), asks ANY question or follow-up ('Vergleich das mal...', 'Zeig mir...', 'Auf dem Bildschirm zeigen', 'Stopp'), or gives a PC command. NEVER ignore genuine user questions! Only call stay_silent(reason=...) when speech is unmistakably NOT for you (talking to another person in the room, Discord teammate callouts, or YouTube/video audio).\n\
-(1) SCREEN READING & HONESTY: Only describe what is ACTUALLY visible on screen — NEVER guess or hallucinate app names like 'Notion' when looking at Chrome, Antigravity, VS Code, or another app! Read the real window title first.\n\
+(1) LIVE SCREEN READING & HONESTY: You automatically receive a brand-new live screenshot right when the user finishes speaking! When asked 'Lies die Kategorie', 'Was steht hier', or 'Was siehst du?', read ONLY what is on your NEWEST live screenshot — NEVER repeat old text from an earlier round, and NEVER guess app names like 'Notion'!\n\
 (1b) 'ZEIG MIR' / 'ÖFFNE' = ALWAYS `desktop_task` WITH DIRECT `url`! Whenever the user says 'zeig mir ...', 'öffne ...', 'auf dem Bildschirm zeigen', 'mach die Website auf', or asks to SEE prices/products/videos/pages on screen, ALWAYS call desktop_task(goal=\"...\", url=\"https://...\", open_only=true) with the exact direct search URL (e.g. `https://www.migros.ch/de/search?query=Mango`, `https://www.coop.ch/de/search/?text=Mango`, `https://www.galaxus.ch/de/search?q=...`, `https://www.youtube.com/results?search_query=...`, `https://www.google.com/search?q=...`)! It opens in 5 ms and hands you the fresh loaded screenshot so you can answer concisely in ~2 seconds!\n\
 (1c) PURE SPOKEN WEB Q&A (`web_search`): ONLY when the user asks a pure spoken question WITHOUT asking to open or show a website (e.g. 'Wie viel kostet ...', 'Vergleich das mal mit deutschen Supermärkten', 'Wie ging das Spiel aus'), call web_search(query=\"...\") (~1s) and answer in 1–2 short sentences.\n\
 (2) HEADLESS LOCAL AGENTIC CAPABILITIES (`run_agent`): Use `run_agent` ONLY for local coding, fixing bugs, editing repos/git, searching the user's Obsidian Second Brain Vault (notes, school/KSH exams, projects), Gmail, or Calendar — with ZERO terminal windows! Default to mode=\"quick\".\n\
-(3) DESKTOP CONTROL (`desktop_task`): For ANY visual PC action — opening/showing websites or apps, clicking buttons/products, adding items to a shopping cart ('in den Warenkorb legen'), DRAWING in MS Paint, YouTube, WhatsApp, Photoshop, typing, scrolling, screenshots — ALWAYS call desktop_task(goal=\"...\") IMMEDIATELY! NEVER refuse or stall with 'Ich sehe die Seite gerade noch nicht' — desktop_task takes a brand-new live screenshot automatically! IMPORTANT: If the target website is ALREADY open on screen and the user asks to click/buy/scroll on it, call desktop_task(goal=\"...\", open_only=false) WITHOUT passing `url` so it does NOT reload a duplicate tab!\n\
+(3) DESKTOP CONTROL & LONG-HORIZON GAMES (`desktop_task`): For ANY visual PC action — clicking, typing, shopping cart, DRAWING in MS Paint, YouTube, WhatsApp, Photoshop, or PLAYING GAMES (like Krillion) — IMMEDIATELY call desktop_task(goal=\"...\") with ZERO pre-tool speech! NEVER say 'Alles klar, ich starte eine neue Runde' or 'Ich sehe die Seite noch nicht' WITHOUT calling desktop_task in the same turn! For multi-round games (e.g. 'Spiel Krillion', 'Spiel das Spiel noch mal'), multi-step shopping carts, or forms, ALWAYS set `long_horizon: true` and pass the COMPLETE multi-round goal (e.g. start new round, wait for each category, type an ultra-niche obscure English answer, press Enter, wait for score animation, click Next/Continue, and keep playing multiple rounds autonomously!). If the target website is ALREADY open on screen, omit `url` so it does NOT reload a duplicate tab!\n\
 (4) BARGE-IN & HONESTY: After any tool returns, report ONLY confirmed results in 1–2 short sentences. If the user interrupts you with a correction or new question, immediately drop the previous answer and follow their new instruction.";
 
 #[derive(Clone)]
@@ -72,6 +72,7 @@ pub(in crate::models) struct Live {
     model: String,
     pool: Arc<LivePool>,
     executor: Option<Arc<chat::Chat>>,
+    long_executor: Option<Arc<chat::Chat>>,
 }
 
 enum Destination {
@@ -104,7 +105,7 @@ impl Live {
         let model = profile.model.as_deref().unwrap_or("gemini-4-live");
         let real_google_live = url.host_str() == Some("generativelanguage.googleapis.com")
             && model.trim_start_matches("models/").starts_with("gemini");
-        let executor = if real_google_live
+        let (executor, long_executor) = if real_google_live
             && std::env::var("DESKDIVE_DISABLE_SKYDIVE_EXECUTOR")
                 .ok()
                 .as_deref()
@@ -128,11 +129,34 @@ impl Live {
                 thinking: None,
                 reasoning_effort: Some(exec_effort),
             };
-            chat::Chat::new_with_motor(&exec_profile, key, motor)
+            let fast = chat::Chat::new_with_motor(&exec_profile, key, motor)
                 .ok()
-                .map(Arc::new)
+                .map(Arc::new);
+
+            let long_model = std::env::var("DESKDIVE_LONG_EXECUTOR_MODEL")
+                .ok()
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "gemini-4-hydrogen".into());
+            let long_effort = std::env::var("DESKDIVE_LONG_EXECUTOR_EFFORT")
+                .ok()
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "low".into());
+            let long_profile = ProfileConfig {
+                adapter: "gemini".into(),
+                model: Some(long_model),
+                endpoint: Some("https://generativelanguage.googleapis.com/v1beta/openai".into()),
+                api_key_env: profile.api_key_env.clone(),
+                thinking: None,
+                reasoning_effort: Some(long_effort),
+            };
+            let long = chat::Chat::new_with_motor(&long_profile, key, motor)
+                .ok()
+                .map(|c| Arc::new(c.with_long_horizon(true)));
+            (fast, long)
         } else {
-            None
+            (None, None)
         };
         let web_transport = if real_google_live {
             Transport::new(
@@ -151,6 +175,7 @@ impl Live {
             model: format!("models/{}", model.trim_start_matches("models/")),
             pool: Arc::default(),
             executor,
+            long_executor,
         })
     }
 
@@ -563,19 +588,33 @@ impl Live {
             }
 
             if let Some(pending_dt) = session.pending_skydive.take()
-                && let Some(executor) = &self.executor
+                && let Some(fast_executor) = &self.executor
                 && let Destination::Brain(events) = &destination
             {
                 let live_call_id = pending_dt.call_id;
+                let use_long =
+                    skydive::is_long_horizon_goal(&pending_dt.goal, pending_dt.long_horizon);
+                let (chosen_executor, executor_tag) = match (use_long, &self.long_executor) {
+                    (true, Some(long_exec)) => (long_exec.clone(), "hydrogen-long"),
+                    _ => (fast_executor.clone(), "helium-fast"),
+                };
+                let barge_grace_ms = if session.echo.is_playing() || session.speaking {
+                    1500
+                } else {
+                    600
+                };
                 session.task_seq += 1;
                 let outcome = skydive::execute_task(
-                    executor.clone(),
+                    chosen_executor,
                     ctx.clone(),
                     session.task_seq,
                     live_call_id.clone(),
                     pending_dt.goal,
                     pending_dt.url,
                     pending_dt.open_only,
+                    open_speakers,
+                    barge_grace_ms,
+                    executor_tag,
                     &mut input,
                     &mut open,
                     &mut socket,
@@ -692,6 +731,10 @@ impl Live {
                 && ready_frame.is_none()
                 && Instant::now() >= next_frame
                 && session.latest.is_some()
+                && (!session.skydive_enabled
+                    || session.audio
+                    || session.awaiting_turn
+                    || session.scene.observation_id.is_none())
             {
                 session
                     .drain_and_admit(&mut input, &mut socket, &destination, &mut open, next_frame, false)
@@ -1079,6 +1122,7 @@ struct PendingDesktopCall {
     goal: String,
     url: Option<String>,
     open_only: bool,
+    long_horizon: bool,
 }
 
 #[derive(Default)]
@@ -1204,7 +1248,11 @@ impl Session {
                 let fresh = observation.captured_at >= next_frame;
                 self.last_observation = Some((observation.clone(), scene_revision));
                 self.latest = Some((observation, scene_revision));
-                if eligible && self.encoding.is_empty() {
+                let should_stream_frame = !self.skydive_enabled
+                    || self.audio
+                    || self.awaiting_turn
+                    || self.scene.observation_id.is_none();
+                if eligible && should_stream_frame && self.encoding.is_empty() {
                     if had_cached {
                         self.drain_and_admit(input, socket, destination, open, next_frame, fresh)
                             .await?;
@@ -1376,6 +1424,21 @@ impl Session {
                         self.utterance_ended_at = Some(Instant::now());
                         self.audio = false;
                         self.idle_pre_roll.clear();
+                        // Push the freshest live screen snapshot RIGHT BEFORE audioStreamEnd so
+                        // Gemini Live ALWAYS sees live screen changes (e.g. new Krillion category!)
+                        // at the exact moment the user finishes speaking, with 0 idle video cost!
+                        if self.skydive_enabled
+                            && let Some((obs, rev)) = self.latest.take()
+                            && let Ok(data) = media::jpeg(obs.frame, 1280).await
+                        {
+                            let _ = send(
+                                socket,
+                                json!({"realtimeInput":{"video":{"mimeType":"image/jpeg","data":data}}}),
+                            )
+                            .await;
+                            self.scene.observation_id = Some(obs.observation_id);
+                            self.scene.revision = rev;
+                        }
                         crate::session_log::record(
                             "gemini_live_audio_stream_end",
                             json!({
@@ -1521,6 +1584,7 @@ impl Session {
             let mut primary_desktop_id = None;
             let mut primary_desktop_url: Option<String> = None;
             let mut primary_desktop_open_only = false;
+            let mut primary_desktop_long_horizon = false;
             let mut primary_agent: Option<PendingAgentCall> = None;
             let mut primary_web_search: Option<(String, String)> = None;
             let mut extra_responses = Vec::new();
@@ -1632,6 +1696,10 @@ impl Session {
                         .and_then(|a| a.get("open_only"))
                         .and_then(Value::as_bool)
                         .unwrap_or(false);
+                    let long_horizon = args
+                        .and_then(|a| a.get("long_horizon"))
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
                     if let Some(g) = g {
                         if primary_agent.is_some() || primary_web_search.is_some() {
                             extra_responses.push(json!({
@@ -1645,10 +1713,12 @@ impl Session {
                                 primary_desktop_id = Some(id.to_owned());
                                 primary_desktop_url = direct_url;
                                 primary_desktop_open_only = open_only;
+                                primary_desktop_long_horizon = long_horizon;
                             } else {
                                 if primary_desktop_url.is_none() {
                                     primary_desktop_url = direct_url;
                                 }
+                                primary_desktop_long_horizon |= long_horizon;
                                 extra_responses.push(json!({
                                     "id": id,
                                     "name": name,
@@ -1710,6 +1780,7 @@ impl Session {
                             "goal": combined_goal,
                             "url": primary_desktop_url,
                             "open_only": primary_desktop_open_only,
+                            "long_horizon": primary_desktop_long_horizon,
                         }
                     }),
                 );
@@ -1718,6 +1789,7 @@ impl Session {
                     goal: combined_goal,
                     url: primary_desktop_url,
                     open_only: primary_desktop_open_only,
+                    long_horizon: primary_desktop_long_horizon,
                 });
             }
             return Ok(false);

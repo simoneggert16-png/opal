@@ -116,6 +116,7 @@ pub(super) struct Owner {
     last_escape: Option<Instant>,
     takeover_until: Option<Instant>,
     command_grace_until: Option<Instant>,
+    last_vision_refresh: Instant,
     muted: bool,
     repeats: gate::RepeatGuard,
     pending: Option<Pending>,
@@ -163,6 +164,7 @@ impl Owner {
             last_escape: None,
             takeover_until: None,
             command_grace_until: None,
+            last_vision_refresh: Instant::now(),
             muted: false,
             repeats: gate::RepeatGuard::default(),
             pending: None,
@@ -298,6 +300,25 @@ impl Owner {
                     None => break,
                 },
                 _ = tokio::time::sleep(Duration::from_millis(50)), if draining_audio => {}
+                // Keep Gemini Live's visual context continuously fresh (~1.6 s) while idle in
+                // voice mode so live screen changes (e.g. new game rounds/categories) are always
+                // visible immediately when the user speaks without touching scene_revision!
+                _ = tokio::time::sleep_until(self.last_vision_refresh + Duration::from_millis(1600)),
+                    if self.is_headless_voice()
+                        && self.dialogue.is_some()
+                        && self.job.is_none()
+                        && self.active_command.is_none()
+                        && self.pending.is_none()
+                        && self.desktop.capabilities().capture => {
+                    self.last_vision_refresh = Instant::now();
+                    if let Ok(observation) = self.desktop.observe(self.capture_request.clone()).await {
+                        self.status.observation_id = Some(observation.observation_id);
+                        self.last = Some(observation.clone());
+                        if let Some(brain) = &mut self.dialogue {
+                            brain.push_live_observation(observation, self.status.scene_revision);
+                        }
+                    }
+                }
             }
         }
         let _ = self.interrupt(Terminated).await;
