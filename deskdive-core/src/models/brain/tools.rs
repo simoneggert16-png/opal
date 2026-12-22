@@ -271,6 +271,48 @@ pub(super) fn gemini_draw_declaration() -> Value {
     })
 }
 
+/// Built-in ~2200 Elo pure-Rust chess engine + pixel-exact board drag executor tool for
+/// Gemini long-horizon chess play on Lichess, Chess.com, or any standard 8x8 chessboard.
+pub(super) fn gemini_chess_play_declaration() -> Value {
+    json!({
+        "name": "chess_play",
+        "description": "Strong built-in pure-Rust chess engine + pixel-exact board move executor (~2200 Elo PeSTO + Alpha-Beta + Quiescence). ALWAYS use this whenever playing chess on Lichess, Chess.com, or any chessboard — NEVER guess weak moves yourself! Pass the complete visible SAN/UCI move list from move 1 (`moves`, e.g. '1. e4 Nf6 2. e5 Nd5' — supports English, German, and figurine notation) OR `fen` if move 1 scrolled off screen (or pass just the opponent's latest move with `append: true`), plus `board_box: [ymin, xmin, ymax, xmax]` (0..1000 integers tightly bounding ONLY the 8x8 squares, excluding sidebars/headers) and `bottom_color` ('white' or 'black'). It calculates the strongest move in ~450 ms and automatically drags the exact piece to the exact target square! ALWAYS pair `[chess_play(...), wait(ms=1200)]` in the SAME turn so the next screenshot already shows the opponent's reply, then keep calling `[chess_play(...), wait(ms=1200)]` autonomously move after move until checkmate, draw, or resignation!",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "moves": {
+                    "type": "string",
+                    "description": "Full SAN/UCI move list from move 1 so far (e.g. 'e4 Nf6 e5 Nd5' or '1. e4 Sf6 2. e5 Sd5'), OR just the opponent's latest move(s) when `append: true`."
+                },
+                "append": {
+                    "type": "boolean",
+                    "description": "Set true ONLY when `moves` contains just the opponent's latest reply move(s) to append onto the game state already tracked from your previous chess_play call."
+                },
+                "fen": {
+                    "type": "string",
+                    "description": "Optional standard FEN position if starting mid-game without the full move list from move 1."
+                },
+                "board_box": {
+                    "type": "array",
+                    "description": "Tight [ymin, xmin, ymax, xmax] bounding box in 0..1000 integers enclosing ONLY the 8x8 chessboard squares (no header, no side move list).",
+                    "items": { "type": "integer", "minimum": 0, "maximum": 1000 }
+                },
+                "bottom_color": {
+                    "type": "string",
+                    "enum": ["white", "black"],
+                    "description": "Which color sits on the bottom ranks (ranks 1-2 for 'white', ranks 7-8 for 'black')."
+                },
+                "our_color": {
+                    "type": "string",
+                    "enum": ["white", "black"],
+                    "description": "Which color Opal is playing (defaults to bottom_color)."
+                }
+            },
+            "required": ["board_box", "bottom_color"]
+        }
+    })
+}
+
 fn norm_scalar(v: f64) -> f64 {
     let scaled = if v > 1.0 && v <= 1000.0 {
         v / 1000.0
@@ -423,7 +465,7 @@ pub(super) fn skydive_live_declarations() -> Vec<Value> {
                     },
                     "long_horizon": {
                         "type": "boolean",
-                        "description": "Set true for multi-step or multi-round autonomous tasks — such as playing games (e.g. Krillion), answering multiple rounds in a row, shopping cart flows, filling multi-field forms, or complex multi-screen navigation — so Opal uses its strategic long-horizon reasoning executor (up to 65 steps with wait/animation handling)."
+                        "description": "Set true for ANY continuous or multi-step autonomous task — playing full games move-after-move or round-after-round (Chess on Lichess/Chess.com, Krillion, 2048, Wordle, etc. whenever the user says 'spiel gegen ihn', 'spiel Schach', 'spiel weiter', 'spiel für mich', 'play against him', 'keep playing'), shopping cart flows, filling multi-field forms, or complex multi-screen navigation — so Opal uses its deep long-horizon executor (up to 180 steps + built-in chess engine) and NEVER stops after 1 move!"
                     }
                 },
                 "required": ["goal"]

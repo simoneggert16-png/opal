@@ -61,7 +61,7 @@ BREVITY RULE (CRITICAL): Keep normal spoken replies to **1–2 short, crisp sent
 (1b) 'ZEIG MIR' / 'ÖFFNE' = ALWAYS `desktop_task` WITH DIRECT `url`! Whenever the user says 'zeig mir ...', 'öffne ...', 'auf dem Bildschirm zeigen', 'mach die Website auf', or asks to SEE prices/products/videos/pages on screen, ALWAYS call desktop_task(goal=\"...\", url=\"https://...\", open_only=true) with the exact direct search URL (e.g. `https://www.migros.ch/de/search?query=Mango`, `https://www.coop.ch/de/search/?text=Mango`, `https://www.galaxus.ch/de/search?q=...`, `https://www.youtube.com/results?search_query=...`, `https://www.google.com/search?q=...`)! It opens in 5 ms and hands you the fresh loaded screenshot so you can answer concisely in ~2 seconds!\n\
 (1c) PURE SPOKEN WEB Q&A (`web_search`): ONLY when the user asks a pure spoken question WITHOUT asking to open or show a website (e.g. 'Wie viel kostet ...', 'Vergleich das mal mit deutschen Supermärkten', 'Wie ging das Spiel aus'), call web_search(query=\"...\") (~1s) and answer in 1–2 short sentences.\n\
 (2) HEADLESS LOCAL AGENTIC CAPABILITIES (`run_agent`): Use `run_agent` ONLY for local coding, fixing bugs, editing repos/git, searching the user's Obsidian Second Brain Vault (notes, school/KSH exams, projects), Gmail, or Calendar — with ZERO terminal windows! Default to mode=\"quick\".\n\
-(3) DESKTOP CONTROL & LONG-HORIZON GAMES (`desktop_task`): For ANY visual PC action — clicking, typing, shopping cart, DRAWING in MS Paint, YouTube, WhatsApp, Photoshop, or PLAYING GAMES (like Krillion) — IMMEDIATELY call desktop_task(goal=\"...\") with ZERO pre-tool speech! NEVER say 'Alles klar, ich starte eine neue Runde' or 'Ich sehe die Seite noch nicht' WITHOUT calling desktop_task in the same turn! For multi-round games (e.g. 'Spiel Krillion', 'Spiel das Spiel noch mal'), multi-step shopping carts, or forms, ALWAYS set `long_horizon: true` and pass the COMPLETE multi-round goal (e.g. start new round, wait for each category, type an ultra-niche obscure English answer, press Enter, wait for score animation, click Next/Continue, and keep playing multiple rounds autonomously!). If the target website is ALREADY open on screen, omit `url` so it does NOT reload a duplicate tab!\n\
+(3) DESKTOP CONTROL & CONTINUOUS AUTONOMOUS GAMES (`desktop_task`): For ANY visual PC action — clicking, typing, shopping cart, DRAWING in MS Paint, YouTube, WhatsApp, Photoshop, or PLAYING GAMES (Chess on Lichess/Chess.com, Krillion, etc.) — IMMEDIATELY call desktop_task(goal=\"...\") with ZERO pre-tool speech! NEVER say 'Alles klar, ich spiele' WITHOUT calling desktop_task in the same turn! CRITICAL FOR GAMES: When the user says 'spiel gegen ihn', 'spiele gegen ihn', 'spiel Schach', 'spiel weiter', 'spiel für mich', 'spiel dieses Spiel', 'play against him', or 'keep playing', ALWAYS set `long_horizon: true` and pass the COMPLETE continuous multi-move autonomous goal (play the ENTIRE game move after move / round after round until game over or user interruption — NEVER rewrite it into a single move like 'move e4 to e5' and NEVER pick chess moves yourself, because Opal's long-horizon executor has a built-in ~2200 Elo chess engine!). Only set `long_horizon: false` for a single explicit one-off move (e.g. 'mach nur den nächsten Zug') or a single button click. If the target website is ALREADY open on screen, omit `url` so it does NOT reload a duplicate tab!\n\
 (4) BARGE-IN & HONESTY: After any tool returns, report ONLY confirmed results in 1–2 short sentences. If the user interrupts you with a correction or new question, immediately drop the previous answer and follow their new instruction.";
 
 #[derive(Clone)]
@@ -142,7 +142,7 @@ impl Live {
                 .ok()
                 .map(|s| s.trim().to_owned())
                 .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "low".into());
+                .unwrap_or_else(|| "medium".into());
             let long_profile = ProfileConfig {
                 adapter: "gemini".into(),
                 model: Some(long_model),
@@ -783,7 +783,30 @@ impl Live {
                     ready_frame = Some(frame);
                 }
                 incoming = receive(&mut socket) => {
-                    match session.handle_incoming(&ctx, &destination, &mut socket, incoming?).await? {
+                    let incoming = match incoming {
+                        Ok(val) => val,
+                        Err(ModelError::Transport(_))
+                            if real_gemini
+                                && is_brain
+                                && open
+                                && !session.awaiting_turn
+                                && session.audio_out_samples == 0 =>
+                        {
+                            // Gemini Live enforces a 120s idle WebSocket close (1008). Reconnect
+                            // transparently in the background instead of bubbling a session error!
+                            crate::session_log::record(
+                                "gemini_live_idle_reconnect",
+                                json!({ "session_id": ctx.session_id }),
+                            );
+                            socket = self
+                                .acquire_socket(&ctx.session_id, real_gemini, is_brain)
+                                .await?;
+                            ready_frame = None;
+                            continue;
+                        }
+                        Err(err) => return Err(err),
+                    };
+                    match session.handle_incoming(&ctx, &destination, &mut socket, incoming).await? {
                         None => {
                             if real_gemini {
                                 crate::session_log::record(
@@ -794,7 +817,9 @@ impl Live {
                             if real_gemini
                                 && is_brain
                                 && open
-                                && (live_media::is_live_screen() || live_media::is_live_camera())
+                                && (!session.awaiting_turn
+                                    || live_media::is_live_screen()
+                                    || live_media::is_live_camera())
                                 && session.resumption_handle.is_some()
                             {
                                 socket = self
@@ -1206,6 +1231,7 @@ struct Session {
     echo: EchoGate,
     speaking: bool,
     transcript: String,
+    last_user_request: String,
 }
 
 impl Session {
@@ -1350,7 +1376,27 @@ impl Session {
         let value = match item {
             BrainInput::Observation { .. } => unreachable!("observations use the video encoder"),
             BrainInput::Text(text) => {
-                self.utterance_ended = false;
+                self.last_user_request = text.clone();
+                // Typed command from Opal HUD: drop any stray ambient mic pre-roll and hold
+                // utterance_ended briefly so background noise cannot hijack the typed request.
+                self.idle_pre_roll.clear();
+                self.audio = false;
+                self.voiced_packets = 0;
+                self.quiet_packets = 0;
+                self.utterance_ended = true;
+                self.utterance_ended_at = Some(Instant::now());
+                if self.skydive_enabled
+                    && let Some((obs, rev)) = self.latest.take()
+                    && let Ok(data) = media::jpeg(obs.frame, 1280).await
+                {
+                    let _ = send(
+                        socket,
+                        json!({"realtimeInput":{"video":{"mimeType":"image/jpeg","data":data}}}),
+                    )
+                    .await;
+                    self.scene.observation_id = Some(obs.observation_id);
+                    self.scene.revision = rev;
+                }
                 json!({"realtimeInput":{"text":text}})
             }
             BrainInput::Audio(pcm) => {
@@ -1838,7 +1884,12 @@ impl Session {
                 );
                 self.pending_agent = Some(pending);
             } else if let Some(pid) = primary_desktop_id {
-                let combined_goal = goals.join(" Danach: ");
+                let raw_goal = goals.join(" Danach: ");
+                let (combined_goal, effective_long_horizon) = skydive::enforce_continuous_play_goal(
+                    &self.last_user_request,
+                    &raw_goal,
+                    primary_desktop_long_horizon,
+                );
                 crate::session_log::record(
                     "gemini_live_tool_call",
                     json!({
@@ -1848,7 +1899,7 @@ impl Session {
                             "goal": combined_goal,
                             "url": primary_desktop_url,
                             "open_only": primary_desktop_open_only,
-                            "long_horizon": primary_desktop_long_horizon,
+                            "long_horizon": effective_long_horizon,
                         }
                     }),
                 );
@@ -1857,7 +1908,7 @@ impl Session {
                     goal: combined_goal,
                     url: primary_desktop_url,
                     open_only: primary_desktop_open_only,
-                    long_horizon: primary_desktop_long_horizon,
+                    long_horizon: effective_long_horizon,
                 });
             }
             return Ok(false);
@@ -2040,6 +2091,10 @@ impl Session {
                 && let Some(in_txt) = content["inputTranscription"]["text"].as_str()
                 && !in_txt.trim().is_empty()
             {
+                if !self.last_user_request.is_empty() {
+                    self.last_user_request.push(' ');
+                }
+                self.last_user_request.push_str(in_txt.trim());
                 crate::session_log::record("gemini_live_user_heard", json!({ "text": in_txt }));
             }
             if let Some(text) = content["outputTranscription"]["text"].as_str() {
@@ -2090,6 +2145,7 @@ impl Session {
                     self.quiet_packets = 0;
                     self.audio = false;
                     self.idle_pre_roll.clear();
+                    self.last_user_request.clear();
                     self.awaiting_turn = false;
                     // Keep the hot Gemini Live WebSocket open continuously across voice turns
                     // (0 ms reconnect delay, zero SpeechOnset gap — just like a live phone call!).

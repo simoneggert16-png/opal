@@ -2,6 +2,7 @@
 pub(crate) mod agent_bridge;
 mod anthropic;
 mod chat;
+pub(super) mod chess_engine;
 mod deepseek;
 mod echo;
 pub(super) mod gemini_live;

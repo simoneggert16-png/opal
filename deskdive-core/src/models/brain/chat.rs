@@ -3,6 +3,7 @@
 use std::{
     collections::{BTreeMap, HashMap},
     sync::Arc,
+    time::Duration,
 };
 
 use futures::{FutureExt, StreamExt};
@@ -11,17 +12,18 @@ use tokio::sync::Mutex;
 
 use super::{
     Brain, BrainEvent, BrainInput, Ctx, Input, ModelError, Output, ProfileConfig, anthropic,
-    deepseek, media, ollama, openai_compat, tools,
+    chess_engine, deepseek, media, ollama, openai_compat, tools,
     transport::{Events, Records, Transport, invalid_response, output},
 };
 use crate::{
-    control::{Evidence, ResultMsg, Update},
-    models::Verdict,
+    control::{Action, Evidence, ResultMsg, Update},
+    desktop::NormPoint,
+    models::{Target, Verdict},
 };
 use tools::FinishOnSuccess;
 
 const MAX_COALESCED_OBSERVATIONS: usize = 64;
-const MAX_AUTONOMOUS_STEPS: usize = 65;
+const MAX_AUTONOMOUS_STEPS: usize = 180;
 
 const GEMINI_DIRECT_SYSTEM_PROMPT: &str = "You are DeskDive (Skydive), an ultra-fast real-time Windows 11 desktop control agent. On every step you see the active monitor plus [Desktop state] (Active focused window + current Mouse cursor marked with a red crosshair).\n\
 SPEED & PRECISION RULES:\n\
@@ -33,7 +35,9 @@ SPEED & PRECISION RULES:\n\
 6. NATIVE SCREENSHOTS (`take_screenshot`): To take a screenshot of the active window or full screen, ALWAYS call semantic_action(intent=\"take_screenshot\", target=\"window\") (or target=\"screen\") — NEVER fumble with Snipping Tool! It immediately saves a PNG file AND copies the image to the Windows Clipboard so you can paste it right into WhatsApp/Discord/etc. using [click(message box), key([\"Ctrl\",\"v\"])], wait for the image preview screenshot, then key([\"Enter\"])!\n\
 7. CREATIVE APPS (Photoshop, Camera Raw, Lightroom, DaVinci) & STRICT HONESTY: Dismiss any startup/GPU popups first, then ACTUALLY perform every requested edit (e.g. for Cinematic Colorgrading in Camera Raw/Photoshop: adjust Temperature/Tint, Contrast, Highlights/Shadows, Blacks/Whites, Vibrance, Color Grading wheels/Presets via dragging sliders or typing numeric values into the slider input boxes) and visually verify the image visibly changed! NEVER claim you edited or colorgraded something if you only opened the file or dismissed a dialog — honestly report exactly which steps succeeded and what remains.\n\
 8. WEB SHOPPING & E-COMMERCE: If a cookie banner blocks the page, dismiss/accept it first. To add a product (e.g. Mango on Migros/Coop/Galaxus/Amazon) to the cart, inspect the visible product grid below the header (y > 0.22), scroll down if products are below the fold, and click the orange/green cart/'In den Warenkorb'/'+' button or the product card using tight `box_2d` — NEVER click random top-header icons at y < 0.12 unless searching.
-9. LONG-HORIZON, GAMES & MULTI-ROUND AUTONOMY (e.g. Krillion): When playing a game or executing a multi-step/multi-round goal, NEVER stop after clicking Start or typing 1 answer while an animation or score evaluation is playing! Call `wait(ms=1500)` during loading/diving/reveal animations (it automatically returns a fresh post-wait screenshot!), then immediately read the new category/state, batch `[click(input), text(\"...\"), key([\"Enter\"])]` in ONE turn, click Next/Continue/Play Again, and KEEP PLAYING continuously until the game ends or the full goal is done! For trivia/word games asking for niche/obscure answers ('extrem nischig', 'was niemand kennt'), pick genuinely rare, valid, unambiguous answers — NEVER mainstream top-10 clichés! If a click did not advance the screen, NEVER click the exact same pixel again — inspect the screenshot carefully or use `target={\"query\":\"exact visible button label\"}`.
+9. LONG-HORIZON, GAMES & MULTI-ROUND AUTONOMY (Chess, Krillion, etc.): When playing a game or executing a multi-step/multi-round goal, NEVER stop after 1 move or while an animation/opponent think is running! KEEP PLAYING continuously move after move / round after round until the game actually ends (checkmate/draw/game over) or the user interrupts!
+   - CHESS MASTERY (`chess_play`): On ANY chess site (Lichess, Chess.com, etc.), ALWAYS call `[chess_play(moves=\"...\", board_box=[ymin, xmin, ymax, xmax], bottom_color=\"white\"|\"black\"), wait(ms=1200)]` in the SAME turn instead of guessing moves manually! `chess_play` runs Opal's built-in ~2200 Elo PeSTO + Alpha-Beta + Quiescence chess engine and drags the exact piece pixel-perfectly. Read the move list from the right notation panel (English `Nf6`, German `Sf6`, or figurine `♞f6` all work — or pass `append: true` with just the opponent's newest reply move, or `fen` if move 1 scrolled off!). Measure `board_box` tightly around ONLY the 8x8 board squares! After `wait(ms=1200)`, inspect the fresh screenshot, read the opponent's reply, and IMMEDIATELY call `[chess_play(...), wait(ms=1200)]` again until checkmate/draw/resignation!
+   - TRIVIA / WORD GAMES (e.g. Krillion): Call `wait(ms=1500)` during loading/diving/reveal animations, read the new category, batch `[click(input), text(\"...\"), key([\"Enter\"])]` in ONE turn, pick genuinely rare niche answers (never mainstream clichés!), click Next/Continue, and KEEP PLAYING continuously! If a click did not advance the screen, never click the exact same pixel again — inspect carefully or use `target={\"query\":\"exact visible button label\"}`.
 10. FAST MULTI-ACTION BATCHES & COMPLETE EVERY STEP: Batch [click(box_2d), key([\"Ctrl\",\"a\"]), text(\"...\"), key([\"Enter\"])] in ONE turn for search boxes. Set `finish_on_success: true` ONLY on the final action of a short single-step task (NEVER during a multi-round game!). Complete EVERY part of the user's goal before replying concisely in the user's language with zero tool calls.";
 
 const GEMINI_GROUNDED_SYSTEM_PROMPT: &str = "You are DeskDive (Skydive), an ultra-fast real-time Windows 11 desktop control agent. On every step you see the active monitor plus [Desktop state] (Active focused window + current Mouse cursor marked with a red crosshair).\n\
@@ -46,7 +50,9 @@ SPEED & PRECISION RULES:\n\
 6. NATIVE SCREENSHOTS (`take_screenshot`): To take a screenshot of the active window or full screen, ALWAYS call semantic_action(intent=\"take_screenshot\", target=\"window\") (or target=\"screen\") — NEVER fumble with Snipping Tool! It immediately saves a PNG file AND copies the image to the Windows Clipboard so you can paste it right into WhatsApp/Discord/etc. using [click(message box), key([\"Ctrl\",\"v\"])], wait for the image preview screenshot, then key([\"Enter\"])!\n\
 7. CREATIVE APPS (Photoshop, Camera Raw, Lightroom, DaVinci) & STRICT HONESTY: Dismiss any startup/GPU popups first, then ACTUALLY perform every requested edit (e.g. for Cinematic Colorgrading in Camera Raw/Photoshop: adjust Temperature/Tint, Contrast, Highlights/Shadows, Blacks/Whites, Vibrance, Color Grading wheels/Presets via dragging sliders or typing numeric values into the slider input boxes) and visually verify the image visibly changed! NEVER claim you edited or colorgraded something if you only opened the file or dismissed a dialog — honestly report exactly which steps succeeded and what remains.\n\
 8. WEB SHOPPING & E-COMMERCE: If a cookie banner blocks the page, dismiss/accept it first. To add a product (e.g. Mango on Migros/Coop/Galaxus/Amazon) to the cart, inspect the visible product grid below the header (y > 0.22), scroll down if products are below the fold, and click the orange/green cart/'In den Warenkorb'/'+' button or the product card using tight `box_2d` — NEVER click random top-header icons at y < 0.12 unless searching.
-9. LONG-HORIZON, GAMES & MULTI-ROUND AUTONOMY (e.g. Krillion): When playing a game or executing a multi-step/multi-round goal, NEVER stop after clicking Start or typing 1 answer while an animation or score evaluation is playing! Call `wait(ms=1500)` during loading/diving/reveal animations (it automatically returns a fresh post-wait screenshot!), then immediately read the new category/state, batch `[click(input), text(\"...\"), key([\"Enter\"])]` in ONE turn, click Next/Continue/Play Again, and KEEP PLAYING continuously until the game ends or the full goal is done! For trivia/word games asking for niche/obscure answers ('extrem nischig', 'was niemand kennt'), pick genuinely rare, valid, unambiguous answers — NEVER mainstream top-10 clichés! If a click did not advance the screen, NEVER click the exact same pixel again — inspect the screenshot carefully or use `target={\"query\":\"exact visible button label\"}`.
+9. LONG-HORIZON, GAMES & MULTI-ROUND AUTONOMY (Chess, Krillion, etc.): When playing a game or executing a multi-step/multi-round goal, NEVER stop after 1 move or while an animation/opponent think is running! KEEP PLAYING continuously move after move / round after round until the game actually ends (checkmate/draw/game over) or the user interrupts!
+   - CHESS MASTERY (`chess_play`): On ANY chess site (Lichess, Chess.com, etc.), ALWAYS call `[chess_play(moves=\"...\", board_box=[ymin, xmin, ymax, xmax], bottom_color=\"white\"|\"black\"), wait(ms=1200)]` in the SAME turn instead of guessing moves manually! `chess_play` runs Opal's built-in ~2200 Elo PeSTO + Alpha-Beta + Quiescence chess engine and drags the exact piece pixel-perfectly. Read the move list from the right notation panel (English `Nf6`, German `Sf6`, or figurine `♞f6` all work — or pass `append: true` with just the opponent's newest reply move, or `fen` if move 1 scrolled off!). Measure `board_box` tightly around ONLY the 8x8 board squares! After `wait(ms=1200)`, inspect the fresh screenshot, read the opponent's reply, and IMMEDIATELY call `[chess_play(...), wait(ms=1200)]` again until checkmate/draw/resignation!
+   - TRIVIA / WORD GAMES (e.g. Krillion): Call `wait(ms=1500)` during loading/diving/reveal animations, read the new category, batch `[click(input), text(\"...\"), key([\"Enter\"])]` in ONE turn, pick genuinely rare niche answers (never mainstream clichés!), click Next/Continue, and KEEP PLAYING continuously! If a click did not advance the screen, never click the exact same pixel again — inspect carefully or use `target={\"query\":\"exact visible button label\"}`.
 10. FAST MULTI-ACTION BATCHES & COMPLETE EVERY STEP: Batch [click(box_2d), key([\"Ctrl\",\"a\"]), text(\"...\"), key([\"Enter\"])] in ONE turn for search boxes. Set `finish_on_success: true` ONLY on the final action of a short single-step task (NEVER during a multi-round game!). Complete EVERY part of the user's goal before replying concisely in the user's language with zero tool calls.";
 
 #[derive(Clone)]
@@ -184,6 +190,9 @@ struct Transcript {
     turn_steps: usize,
     last_aspect: f64,
     last_click: Option<(f64, f64, usize)>,
+    chess_pos: Option<super::chess_engine::Position>,
+    chess_moves_san: Vec<String>,
+    chess_notes: HashMap<String, Value>,
 }
 
 #[derive(Default)]
@@ -314,6 +323,7 @@ impl Transcript {
         // OS-only verification always returns `Uncertain` for in-app clicks/drags that do not
         // change the window title, which tricks models into triple-clicking the same toolbar icon.
         // Present it cleanly as executed so the model relies on the fresh post-action screenshot.
+        let extra_chess_note = self.chess_notes.remove(&id);
         let result = match result {
             ResultMsg::Verified(Evidence {
                 observation_id,
@@ -325,14 +335,26 @@ impl Transcript {
                 } else {
                     "Action executed. Inspect the updated screenshot to verify the visual effect."
                 };
-                json!({
+                let mut obj = json!({
                     "status": "executed",
                     "observation_id": observation_id,
                     "elapsed_ms": elapsed.as_millis(),
                     "note": note
-                })
+                });
+                if let Some(chess) = extra_chess_note {
+                    obj["chess_engine"] = chess;
+                }
+                obj
             }
-            other => media::tool_result(other),
+            other => {
+                let mut val = media::tool_result(other);
+                if let Some(chess) = extra_chess_note
+                    && let Some(map) = val.as_object_mut()
+                {
+                    map.insert("chess_engine".into(), chess);
+                }
+                val
+            }
         };
         let answer = match protocol {
             Protocol::Anthropic => {
@@ -472,7 +494,7 @@ impl Chat {
             };
             let full_system = if self.long_horizon {
                 format!(
-                    "{system_prompt}\n[LONG-HORIZON MODE ACTIVE]: Do NOT quit after 1 step or while a game/loading/diving/score animation is playing! Call wait(ms=1500) to capture the fresh post-animation screen, keep playing round after round or completing every step until the full goal ends, and never click the same dead coordinates twice."
+                    "{system_prompt}\n[LONG-HORIZON AUTONOMOUS MODE ACTIVE]: NEVER quit after 1 move or while an opponent/game/animation is running! Keep playing continuously move after move / round after round until the game truly finishes (checkmate, draw, resignation, or game over) or the user interrupts! For chess (Lichess/Chess.com), ALWAYS pair `[chess_play(...), wait(ms=1200)]` in ONE turn so Opal's ~2200 Elo engine plays strong moves continuously and automatically waits for the opponent's reply. Never click the same dead coordinates twice."
                 )
             } else {
                 system_prompt.to_owned()
@@ -503,6 +525,7 @@ impl Chat {
             // long-horizon games & SPA animations can settle instead of misclicking or quitting!
             // Add native aspect-corrected freehand/geometric `draw` tool for instant 1-call drawing.
             declarations.push(tools::gemini_draw_declaration());
+            declarations.push(tools::gemini_chess_play_declaration());
             // Expose Gemini's native `box_2d: [ymin, xmin, ymax, xmax]` (0..1000) directly inside
             // target schemas so Gemini 4 executes pixel-accurate clicks in ONE call (0ms motor latency).
             let box_2d_schema = json!({
@@ -628,7 +651,7 @@ impl Chat {
                             if keep < 16
                                 && matches!(
                                     next.name.as_str(),
-                                    "click" | "drag" | "move" | "scroll" | "text" | "key"
+                                    "click" | "drag" | "move" | "scroll" | "text" | "key" | "chess_play"
                                 )
                             {
                                 keep += 1;
@@ -709,9 +732,44 @@ impl Chat {
             let mut updates = Vec::<Update>::new();
             let mut finish_rule = FinishOnSuccess::Never;
             let mut batch_error: Option<(usize, ModelError)> = None;
+            let mut batch_chess_notes: Vec<(String, Value)> = Vec::new();
+            let mut next_chess_state: Option<(super::chess_engine::Position, Vec<String>)> = None;
             for (index, call) in calls.iter().enumerate() {
                 if call.id.is_empty() || calls[..index].iter().any(|prior| prior.id == call.id) {
                     return Err(invalid_response());
+                }
+                if self.is_gemini && call.name == "chess_play" {
+                    let prev_pos = next_chess_state
+                        .as_ref()
+                        .map(|(p, _)| *p)
+                        .or(history.chess_pos);
+                    let prev_sans = next_chess_state
+                        .as_ref()
+                        .map(|(_, s)| s.clone())
+                        .unwrap_or_else(|| history.chess_moves_san.clone());
+                    match call
+                        .args()
+                        .and_then(|args| resolve_chess_play_args(args, prev_pos, prev_sans))
+                    {
+                        Ok(resolved) => match execute_chess_play(resolved).await {
+                            Ok((update, note, updated_state)) => {
+                                if let Some(st) = updated_state {
+                                    next_chess_state = Some(st);
+                                }
+                                batch_chess_notes.push((call.id.clone(), note));
+                                updates.push(update);
+                                continue;
+                            }
+                            Err(err) => {
+                                batch_error = Some((index, err));
+                                break;
+                            }
+                        },
+                        Err(err) => {
+                            batch_error = Some((index, err));
+                            break;
+                        }
+                    }
                 }
                 match call
                     .args()
@@ -747,7 +805,9 @@ impl Chat {
                     retries += 1;
                     turn.push(assistant);
                     for (idx, call) in calls.iter().enumerate() {
-                        let hint = if self.motor == super::MotorMode::Grounded {
+                        let hint = if call.name == "chess_play" {
+                            "Re-read the exact visible move list on screen carefully (e.g. '1. e4 Nf6 2. e5 Nd5'), or pass `append: true` with just the opponent's latest move, or pass a valid `fen` string, and retry chess_play."
+                        } else if self.motor == super::MotorMode::Grounded {
                             "Retry with target={\"query\":\"exact visible UI element label\"}."
                         } else {
                             "Retry with valid normalized [0,1] point coordinates like {\"point\":{\"x\":0.5,\"y\":0.5}}."
@@ -766,6 +826,13 @@ impl Chat {
                     continue;
                 }
                 return Err(err);
+            }
+            if let Some((pos, sans)) = next_chess_state {
+                history.chess_pos = Some(pos);
+                history.chess_moves_san = sans;
+            }
+            for (cid, note) in batch_chess_notes {
+                history.chess_notes.insert(cid, note);
             }
             break (assistant, calls, updates, finish_rule);
         };
@@ -795,7 +862,7 @@ impl Chat {
                     && idx > 0
                     && matches!(
                         call.name.as_str(),
-                        "click" | "drag" | "move" | "scroll" | "text" | "key"
+                        "click" | "drag" | "move" | "scroll" | "text" | "key" | "wait" | "chess_play"
                     )
                     && let BrainEvent::Update { envelope, .. } = &mut ev
                 {
@@ -840,6 +907,9 @@ impl Brain for Chat {
                             return Err(ModelError::Protocol("Missing tool results".into()));
                         }
                         history.turn_steps = 0;
+                        history.chess_pos = None;
+                        history.chess_moves_san.clear();
+                        history.chess_notes.clear();
                         vec![json!({"role":"user","content":text})]
                     }
                     BrainInput::ToolResult { command_id, result } => {
@@ -922,4 +992,213 @@ impl Brain for Chat {
             Ok(())
         })
     }
+}
+
+struct ChessPlayRequest {
+    pos: chess_engine::Position,
+    sans: Vec<String>,
+    board_box: [f64; 4],
+    white_at_bottom: bool,
+    our_side: i8,
+}
+
+fn resolve_chess_play_args(
+    args: Value,
+    prev_pos: Option<chess_engine::Position>,
+    prev_sans: Vec<String>,
+) -> Result<ChessPlayRequest, ModelError> {
+    let invalid = |msg: String| ModelError::Protocol(format!("chess_play: {msg}"));
+    let bbox_arr = args
+        .get("board_box")
+        .and_then(Value::as_array)
+        .filter(|a| a.len() == 4)
+        .ok_or_else(|| invalid("board_box must be [ymin, xmin, ymax, xmax]".into()))?;
+    let mut board_box = [0.0f64; 4];
+    for (i, v) in bbox_arr.iter().enumerate() {
+        board_box[i] = v
+            .as_f64()
+            .filter(|n| n.is_finite())
+            .ok_or_else(|| invalid(format!("board_box[{i}] must be a number")))?;
+    }
+    if board_box[2] <= board_box[0] || board_box[3] <= board_box[1] {
+        return Err(invalid(
+            "board_box must have ymax > ymin and xmax > xmin".into(),
+        ));
+    }
+
+    let bottom_color = args
+        .get("bottom_color")
+        .and_then(Value::as_str)
+        .unwrap_or("white")
+        .to_ascii_lowercase();
+    let white_at_bottom = bottom_color != "black";
+    let our_color = args
+        .get("our_color")
+        .and_then(Value::as_str)
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_else(|| bottom_color.clone());
+    let our_side = if our_color == "black" { -1 } else { 1 };
+
+    let append = args.get("append").and_then(Value::as_bool).unwrap_or(false);
+    let fen = args
+        .get("fen")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let moves_str = args
+        .get("moves")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+
+    let (pos, sans) = if let Some(fen_str) = fen {
+        let mut p = chess_engine::Position::from_fen(fen_str).map_err(invalid)?;
+        let applied = if moves_str.is_empty() {
+            Vec::new()
+        } else {
+            p.apply_moves_str(moves_str).map_err(invalid)?
+        };
+        (p, applied)
+    } else if append && let Some(mut p) = prev_pos {
+        let mut s = prev_sans;
+        if !moves_str.is_empty() {
+            let applied = p.apply_moves_str(moves_str).map_err(invalid)?;
+            s.extend(applied);
+        }
+        (p, s)
+    } else {
+        let mut fresh = chess_engine::Position::startpos();
+        match fresh.apply_moves_str(moves_str) {
+            Ok(applied) => (fresh, applied),
+            Err(first_err) => {
+                // Smart fallback: if the model passed only the opponent's newest move(s)
+                // without setting `append: true`, continue seamlessly from our tracked position.
+                if let Some(mut p) = prev_pos {
+                    let mut s = prev_sans;
+                    match p.apply_moves_str(moves_str) {
+                        Ok(applied) => {
+                            s.extend(applied);
+                            (p, s)
+                        }
+                        Err(_) => return Err(invalid(first_err)),
+                    }
+                } else {
+                    return Err(invalid(first_err));
+                }
+            }
+        }
+    };
+
+    Ok(ChessPlayRequest {
+        pos,
+        sans,
+        board_box,
+        white_at_bottom,
+        our_side,
+    })
+}
+
+async fn execute_chess_play(
+    req: ChessPlayRequest,
+) -> Result<
+    (
+        Update,
+        Value,
+        Option<(chess_engine::Position, Vec<String>)>,
+    ),
+    ModelError,
+> {
+    let moves_so_far = req.sans.join(" ");
+    match req.pos.status() {
+        chess_engine::GameStatus::Ongoing => {}
+        other => {
+            let status_str = format!("{other:?}");
+            return Ok((
+                Update::Ready(Action::Inspect { target: None }),
+                json!({
+                    "game_over": true,
+                    "status": status_str,
+                    "moves_so_far": moves_so_far,
+                    "next_instruction": "The chess game is OVER! Stop calling tools and announce the final result to the user."
+                }),
+                Some((req.pos, req.sans)),
+            ));
+        }
+    }
+
+    if req.pos.side != req.our_side {
+        return Ok((
+            Update::Ready(Action::Wait(Duration::from_millis(1200))),
+            json!({
+                "status": "waiting_for_opponent",
+                "side_to_move": req.pos.side_name(),
+                "moves_so_far": moves_so_far,
+                "next_instruction": "It is still the opponent's turn — waited 1200ms. Read the opponent's new move on the fresh screenshot and immediately call [chess_play(...), wait(ms=1200)]!"
+            }),
+            Some((req.pos, req.sans)),
+        ));
+    }
+
+    let pos_for_search = req.pos;
+    let search = tokio::task::spawn_blocking(move || chess_engine::search_best_move(&pos_for_search, 480))
+        .await
+        .map_err(|e| ModelError::Protocol(format!("chess_play worker failed: {e}")))?
+        .map_err(|e| ModelError::Protocol(format!("chess_play search failed: {e}")))?;
+
+    let (fx, fy) = chess_engine::square_to_norm(search.best_move.from, req.board_box, req.white_at_bottom);
+    let (tx, ty) = chess_engine::square_to_norm(search.best_move.to, req.board_box, req.white_at_bottom);
+
+    let next_pos = req.pos.make_move(search.best_move);
+    let mut next_sans = req.sans;
+    next_sans.push(search.san.clone());
+    let next_moves_str = next_sans.join(" ");
+    let post_status = next_pos.status();
+    let game_over_after = post_status != chess_engine::GameStatus::Ongoing;
+
+    crate::session_log::record(
+        "chess_engine_move",
+        json!({
+            "uci": search.uci,
+            "san": search.san,
+            "score_cp": search.score_cp,
+            "depth": search.depth,
+            "nodes": search.nodes,
+            "elapsed_ms": search.elapsed_ms,
+            "from": { "x": fx, "y": fy },
+            "to": { "x": tx, "y": ty },
+            "game_over_after": game_over_after,
+        }),
+    );
+
+    let mut note = json!({
+        "played_uci": search.uci,
+        "played_san": search.san,
+        "eval_cp": search.score_cp,
+        "depth": search.depth,
+        "nodes": search.nodes,
+        "elapsed_ms": search.elapsed_ms,
+        "moves_so_far": next_moves_str,
+        "game_over_after_move": game_over_after,
+    });
+    if game_over_after {
+        note["post_status"] = json!(format!("{post_status:?}"));
+        note["next_instruction"] = json!(
+            "Our move ended the chess game! Confirm on the screenshot, then stop calling tools and announce the result to the user."
+        );
+    } else if search.best_move.promo != 0 {
+        note["promotion_target"] = json!({ "x": tx, "y": ty });
+        note["next_instruction"] = json!(
+            "A pawn promotion drag was executed! On the next screenshot, if a promotion popup is open, click the Queen at promotion_target, then read the opponent's reply and continue calling [chess_play(...), wait(ms=1200)]!"
+        );
+    } else {
+        note["next_instruction"] = json!(
+            "Piece dragged cleanly. Look at the fresh screenshot to read the opponent's reply move, then IMMEDIATELY call [chess_play(moves=\"<moves_so_far> <opponent_reply>\", board_box=..., bottom_color=...), wait(ms=1200)] to keep playing autonomously until the game ends! Do NOT stop!"
+        );
+    }
+
+    let update = Update::Ready(Action::Drag {
+        from: Target::Point(NormPoint { x: fx, y: fy }),
+        to: Target::Point(NormPoint { x: tx, y: ty }),
+    });
+    Ok((update, note, Some((next_pos, next_sans))))
 }

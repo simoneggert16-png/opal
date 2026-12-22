@@ -546,6 +546,80 @@ fn detect_fast_launch(goal: &str, active_window: Option<&str>) -> Option<FastLau
     None
 }
 
+/// Detect when the user explicitly asked Opal to play a game continuously/autonomously
+/// ("spiele gegen ihn", "spiel Schach", "spiel weiter", "play against him", "keep playing")
+/// rather than making a single one-off move ("mach nur den nächsten Zug").
+pub(super) fn is_continuous_play_request(user_text: &str) -> bool {
+    let lower = user_text.trim().to_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    // Single-move commands must NOT be hijacked into a full autonomous game loop.
+    if ["nächsten zug", "naechsten zug", "einen zug", "one move", "next move"]
+        .iter()
+        .any(|s| lower.contains(s))
+    {
+        return false;
+    }
+    // Pure navigation button clicks ("gehe auf gegen den computer spielen", "klicke auf ...")
+    if ["gehe auf", "geh auf", "klick", "click", "öffne", "oeffne", "open "]
+        .iter()
+        .any(|p| lower.starts_with(p))
+    {
+        return false;
+    }
+    const CONTINUOUS_PHRASES: &[&str] = &[
+        "spiel gegen",
+        "spiele gegen",
+        "gegen ihn",
+        "spiel schach",
+        "spiele schach",
+        "spiel weiter",
+        "spiele weiter",
+        "weiterspielen",
+        "spiel für mich",
+        "spiele für mich",
+        "spiel fuer mich",
+        "alleine spielen",
+        "selber spielen",
+        "spiel dieses spiel",
+        "spiel das spiel",
+        "spiel krillion",
+        "spiele krillion",
+        "spiel eine partie",
+        "spiele eine partie",
+        "play against",
+        "play chess",
+        "keep playing",
+        "play for me",
+        "play this game",
+        "play the game",
+        "play autonomously",
+    ];
+    CONTINUOUS_PHRASES.iter().any(|p| lower.contains(p))
+}
+
+/// Prevent Gemini Live from lazily downgrading a continuous gameplay command (e.g.
+/// "spiele gegen ihn") into a 1-move micromanaged goal (`long_horizon: false`).
+pub(super) fn enforce_continuous_play_goal(
+    user_text: &str,
+    goal: &str,
+    long_horizon: bool,
+) -> (String, bool) {
+    if !is_continuous_play_request(user_text) {
+        return (goal.to_owned(), long_horizon);
+    }
+    let upgraded = format!(
+        "AUTONOMOUS CONTINUOUS GAMEPLAY MODE (User requested: \"{}\"). \
+         Original summary: {}. \
+         MANDATORY RULES: Play the ENTIRE game on screen autonomously move after move / round after round until the game ends (checkmate, draw, resignation, or game over) or the user interrupts — NEVER stop after 1 move! \
+         If this is a chess game (Lichess, Chess.com, etc.), ALWAYS use the built-in `chess_play` engine tool paired with `wait(ms=1200)` in the same turn on EVERY move so our ~2200 Elo engine computes strong, legal moves and drags them with pixel accuracy continuously!",
+        user_text.trim(),
+        goal.trim()
+    );
+    (upgraded, true)
+}
+
 pub(super) fn is_long_horizon_goal(goal: &str, hint: bool) -> bool {
     if hint {
         return true;
@@ -559,6 +633,15 @@ pub(super) fn is_long_horizon_goal(goal: &str, hint: bool) -> bool {
         "step by step",
         "alle schritte",
         "autonomous",
+        "continuous",
+        "weiterspielen",
+        "alleine spielen",
+        "keep playing",
+        "play against",
+        "play chess",
+        "spiel schach",
+        "spiele schach",
+        "gegen ihn",
         "warenkorb",
         "shopping cart",
         "add to cart",
@@ -576,8 +659,8 @@ pub(super) fn is_long_horizon_goal(goal: &str, hint: bool) -> bool {
         return true;
     }
     // Single UI click / press / open commands (e.g. "Klicke auf die Schaltfläche für ein
-    // 1+0 Bullet Spiel") belong on `helium-fast` (~1s, honors `finish_on_success`) even when
-    // the target button label happens to contain words like "Spiel" or "Game"!
+    // 1+0 Bullet Spiel" or "Klicke auf 'Gegen den Computer spielen'") belong on `helium-fast`
+    // (~1s, honors `finish_on_success`) even when the target label contains "Spiel"!
     let starts_single_ui = [
         "klick", "click", "drück", "drueck", "press", "öffne", "oeffne", "open ", "schließ",
         "close ",
@@ -595,8 +678,14 @@ pub(super) fn is_long_horizon_goal(goal: &str, hint: bool) -> bool {
         "spiel das",
         "spiel dieses",
         "spiel eine",
+        "spiel gegen",
         "spielen",
         "play ",
+        "chess",
+        "schach",
+        "stockfish",
+        "lichess",
+        "chess.com",
         "runde",
         "round",
         "nisch",
@@ -1105,6 +1194,9 @@ pub(super) async fn execute_task(
                         if !matches!(update, Update::Cancelled(_)) {
                             envelope.observation_id = None;
                         }
+                        // Refresh Owner's deadline on every autonomous step so multi-minute
+                        // games (40+ chess moves, Krillion) never hit model_timeout.
+                        let _ = events.emit(BrainEvent::TextDelta(String::new())).await;
                         events.emit(BrainEvent::Update { envelope, update }).await?;
                     }
                     Some(Ok(BrainEvent::TextDelta(delta))) => {
@@ -1320,6 +1412,18 @@ mod tests {
             "Klicke auf die 1+0 Bullet Schaltfläche auf Lichess, um ein neues Spiel zu starten.",
             false
         ));
+        assert!(!is_long_horizon_goal("Klicke auf 'Gegen den Computer spielen' auf Lichess", false));
         assert!(!is_long_horizon_goal("Öffne YouTube", false));
+        assert!(is_continuous_play_request("spiele gegen ihn"));
+        assert!(is_continuous_play_request("Spiel Schach gegen den Computer"));
+        assert!(!is_continuous_play_request("Mach den nächsten Zug."));
+        assert!(!is_continuous_play_request("Gehe auf gegen den Computer spielen."));
+        let (upgraded, lh) = enforce_continuous_play_goal(
+            "spiele gegen ihn",
+            "Make a move in the chess game on Lichess against Stockfish by moving e4 to e5",
+            false,
+        );
+        assert!(lh);
+        assert!(upgraded.contains("chess_play"));
     }
 }
