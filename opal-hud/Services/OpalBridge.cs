@@ -33,6 +33,12 @@ public sealed class OpalBridge : IDisposable
     private string _lastReplyText = string.Empty;
     private string _activeAgentLabel = "Agent";
     private DateTime _lastSpeakUtc = DateTime.MinValue;
+    private bool _liveScreenEnabled;
+    private bool _liveCameraEnabled;
+    private int _cameraFrameBusy;
+
+    public bool IsLiveScreenEnabled { get { lock (_gate) { return _liveScreenEnabled; } } }
+    public bool IsLiveCameraEnabled { get { lock (_gate) { return _liveCameraEnabled; } } }
 
     public OpalBridge()
     {
@@ -152,6 +158,27 @@ public sealed class OpalBridge : IDisposable
                 proc.BeginOutputReadLine();
                 proc.BeginErrorReadLine();
                 _process = proc;
+
+                // Re-apply active live screen/camera toggles after fresh engine start
+                bool wantScreen = _liveScreenEnabled;
+                bool wantCamera = _liveCameraEnabled;
+                if (wantScreen || wantCamera)
+                {
+                    _ = Task.Run(async () =>
+                    {
+                        try
+                        {
+                            await Task.Delay(750).ConfigureAwait(false);
+                            if (!SafeHasExited(proc))
+                            {
+                                if (wantScreen) await proc.StandardInput.WriteLineAsync("/live-screen on").ConfigureAwait(false);
+                                if (wantCamera) await proc.StandardInput.WriteLineAsync("/live-camera on").ConfigureAwait(false);
+                                await proc.StandardInput.FlushAsync().ConfigureAwait(false);
+                            }
+                        }
+                        catch { }
+                    });
+                }
             }
             catch (Exception ex)
             {
@@ -197,6 +224,92 @@ public sealed class OpalBridge : IDisposable
         }
     }
 
+    public void SetLiveScreen(bool enabled)
+    {
+        Process? target;
+        bool freshStart = false;
+        lock (_gate)
+        {
+            _liveScreenEnabled = enabled;
+            if (enabled && (_process is null || SafeHasExited(_process)))
+            {
+                freshStart = true;
+                Start();
+            }
+            target = _process;
+        }
+        if (target is not null && !freshStart)
+        {
+            string line = enabled ? "/live-screen on" : "/live-screen off";
+            WriteStdinAsync(target, line);
+        }
+    }
+
+    public void SetLiveCamera(bool enabled)
+    {
+        Process? target;
+        bool freshStart = false;
+        lock (_gate)
+        {
+            _liveCameraEnabled = enabled;
+            if (enabled && (_process is null || SafeHasExited(_process)))
+            {
+                freshStart = true;
+                Start();
+            }
+            target = _process;
+        }
+        if (target is not null && !freshStart)
+        {
+            string line = enabled ? "/live-camera on" : "/live-camera off";
+            WriteStdinAsync(target, line);
+        }
+    }
+
+    public void SendCameraFrame(string base64Jpeg)
+    {
+        if (string.IsNullOrWhiteSpace(base64Jpeg)) return;
+        Process? target;
+        lock (_gate)
+        {
+            if (!_liveCameraEnabled || _process is null || SafeHasExited(_process)) return;
+            target = _process;
+        }
+        if (Interlocked.Exchange(ref _cameraFrameBusy, 1) != 0) return;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                if (!SafeHasExited(target))
+                {
+                    await target.StandardInput.WriteLineAsync($"/camera-frame {base64Jpeg}").ConfigureAwait(false);
+                    await target.StandardInput.FlushAsync().ConfigureAwait(false);
+                }
+            }
+            catch { }
+            finally
+            {
+                Interlocked.Exchange(ref _cameraFrameBusy, 0);
+            }
+        });
+    }
+
+    private static void WriteStdinAsync(Process target, string line)
+    {
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                if (!SafeHasExited(target))
+                {
+                    await target.StandardInput.WriteLineAsync(line).ConfigureAwait(false);
+                    await target.StandardInput.FlushAsync().ConfigureAwait(false);
+                }
+            }
+            catch { }
+        });
+    }
+
     public void Stop()
     {
         Process? procToKill;
@@ -204,6 +317,8 @@ public sealed class OpalBridge : IDisposable
         {
             procToKill = _process;
             _process = null;
+            _liveScreenEnabled = false;
+            _liveCameraEnabled = false;
             _phase = VoicePhase.Stopped;
             _statusText = "Opal ready";
             _detailText = "Gemini 4 Live · DeskDive Core (@lymvista)";
@@ -313,6 +428,18 @@ public sealed class OpalBridge : IDisposable
                     {
                         case "gemini_live_ready":
                             _phase = VoicePhase.Listening; _statusText = "Listening"; _detailText = "Gemini 4 Live";
+                            break;
+                        case "live_media_standby":
+                            _liveScreenEnabled = false;
+                            break;
+                        case "live_media_mode":
+                            if (payload.ValueKind == JsonValueKind.Object)
+                            {
+                                if (payload.TryGetProperty("live_screen", out var ls) && ls.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                                    _liveScreenEnabled = ls.GetBoolean();
+                                if (payload.TryGetProperty("live_camera", out var lc) && lc.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                                    _liveCameraEnabled = lc.GetBoolean();
+                            }
                             break;
                         case "gemini_live_user_heard":
                             string heard = GetStr(payload, "text");

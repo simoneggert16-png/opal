@@ -16,7 +16,7 @@ use super::{
     Brain, BrainEvent, BrainInput, Ctx, Input, ModelError, Output, ProfileConfig, agent_bridge,
     chat,
     echo::EchoGate,
-    media, skydive, tools,
+    live_media, media, skydive, tools,
     transport::{Events, Socket, Transport, invalid_response, output, receive, send},
 };
 use crate::{
@@ -57,7 +57,7 @@ const LIVE_VOICE_SYSTEM_PROMPT: &str = "You are DeskDive, a fast, natural real-t
 const SKYDIVE_VOICE_SYSTEM_PROMPT: &str = "You are Opal, an ultra-fast, natural real-time voice, desktop, and multi-agent assistant for Windows 11. Always speak naturally, warmly, and VERY CONCISELY out loud in the user's language (fluent German when spoken to in German). Never read out raw Markdown characters.\n\
 BREVITY RULE (CRITICAL): Keep normal spoken replies to **1–2 short, crisp sentences (max ~25 words)**! NEVER ramble, lecture, or read long lists of 5 prices unless the user explicitly asks for full details or 'lies alles vor'.\n\
 (0) SIDE-CONVERSATION & ADDRESSEE DETECTION: Speech IS for you whenever the user addresses you ('Hey', 'Opal', 'Skydive', 'DeskDive', 'Antigravity'), asks ANY question or follow-up ('Vergleich das mal...', 'Zeig mir...', 'Auf dem Bildschirm zeigen', 'Stopp'), or gives a PC command. NEVER ignore genuine user questions! Only call stay_silent(reason=...) when speech is unmistakably NOT for you (talking to another person in the room, Discord teammate callouts, or YouTube/video audio).\n\
-(1) LIVE SCREEN READING & HONESTY: You automatically receive a brand-new live screenshot right when the user finishes speaking! When asked 'Lies die Kategorie', 'Was steht hier', or 'Was siehst du?', read ONLY what is on your NEWEST live screenshot — NEVER repeat old text from an earlier round, and NEVER guess app names like 'Notion'!\n\
+(1) LIVE SCREEN & WEBCAM VISION + HONESTY: You receive live visual frames from the user's Windows 11 screen (either continuous 1 FPS Screen Share or a brand-new live snapshot right when the user speaks) AND/OR their live Windows Webcam when Camera Share is toggled ON! Describe, read, solve (e.g. paper math/homework held up to the camera), coach, or answer based strictly on your NEWEST live visual frame — NEVER repeat old text from an earlier round, and NEVER guess app names like 'Notion'!\n\
 (1b) 'ZEIG MIR' / 'ÖFFNE' = ALWAYS `desktop_task` WITH DIRECT `url`! Whenever the user says 'zeig mir ...', 'öffne ...', 'auf dem Bildschirm zeigen', 'mach die Website auf', or asks to SEE prices/products/videos/pages on screen, ALWAYS call desktop_task(goal=\"...\", url=\"https://...\", open_only=true) with the exact direct search URL (e.g. `https://www.migros.ch/de/search?query=Mango`, `https://www.coop.ch/de/search/?text=Mango`, `https://www.galaxus.ch/de/search?q=...`, `https://www.youtube.com/results?search_query=...`, `https://www.google.com/search?q=...`)! It opens in 5 ms and hands you the fresh loaded screenshot so you can answer concisely in ~2 seconds!\n\
 (1c) PURE SPOKEN WEB Q&A (`web_search`): ONLY when the user asks a pure spoken question WITHOUT asking to open or show a website (e.g. 'Wie viel kostet ...', 'Vergleich das mal mit deutschen Supermärkten', 'Wie ging das Spiel aus'), call web_search(query=\"...\") (~1s) and answer in 1–2 short sentences.\n\
 (2) HEADLESS LOCAL AGENTIC CAPABILITIES (`run_agent`): Use `run_agent` ONLY for local coding, fixing bugs, editing repos/git, searching the user's Obsidian Second Brain Vault (notes, school/KSH exams, projects), Gmail, or Calendar — with ZERO terminal windows! Default to mode=\"quick\".\n\
@@ -326,6 +326,8 @@ impl Live {
         let mut open = true;
         let mut ready_frame: Option<EncodedFrame> = None;
         let mut next_frame = Instant::now();
+        let mut last_camera_seq: u64 = 0;
+        let mut next_camera_poll = Instant::now();
         loop {
             // A readable call still belongs to the last transmitted frame, and
             // an already-readable cancellation must settle before a queued local
@@ -344,6 +346,18 @@ impl Live {
                                 "gemini_live_ws_eof",
                                 json!({ "audio_out_samples": session.audio_out_samples }),
                             );
+                        }
+                        if real_gemini
+                            && is_brain
+                            && open
+                            && (live_media::is_live_screen() || live_media::is_live_camera())
+                            && session.resumption_handle.is_some()
+                        {
+                            socket = self
+                                .acquire_socket(&ctx.session_id, real_gemini, is_brain)
+                                .await?;
+                            ready_frame = None;
+                            break;
                         }
                         return Ok(());
                     };
@@ -411,10 +425,12 @@ impl Live {
                         json!({"realtimeInput":{"video":{"mimeType":"image/jpeg","data":data}}}),
                     )
                     .await?;
-                    next_frame = Instant::now() + Duration::from_secs(1);
+                    next_frame = Instant::now() + Duration::from_millis(950);
                     session.scene.observation_id = Some(id);
                     session.scene.revision = revision;
-                    session.awaiting_turn = true;
+                    if !live_media::is_live_screen() {
+                        session.awaiting_turn = true;
+                    }
                 }
                 break;
             }
@@ -732,6 +748,7 @@ impl Live {
                 && Instant::now() >= next_frame
                 && session.latest.is_some()
                 && (!session.skydive_enabled
+                    || live_media::is_live_screen()
                     || session.audio
                     || session.awaiting_turn
                     || session.scene.observation_id.is_none())
@@ -775,10 +792,34 @@ impl Live {
                                     json!({ "audio_out_samples": session.audio_out_samples }),
                                 );
                             }
+                            if real_gemini
+                                && is_brain
+                                && open
+                                && (live_media::is_live_screen() || live_media::is_live_camera())
+                                && session.resumption_handle.is_some()
+                            {
+                                socket = self
+                                    .acquire_socket(&ctx.session_id, real_gemini, is_brain)
+                                    .await?;
+                                ready_frame = None;
+                                continue;
+                            }
                             return Ok(());
                         }
                         Some(true) => ready_frame = None,
                         Some(false) => {}
+                    }
+                }
+                _ = tokio::time::sleep_until(next_camera_poll),
+                    if real_gemini && is_brain && open && live_media::is_live_camera() => {
+                    next_camera_poll = Instant::now() + Duration::from_millis(250);
+                    if let Some((seq, b64)) = live_media::take_camera_frame_if_newer(last_camera_seq) {
+                        last_camera_seq = seq;
+                        let _ = send(
+                            &mut socket,
+                            json!({"realtimeInput":{"video":{"mimeType":"image/jpeg","data":b64}}}),
+                        )
+                        .await;
                     }
                 }
                 item = input.next(), if open => {
@@ -798,9 +839,12 @@ impl Live {
                 _ = tokio::time::sleep_until(next_frame),
                     if open && session.encoding.is_empty() && ready_frame.is_none() && session.latest.is_some() => {}
                 // Keep persistent duplex Gemini Live sessions alive across idle listening intervals
-                // without hitting Owner's 60s model_timeout!
+                // without hitting Owner's 60s model_timeout, and auto-standby 1-FPS Live Screen if idle 120s.
                 _ = tokio::time::sleep(Duration::from_secs(18)),
                     if real_gemini && is_brain && open && !session.awaiting_turn => {
+                    if live_media::check_idle_standby() {
+                        eprintln!("[Opal] Live Screen Standby (120s inaktiv)");
+                    }
                     if let Destination::Brain(events) = &destination {
                         let _ = events.emit(BrainEvent::TextDelta(String::new())).await;
                     }
@@ -1164,7 +1208,13 @@ struct Session {
 impl Session {
     fn admit_latest(&mut self) {
         if let Some((observation, revision)) = self.latest.take() {
-            let limit = if self.real_gemini { 1280 } else { 1024 };
+            let limit = if live_media::is_live_screen() {
+                960
+            } else if self.real_gemini {
+                1280
+            } else {
+                1024
+            };
             self.encoding.push(
                 async move {
                     (
@@ -1249,6 +1299,7 @@ impl Session {
                 self.last_observation = Some((observation.clone(), scene_revision));
                 self.latest = Some((observation, scene_revision));
                 let should_stream_frame = !self.skydive_enabled
+                    || live_media::is_live_screen()
                     || self.audio
                     || self.awaiting_turn
                     || self.scene.observation_id.is_none();
@@ -1424,10 +1475,12 @@ impl Session {
                         self.utterance_ended_at = Some(Instant::now());
                         self.audio = false;
                         self.idle_pre_roll.clear();
+                        live_media::touch_activity();
                         // Push the freshest live screen snapshot RIGHT BEFORE audioStreamEnd so
-                        // Gemini Live ALWAYS sees live screen changes (e.g. new Krillion category!)
-                        // at the exact moment the user finishes speaking, with 0 idle video cost!
+                        // Gemini Live ALWAYS sees live screen changes (unless live camera alone is sharing)
+                        // at the exact moment the user finishes speaking!
                         if self.skydive_enabled
+                            && (!live_media::is_live_camera() || live_media::is_live_screen())
                             && let Some((obs, rev)) = self.latest.take()
                             && let Ok(data) = media::jpeg(obs.frame, 1280).await
                         {

@@ -27,6 +27,7 @@ public partial class MainWindow : Window
     private readonly AntigravityMonitor _agMonitor = new();
     private readonly FullscreenWatcher _fullscreenWatcher = new();
     private readonly OpalBridge _voice = new();
+    private readonly WebcamService _webcam = new();
     private readonly VirtualScreenService _virtualScreen = new();
     private VirtualScreenWindow? _virtualScreenWin;
     private readonly LiquidBackdropSampler _backdropSampler = new();
@@ -94,6 +95,15 @@ public partial class MainWindow : Window
 
         _localTimer = new DispatcherTimer(DispatcherPriority.Normal) { Interval = TimeSpan.FromMilliseconds(_showcaseMode ? 50 : 220) };
         _localTimer.Tick += OnLocalTick;
+
+        _webcam.PreviewFrameReady += bmp =>
+        {
+            Dispatcher.BeginInvoke(DispatcherPriority.Render, () =>
+            {
+                if (_webcam.IsRunning) LiveCameraImage.Source = bmp;
+            });
+        };
+        _webcam.StreamJpegReady += b64 => _voice.SendCameraFrame(b64);
 
         _hoverExpandTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(150) };
         _hoverExpandTimer.Tick += (_, _) =>
@@ -310,6 +320,7 @@ public partial class MainWindow : Window
         _voice.Toggle();
         _voiceSnap = _voice.Poll();
         if (_voiceSnap.IsRunning) { _manualHidden = false; EnsureTopmostNoActivate(); }
+        else { _ = StopCameraCleanlyAsync(); }
         ApplyStateToUi();
         RecomputeTargets();
     }
@@ -329,6 +340,7 @@ public partial class MainWindow : Window
         }
         _hwndSource?.RemoveHook(WndProc);
         _mouseHook?.Dispose(); _mouseHook = null;
+        _webcam.Dispose();
         _voice.Dispose();
         _virtualScreenWin?.Close();
         _virtualScreen.Dispose();
@@ -515,6 +527,14 @@ public partial class MainWindow : Window
 
         var newVoice = _voice.Poll();
         if (!Equals(newVoice, _voiceSnap)) { _voiceSnap = newVoice; _uiDirty = true; }
+        if (!_voiceSnap.IsRunning && _webcam.IsRunning)
+        {
+            _ = StopCameraCleanlyAsync();
+        }
+        if (_lastLiveScreenUi != _voice.IsLiveScreenEnabled || _lastLiveCameraUi != _webcam.IsRunning)
+        {
+            _uiDirty = true;
+        }
 
         if ((++_agPollCounter % 3) == 1)
         {
@@ -677,10 +697,18 @@ public partial class MainWindow : Window
         MediaAgDivider.Visibility = (HasAnyMedia && showExpandedAg) ? Visibility.Visible : Visibility.Collapsed;
         ExpandedVoiceSection.Visibility = Visibility.Visible;
 
-        HeaderStatusDot.Fill = _voiceSnap.IsRunning ? BrushPureWhite
+        HeaderStatusDot.Fill = _webcam.IsRunning ? BrushRed
+            : (_voice.IsLiveScreenEnabled && _voiceSnap.IsRunning) ? BrushGreen
+            : _voiceSnap.IsRunning ? BrushPureWhite
             : HasActiveAntigravity ? (_ag.Phase == AntigravityPhase.Done ? BrushGreen : BrushPureWhite)
             : HasActiveMedia ? Freeze(_media.AccentColor)
             : BrushGreen;
+
+        if (!string.IsNullOrWhiteSpace(_liveCameraError))
+        {
+            ExpandedVoiceDetail.Text = _liveCameraError;
+        }
+        RefreshLiveMediaUi();
     }
 
     private void RecomputeTargets()
@@ -715,7 +743,7 @@ public partial class MainWindow : Window
         ExpandedLayer.Measure(new Size(436.0 - 4.0, double.PositiveInfinity));
         double measured = ExpandedLayer.DesiredSize.Height + 6.0;
         ExpandedLayer.Visibility = prevVis;
-        return Math.Clamp(Math.Ceiling(measured), 160.0, 520.0);
+        return Math.Clamp(Math.Ceiling(measured), 160.0, 660.0);
     }
 
     private void OnRenderFrame(object? sender, EventArgs e)
@@ -918,6 +946,108 @@ public partial class MainWindow : Window
             _lastCursorInsideSec = _animClock.Elapsed.TotalSeconds;
             SetExpanded(true);
         }
+    }
+
+    private bool _lastLiveScreenUi;
+    private bool _lastLiveCameraUi;
+    private string? _liveCameraError;
+
+    private void RefreshLiveMediaUi()
+    {
+        bool liveScreen = _voice.IsLiveScreenEnabled && _voiceSnap.IsRunning;
+        bool liveCam = _webcam.IsRunning;
+        _lastLiveScreenUi = liveScreen;
+        _lastLiveCameraUi = liveCam;
+
+        if (CompactLiveMediaDot is not null)
+        {
+            CompactLiveMediaDot.Visibility = (liveScreen || liveCam) ? Visibility.Visible : Visibility.Collapsed;
+            CompactLiveMediaDot.Fill = liveCam ? BrushRed : BrushGreen;
+        }
+
+        if (BtnLiveScreenStream is not null)
+        {
+            BtnLiveScreenStream.Background = liveScreen ? Freeze(Color.FromArgb(46, 48, 209, 88)) : Freeze(Color.FromArgb(24, 255, 255, 255));
+            BtnLiveScreenStream.BorderBrush = liveScreen ? Freeze(Color.FromArgb(120, 48, 209, 88)) : Freeze(Color.FromArgb(46, 255, 255, 255));
+            BtnLiveScreenStream.Foreground = liveScreen ? BrushPureWhite : BrushMutedLight;
+            LiveScreenStreamDot.Visibility = liveScreen ? Visibility.Visible : Visibility.Collapsed;
+            LiveScreenStreamLabel.Text = liveScreen ? "Live 1 FPS" : "Live Screen";
+        }
+
+        if (BtnLiveCameraStream is not null)
+        {
+            BtnLiveCameraStream.Background = liveCam ? Freeze(Color.FromArgb(52, 255, 69, 58)) : Freeze(Color.FromArgb(24, 255, 255, 255));
+            BtnLiveCameraStream.BorderBrush = liveCam ? Freeze(Color.FromArgb(140, 255, 69, 58)) : Freeze(Color.FromArgb(46, 255, 255, 255));
+            BtnLiveCameraStream.Foreground = liveCam ? BrushPureWhite : BrushMutedLight;
+            LiveCameraStreamDot.Visibility = liveCam ? Visibility.Visible : Visibility.Collapsed;
+            LiveCameraStreamLabel.Text = liveCam ? "Kamera Live" : "Kamera";
+        }
+
+        if (LiveCameraPreviewBorder is not null)
+        {
+            LiveCameraPreviewBorder.Visibility = liveCam ? Visibility.Visible : Visibility.Collapsed;
+            if (liveCam)
+            {
+                LiveCameraNameText.Text = $"LIVE · 1 FPS · {_webcam.CameraName}";
+            }
+            else
+            {
+                LiveCameraImage.Source = null;
+            }
+        }
+    }
+
+    private async Task StopCameraCleanlyAsync()
+    {
+        _voice.SetLiveCamera(false);
+        await _webcam.StopAsync().ConfigureAwait(false);
+        await Dispatcher.BeginInvoke(() =>
+        {
+            LiveCameraImage.Source = null;
+            _uiDirty = true;
+            ApplyStateToUi();
+            RecomputeTargets();
+        });
+    }
+
+    private void OnLiveScreenStreamToggleClick(object sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        if (_showcaseMode) return;
+        bool next = !(_voice.IsLiveScreenEnabled && _voiceSnap.IsRunning);
+        _voice.SetLiveScreen(next);
+        _voiceSnap = _voice.Poll();
+        if (_voiceSnap.IsRunning) { _manualHidden = false; EnsureTopmostNoActivate(); }
+        ApplyStateToUi();
+        RecomputeTargets();
+    }
+
+    private async void OnLiveCameraStreamToggleClick(object sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        if (_showcaseMode) return;
+        if (_webcam.IsRunning)
+        {
+            _liveCameraError = null;
+            await StopCameraCleanlyAsync();
+            return;
+        }
+        _liveCameraError = null;
+        LiveCameraStreamLabel.Text = "Startet...";
+        bool ok = await _webcam.StartAsync();
+        if (!ok)
+        {
+            _liveCameraError = _webcam.LastError ?? "Kamera nicht verfügbar";
+            _voice.SetLiveCamera(false);
+        }
+        else
+        {
+            _voice.SetLiveCamera(true);
+            _voiceSnap = _voice.Poll();
+            if (_voiceSnap.IsRunning) { _manualHidden = false; EnsureTopmostNoActivate(); }
+        }
+        ApplyStateToUi();
+        RecomputeTargets();
     }
 
     private void OnVoiceToggleClick(object sender, RoutedEventArgs e) { e.Handled = true; if (!_showcaseMode) ForceToggleVoiceFromButton(); }

@@ -116,6 +116,30 @@ pub async fn run(
                     pending = false;
                     continue;
                 }
+                if text.eq_ignore_ascii_case("/live-screen on") {
+                    deskdive::models::brain::live_media::set_live_screen(true);
+                    eprintln!("[Opal] Live Screen 1 FPS aktiv");
+                    continue;
+                }
+                if text.eq_ignore_ascii_case("/live-screen off") {
+                    deskdive::models::brain::live_media::set_live_screen(false);
+                    eprintln!("[Opal] Live Screen gestoppt (Smart On-Demand)");
+                    continue;
+                }
+                if text.eq_ignore_ascii_case("/live-camera on") {
+                    deskdive::models::brain::live_media::set_live_camera(true);
+                    eprintln!("[Opal] Kamera-Stream 1 FPS aktiv");
+                    continue;
+                }
+                if text.eq_ignore_ascii_case("/live-camera off") {
+                    deskdive::models::brain::live_media::set_live_camera(false);
+                    eprintln!("[Opal] Kamera-Stream gestoppt");
+                    continue;
+                }
+                if let Some(b64) = text.strip_prefix("/camera-frame ") {
+                    deskdive::models::brain::live_media::push_camera_frame(b64.trim().to_owned());
+                    continue;
+                }
                 if matches!(text, "/mute" | "/unmute") {
                     let target = if text == "/mute" { !muted } else { false };
                     muted = control.set_muted(target).await?;
