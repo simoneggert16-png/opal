@@ -632,6 +632,11 @@ impl Chat {
                                 )
                             {
                                 keep += 1;
+                            } else if keep < 16 && next.name == "wait" {
+                                // Allow a trailing `wait` (e.g. `[click(DESCEND), wait(1500)]`) so
+                                // animations settle in ONE turn, then stop to inspect fresh UI.
+                                keep += 1;
+                                break;
                             } else {
                                 break;
                             }

@@ -311,6 +311,7 @@ impl Owner {
                         && self.job.is_none()
                         && self.active_command.is_none()
                         && self.pending.is_none()
+                        && !crate::models::brain::live_media::is_desktop_task_active()
                         && self.desktop.capabilities().capture => {
                     self.last_vision_refresh = Instant::now();
                     if let Ok(observation) = self.desktop.observe(self.capture_request.clone()).await {

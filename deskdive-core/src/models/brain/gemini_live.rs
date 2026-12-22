@@ -511,7 +511,7 @@ impl Live {
                             );
                             send(&mut socket, json!({"realtimeInput":{"text":prompt}})).await?;
                         }
-                        session.awaiting_turn = true;
+                        session.reset_after_tool_response();
                     }
                 }
                 continue;
@@ -597,7 +597,7 @@ impl Live {
                             );
                             send(&mut socket, json!({"realtimeInput":{"text":prompt}})).await?;
                         }
-                        session.awaiting_turn = true;
+                        session.reset_after_tool_response();
                     }
                 }
                 continue;
@@ -737,7 +737,7 @@ impl Live {
                             );
                             send(&mut socket, json!({"realtimeInput":{"text":prompt}})).await?;
                         }
-                        session.awaiting_turn = true;
+                        session.reset_after_tool_response();
                     }
                 }
                 continue;
@@ -748,9 +748,8 @@ impl Live {
                 && Instant::now() >= next_frame
                 && session.latest.is_some()
                 && (!session.skydive_enabled
-                    || live_media::is_live_screen()
+                    || (live_media::is_live_screen() && !session.awaiting_turn)
                     || session.audio
-                    || session.awaiting_turn
                     || session.scene.observation_id.is_none())
             {
                 session
@@ -811,7 +810,11 @@ impl Live {
                     }
                 }
                 _ = tokio::time::sleep_until(next_camera_poll),
-                    if real_gemini && is_brain && open && live_media::is_live_camera() => {
+                    if real_gemini
+                        && is_brain
+                        && open
+                        && live_media::is_live_camera()
+                        && (!session.awaiting_turn || session.echo.is_playing()) => {
                     next_camera_poll = Instant::now() + Duration::from_millis(250);
                     if let Some((seq, b64)) = live_media::take_camera_frame_if_newer(last_camera_seq) {
                         last_camera_seq = seq;
@@ -1206,6 +1209,21 @@ struct Session {
 }
 
 impl Session {
+    /// Cleanly reset turn-listening state right after sending a `toolResponse` so:
+    /// 1) stale pre-tool frames aren't pushed behind `toolResponse`,
+    /// 2) the old utterance's `voiced_packets` never leaks into the next turn, and
+    /// 3) minor room/click noise won't unlock the mic and silence Gemini Live's spoken reply.
+    fn reset_after_tool_response(&mut self) {
+        self.latest = None;
+        self.audio = false;
+        self.voiced_packets = 0;
+        self.quiet_packets = 0;
+        self.idle_pre_roll.clear();
+        self.utterance_ended = true;
+        self.utterance_ended_at = Some(Instant::now());
+        self.awaiting_turn = true;
+    }
+
     fn admit_latest(&mut self) {
         if let Some((observation, revision)) = self.latest.take() {
             let limit = if live_media::is_live_screen() {
@@ -1299,9 +1317,8 @@ impl Session {
                 self.last_observation = Some((observation.clone(), scene_revision));
                 self.latest = Some((observation, scene_revision));
                 let should_stream_frame = !self.skydive_enabled
-                    || live_media::is_live_screen()
+                    || (live_media::is_live_screen() && !self.awaiting_turn)
                     || self.audio
-                    || self.awaiting_turn
                     || self.scene.observation_id.is_none();
                 if eligible && should_stream_frame && self.encoding.is_empty() {
                     if had_cached {
@@ -1407,7 +1424,7 @@ impl Session {
                         let timed_out = self
                             .utterance_ended_at
                             .is_some_and(|t| t.elapsed() > Duration::from_secs(4));
-                        let voice_thresh = (self.noise_floor_rms * 2.2).max(155.0);
+                        let voice_thresh = (self.noise_floor_rms * 2.6).max(195.0);
                         let resumed = timed_out
                             || pcm.chunks(320).any(|sub| {
                                 let rms = (sub.iter().map(|&s| f64::from(s).powi(2)).sum::<f64>()
@@ -1419,9 +1436,7 @@ impl Session {
                             self.utterance_ended = false;
                             self.utterance_ended_at = None;
                             self.quiet_packets = 0;
-                            if timed_out {
-                                self.voiced_packets = 0;
-                            }
+                            self.voiced_packets = 0;
                         } else {
                             return Ok(());
                         }

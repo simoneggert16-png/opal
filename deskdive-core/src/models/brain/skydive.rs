@@ -550,18 +550,15 @@ pub(super) fn is_long_horizon_goal(goal: &str, hint: bool) -> bool {
     if hint {
         return true;
     }
-    let lower = goal.to_lowercase();
-    const LONG_KEYWORDS: &[&str] = &[
+    let lower = goal.trim().to_lowercase();
+    const STRONG_MULTI_STEP: &[&str] = &[
         "krillion",
-        "spiel",
-        "play ",
-        "spielen",
-        "runde",
-        "round",
-        "nisch",
-        "obscure",
-        "kategorie",
-        "category",
+        "durchspielen",
+        "mehrere",
+        "komplett",
+        "step by step",
+        "alle schritte",
+        "autonomous",
         "warenkorb",
         "shopping cart",
         "add to cart",
@@ -570,17 +567,44 @@ pub(super) fn is_long_horizon_goal(goal: &str, hint: bool) -> bool {
         "auto-fill",
         "autofill",
         "ausfüllen",
-        "mehrere",
-        "komplett",
-        "durchspielen",
-        "step by step",
-        "alle schritte",
         "photoshop",
         "colorgrad",
         "excel",
         "spreadsheet",
     ];
-    LONG_KEYWORDS.iter().any(|kw| lower.contains(kw))
+    if STRONG_MULTI_STEP.iter().any(|kw| lower.contains(kw)) {
+        return true;
+    }
+    // Single UI click / press / open commands (e.g. "Klicke auf die Schaltfläche für ein
+    // 1+0 Bullet Spiel") belong on `helium-fast` (~1s, honors `finish_on_success`) even when
+    // the target button label happens to contain words like "Spiel" or "Game"!
+    let starts_single_ui = [
+        "klick", "click", "drück", "drueck", "press", "öffne", "oeffne", "open ", "schließ",
+        "close ",
+    ]
+    .iter()
+    .any(|p| lower.starts_with(p));
+    let has_chain = ["danach", "und dann", "then ", "and then"]
+        .iter()
+        .any(|c| lower.contains(c));
+    if starts_single_ui && !has_chain {
+        return false;
+    }
+    const PLAY_KEYWORDS: &[&str] = &[
+        "spiele ",
+        "spiel das",
+        "spiel dieses",
+        "spiel eine",
+        "spielen",
+        "play ",
+        "runde",
+        "round",
+        "nisch",
+        "obscure",
+        "kategorie",
+        "category",
+    ];
+    PLAY_KEYWORDS.iter().any(|kw| lower.contains(kw))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -605,6 +629,7 @@ pub(super) async fn execute_task(
     resumption_handle: &mut Option<String>,
     noise_floor_rms: f64,
 ) -> Result<TaskOutcome, ModelError> {
+    let _desktop_task_guard = super::live_media::DesktopTaskGuard::enter();
     let mut busy_voice =
         BusyVoiceDetector::for_desktop_task(noise_floor_rms, open_speakers, barge_grace_ms);
     let active_window = last_observation
@@ -749,11 +774,7 @@ pub(super) async fn execute_task(
             *live_seq += 1;
             steps += 1;
             let cmd_id = format!("skydive_fast_{task_seq}_{}", *live_seq);
-            let obs_id = if fast_attempt == 0 {
-                last_observation.as_ref().map(|(o, _)| o.observation_id)
-            } else {
-                None
-            };
+            let obs_id = None;
             if fast_attempt == 0 {
                 crate::session_log::record(
                     "skydive_fast_launch",
@@ -931,7 +952,7 @@ pub(super) async fn execute_task(
                             }
                             *live_seq += 1;
                             let snap_id = format!("skydive_snap_{task_seq}_{}", *live_seq);
-                            let snap_obs_id = last_observation.as_ref().map(|(o, _)| o.observation_id);
+                            let snap_obs_id = None;
                             let _ = events
                                 .emit(BrainEvent::Update {
                                     envelope: Envelope {
@@ -1080,6 +1101,9 @@ pub(super) async fn execute_task(
                         envelope.seq = *live_seq;
                         if !matches!(update, Update::SceneDelta { .. }) {
                             envelope.scene_revision = latest_scene_rev;
+                        }
+                        if !matches!(update, Update::Cancelled(_)) {
+                            envelope.observation_id = None;
                         }
                         events.emit(BrainEvent::Update { envelope, update }).await?;
                     }
@@ -1281,9 +1305,21 @@ mod tests {
             "Spiele eine neue Runde Krillion und tippe eine extrem nischige Antwort ein",
             false
         ));
+        assert!(is_long_horizon_goal(
+            "Play the Krillion game shown on screen, click DESCEND, and continue playing autonomously across multiple rounds.",
+            false
+        ));
         assert!(is_long_horizon_goal("Add the best Mango to the shopping cart", false));
         assert!(is_long_horizon_goal("Any custom task", true));
         assert!(!is_long_horizon_goal("Klick auf Begin Descent", false));
+        assert!(!is_long_horizon_goal(
+            "Klicke auf die Schaltfläche für ein 1+0 Bullet Spiel, um eine neue Partie zu starten.",
+            false
+        ));
+        assert!(!is_long_horizon_goal(
+            "Klicke auf die 1+0 Bullet Schaltfläche auf Lichess, um ein neues Spiel zu starten.",
+            false
+        ));
         assert!(!is_long_horizon_goal("Öffne YouTube", false));
     }
 }

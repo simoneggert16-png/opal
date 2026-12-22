@@ -13,6 +13,29 @@ const LIVE_SCREEN_IDLE_STANDBY: Duration = Duration::from_secs(120);
 
 static LIVE_SCREEN: AtomicBool = AtomicBool::new(false);
 static LIVE_CAMERA: AtomicBool = AtomicBool::new(false);
+static DESKTOP_TASK_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn is_desktop_task_active() -> bool {
+    DESKTOP_TASK_ACTIVE.load(Ordering::Acquire)
+}
+
+/// RAII guard that pauses Owner's idle background vision refreshes while Skydive
+/// is actively executing a `desktop_task` so passive frames never bump
+/// `status.observation_id` and cause `Stale observation` NACK loops.
+pub(crate) struct DesktopTaskGuard;
+
+impl DesktopTaskGuard {
+    pub(crate) fn enter() -> Self {
+        DESKTOP_TASK_ACTIVE.store(true, Ordering::Release);
+        Self
+    }
+}
+
+impl Drop for DesktopTaskGuard {
+    fn drop(&mut self) {
+        DESKTOP_TASK_ACTIVE.store(false, Ordering::Release);
+    }
+}
 
 struct MediaState {
     camera_seq: u64,
@@ -143,5 +166,15 @@ mod tests {
 
         set_live_camera(false);
         assert!(take_camera_frame_if_newer(0).is_none());
+    }
+
+    #[test]
+    fn desktop_task_guard_toggles_and_clears_on_drop() {
+        assert!(!is_desktop_task_active());
+        {
+            let _guard = DesktopTaskGuard::enter();
+            assert!(is_desktop_task_active());
+        }
+        assert!(!is_desktop_task_active());
     }
 }
