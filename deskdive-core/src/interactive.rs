@@ -140,13 +140,25 @@ pub async fn run(
                     deskdive::models::brain::live_media::push_camera_frame(b64.trim().to_owned());
                     continue;
                 }
-                if matches!(text, "/mute" | "/unmute") {
-                    let target = if text == "/mute" { !muted } else { false };
+                if text.eq_ignore_ascii_case("/mute on")
+                    || text.eq_ignore_ascii_case("/mute off")
+                    || text.eq_ignore_ascii_case("/mute")
+                    || text.eq_ignore_ascii_case("/unmute")
+                {
+                    let target = if text.eq_ignore_ascii_case("/mute on") {
+                        true
+                    } else if text.eq_ignore_ascii_case("/mute off")
+                        || text.eq_ignore_ascii_case("/unmute")
+                    {
+                        false
+                    } else {
+                        !muted
+                    };
                     muted = control.set_muted(target).await?;
                     if muted {
-                        eprintln!("[Mikrofon stummgeschaltet — tippe /mute oder /unmute zum Aktivieren]");
+                        eprintln!("[Opal] Mikrofon stummgeschaltet — aktive Tasks laufen weiter");
                     } else {
-                        eprintln!("[Mikrofon aktiv — sprich einfach drauf los!]");
+                        eprintln!("[Opal] Mikrofon aktiv");
                     }
                     continue;
                 }

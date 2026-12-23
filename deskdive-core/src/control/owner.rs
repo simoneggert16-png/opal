@@ -385,6 +385,16 @@ impl Owner {
                         let _ = self.present().await;
                     }
                 }
+                if self.config.deadband_px >= 32.0 {
+                    crate::session_log::record(
+                        "mic_mute_changed",
+                        serde_json::json!({
+                            "muted": self.muted,
+                            "state": format!("{:?}", self.status.state),
+                            "task_active": self.job.is_some() || self.dialogue.is_some(),
+                        }),
+                    );
+                }
                 let _ = reply.send(Ok(self.muted));
             }
             Control::Interrupt(envelope, update, reply) => {

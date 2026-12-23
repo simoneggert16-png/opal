@@ -71,6 +71,7 @@ public partial class MainWindow : Window
     private volatile bool _rearSideButtonForVoice = true;
 
     private static readonly SolidColorBrush BrushGreen = Freeze(Color.FromRgb(48, 209, 88));
+    private static readonly SolidColorBrush BrushAmber = Freeze(Color.FromArgb(230, 255, 159, 10));
     private static readonly SolidColorBrush BrushRed = Freeze(Color.FromArgb(224, 255, 69, 58));
     private static readonly SolidColorBrush BrushWhite = Freeze(Color.FromArgb(238, 255, 255, 255));
     private static readonly SolidColorBrush BrushPureWhite = Freeze(Color.FromRgb(255, 255, 255));
@@ -485,6 +486,8 @@ public partial class MainWindow : Window
                 if (cmd.Length == 0) continue;
                 if (cmd.Equals("!start", StringComparison.OrdinalIgnoreCase)) { _voice.Start(); _manualHidden = false; }
                 else if (cmd.Equals("!stop", StringComparison.OrdinalIgnoreCase)) { _voice.Stop(); }
+                else if (cmd.Equals("!mute", StringComparison.OrdinalIgnoreCase)) { _voice.SetMuted(true); }
+                else if (cmd.Equals("!unmute", StringComparison.OrdinalIgnoreCase)) { _voice.SetMuted(false); }
                 else if (cmd.StartsWith("!expand", StringComparison.OrdinalIgnoreCase))
                 {
                     double secs = 4.0;
@@ -640,7 +643,7 @@ public partial class MainWindow : Window
 
         if (_forceExpandedUntilSec > nowSec && !_isExpanded) SetExpanded(true);
 
-        if (_lastLiveScreenUi != _voice.IsLiveScreenEnabled || _lastLiveCameraUi != _webcam.IsRunning)
+        if (_lastLiveScreenUi != _voice.IsLiveScreenEnabled || _lastLiveCameraUi != _webcam.IsRunning || _lastMutedUi != _voice.IsMuted)
         {
             _uiDirty = true;
         }
@@ -772,9 +775,17 @@ public partial class MainWindow : Window
         }
 
         string compactPrefix = _voiceSnap.Phase == VoicePhase.Agent ? "Agent" : "Opal";
-        CompactVoiceText.Text = $"{compactPrefix} · {_voiceSnap.StatusText}";
-        ExpandedVoiceStatus.Text = _voiceSnap.StatusText;
-        ExpandedVoiceDetail.Text = string.IsNullOrWhiteSpace(_voiceSnap.DetailText) ? "Gemini 4 Live · DeskDive Core (@lymvista)" : _voiceSnap.DetailText;
+        bool isMuted = _voiceSnap.IsRunning && _voice.IsMuted;
+        string compactStatus = isMuted && _voiceSnap.Phase != VoicePhase.Listening
+            ? $"{_voiceSnap.StatusText} · Muted"
+            : _voiceSnap.StatusText;
+        CompactVoiceText.Text = $"{compactPrefix} · {compactStatus}";
+        ExpandedVoiceStatus.Text = isMuted && _voiceSnap.Phase != VoicePhase.Listening
+            ? $"{_voiceSnap.StatusText} · Mic muted"
+            : _voiceSnap.StatusText;
+        ExpandedVoiceDetail.Text = isMuted && _voiceSnap.Phase is VoicePhase.Executing or VoicePhase.Agent
+            ? "Mic muted — Opal keeps working while you talk"
+            : (string.IsNullOrWhiteSpace(_voiceSnap.DetailText) ? "Gemini 4 Live · DeskDive Core (@lymvista)" : _voiceSnap.DetailText);
 
         bool hasReply = !string.IsNullOrWhiteSpace(_voiceSnap.LastReplyText);
         LiveReplyBorder.Visibility = hasReply ? Visibility.Visible : Visibility.Collapsed;
@@ -803,6 +814,7 @@ public partial class MainWindow : Window
         ExpandedVoiceSection.Visibility = Visibility.Visible;
 
         HeaderStatusDot.Fill = _webcam.IsRunning ? BrushRed
+            : (_voiceSnap.IsRunning && _voice.IsMuted) ? BrushAmber
             : (_voice.IsLiveScreenEnabled && _voiceSnap.IsRunning) ? BrushGreen
             : _voiceSnap.IsRunning ? BrushPureWhite
             : HasActiveAntigravity ? (_ag.Phase == AntigravityPhase.Done ? BrushGreen : BrushPureWhite)
@@ -833,7 +845,7 @@ public partial class MainWindow : Window
         else
         {
             _expandBlendSpring.Target = 0.0;
-            if (_voiceSnap.IsRunning) { _widthSpring.Target = 334.0; _heightSpring.Target = 38.0; _radiusSpring.Target = 19.0; }
+            if (_voiceSnap.IsRunning) { _widthSpring.Target = 364.0; _heightSpring.Target = 38.0; _radiusSpring.Target = 19.0; }
             else if (HasActiveAntigravity) { _widthSpring.Target = 316.0; _heightSpring.Target = 38.0; _radiusSpring.Target = 19.0; }
             else if (HasAnyMedia) { _widthSpring.Target = 294.0; _heightSpring.Target = 38.0; _radiusSpring.Target = 19.0; }
             else { _widthSpring.Target = 172.0; _heightSpring.Target = 38.0; _radiusSpring.Target = 19.0; }
@@ -983,6 +995,13 @@ public partial class MainWindow : Window
     {
         if (!_voiceSnap.IsRunning) { ESV0.Height = 5; ESV1.Height = 10; ESV2.Height = 13; ESV3.Height = 7; return; }
         bool busy = _voiceSnap.Phase is VoicePhase.Executing or VoicePhase.Agent or VoicePhase.Speaking;
+        bool mutedIdle = _voice.IsMuted && !busy;
+        if (mutedIdle)
+        {
+            SV0.Height = 4.0; SV1.Height = 4.0; SV2.Height = 4.0; SV3.Height = 4.0; SV4.Height = 4.0;
+            ESV0.Height = 4.0; ESV1.Height = 4.0; ESV2.Height = 4.0; ESV3.Height = 4.0;
+            return;
+        }
         double speed = busy ? 10.8 : 6.4;
         double amp = _voiceSnap.Phase == VoicePhase.Starting ? 0.55 : 1.0;
 
@@ -1055,19 +1074,47 @@ public partial class MainWindow : Window
 
     private bool _lastLiveScreenUi;
     private bool _lastLiveCameraUi;
+    private bool _lastMutedUi;
     private string? _liveCameraError;
 
     private void RefreshLiveMediaUi()
     {
         bool liveScreen = _voice.IsLiveScreenEnabled && _voiceSnap.IsRunning;
         bool liveCam = _webcam.IsRunning;
+        bool muted = _voiceSnap.IsRunning && _voice.IsMuted;
         _lastLiveScreenUi = liveScreen;
         _lastLiveCameraUi = liveCam;
+        _lastMutedUi = muted;
+
+        if (CompactMuteBtn is not null)
+        {
+            CompactMuteBtn.Background = muted ? BrushAmber : Freeze(Color.FromArgb(36, 255, 255, 255));
+            CompactMuteBtn.BorderBrush = muted ? Freeze(Color.FromArgb(140, 255, 255, 255)) : Freeze(Color.FromArgb(66, 255, 255, 255));
+            CompactMuteBtn.ToolTip = muted
+                ? "Mikrofon wieder aktivieren (Opal hört dir dann wieder zu)"
+                : "Mikrofon stummschalten — Opal arbeitet weiter während du redest";
+            CompactMuteIconOn.Visibility = muted ? Visibility.Collapsed : Visibility.Visible;
+            CompactMuteIconOff.Visibility = muted ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        if (ExpandedMuteBtn is not null)
+        {
+            ExpandedMuteBtn.Visibility = _voiceSnap.IsRunning ? Visibility.Visible : Visibility.Collapsed;
+            ExpandedMuteBtn.Background = muted ? BrushAmber : Freeze(Color.FromArgb(28, 255, 255, 255));
+            ExpandedMuteBtn.BorderBrush = muted ? Freeze(Color.FromArgb(150, 255, 255, 255)) : Freeze(Color.FromArgb(54, 255, 255, 255));
+            ExpandedMuteBtn.Foreground = muted ? BrushObsidian : BrushPureWhite;
+            ExpandedMuteIconOn.Visibility = muted ? Visibility.Collapsed : Visibility.Visible;
+            ExpandedMuteIconOff.Visibility = muted ? Visibility.Visible : Visibility.Collapsed;
+            ExpandedMuteLabel.Text = muted ? "Muted" : "Mute";
+            ExpandedMuteBtn.ToolTip = muted
+                ? "Mikrofon wieder aktivieren (Opal hört dir dann wieder zu)"
+                : "Mikrofon stummschalten — Opal arbeitet weiter während du redest";
+        }
 
         if (CompactLiveMediaDot is not null)
         {
-            CompactLiveMediaDot.Visibility = (liveScreen || liveCam) ? Visibility.Visible : Visibility.Collapsed;
-            CompactLiveMediaDot.Fill = liveCam ? BrushRed : BrushGreen;
+            CompactLiveMediaDot.Visibility = (liveScreen || liveCam || muted) ? Visibility.Visible : Visibility.Collapsed;
+            CompactLiveMediaDot.Fill = liveCam ? BrushRed : (muted ? BrushAmber : BrushGreen);
         }
 
         if (BtnLiveScreenStream is not null)
@@ -1113,6 +1160,16 @@ public partial class MainWindow : Window
             ApplyStateToUi();
             RecomputeTargets();
         });
+    }
+
+    private void OnMuteToggleClick(object sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        if (_showcaseMode || !_voiceSnap.IsRunning) return;
+        _voice.ToggleMute();
+        _voiceSnap = _voice.Poll();
+        ApplyStateToUi();
+        RecomputeTargets();
     }
 
     private void OnLiveScreenStreamToggleClick(object sender, RoutedEventArgs e)

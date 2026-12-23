@@ -36,10 +36,12 @@ public sealed class OpalBridge : IDisposable
     private DateTime _speakExpectedEndUtc = DateTime.MinValue;
     private bool _liveScreenEnabled;
     private bool _liveCameraEnabled;
+    private bool _isMuted;
     private int _cameraFrameBusy;
 
     public bool IsLiveScreenEnabled { get { lock (_gate) { return _liveScreenEnabled; } } }
     public bool IsLiveCameraEnabled { get { lock (_gate) { return _liveCameraEnabled; } } }
+    public bool IsMuted { get { lock (_gate) { return _isMuted; } } }
 
     public OpalBridge()
     {
@@ -160,10 +162,11 @@ public sealed class OpalBridge : IDisposable
                 proc.BeginErrorReadLine();
                 _process = proc;
 
-                // Re-apply active live screen/camera toggles after fresh engine start
+                // Re-apply active live screen/camera/mute toggles after fresh engine start
                 bool wantScreen = _liveScreenEnabled;
                 bool wantCamera = _liveCameraEnabled;
-                if (wantScreen || wantCamera)
+                bool wantMuted = _isMuted;
+                if (wantScreen || wantCamera || wantMuted)
                 {
                     _ = Task.Run(async () =>
                     {
@@ -174,6 +177,7 @@ public sealed class OpalBridge : IDisposable
                             {
                                 if (wantScreen) await proc.StandardInput.WriteLineAsync("/live-screen on").ConfigureAwait(false);
                                 if (wantCamera) await proc.StandardInput.WriteLineAsync("/live-camera on").ConfigureAwait(false);
+                                if (wantMuted) await proc.StandardInput.WriteLineAsync("/mute on").ConfigureAwait(false);
                                 await proc.StandardInput.FlushAsync().ConfigureAwait(false);
                             }
                         }
@@ -311,6 +315,33 @@ public sealed class OpalBridge : IDisposable
         });
     }
 
+    public void SetMuted(bool muted)
+    {
+        Process? target;
+        lock (_gate)
+        {
+            _isMuted = muted;
+            target = _process is not null && !SafeHasExited(_process) ? _process : null;
+            if (target is not null && _phase == VoicePhase.Listening)
+            {
+                _statusText = muted ? "Mic muted" : "Listening";
+                _detailText = muted ? "You can talk freely · tasks keep running" : "Gemini 4 Live";
+            }
+        }
+        if (target is not null)
+        {
+            WriteStdinAsync(target, muted ? "/mute on" : "/mute off");
+        }
+    }
+
+    public bool ToggleMute()
+    {
+        bool next;
+        lock (_gate) { next = !_isMuted; }
+        SetMuted(next);
+        return next;
+    }
+
     public void Stop()
     {
         Process? procToKill;
@@ -320,6 +351,7 @@ public sealed class OpalBridge : IDisposable
             _process = null;
             _liveScreenEnabled = false;
             _liveCameraEnabled = false;
+            _isMuted = false;
             _phase = VoicePhase.Stopped;
             _statusText = "Opal ready";
             _detailText = "Gemini 4 Live · DeskDive Core (@lymvista)";
@@ -435,7 +467,22 @@ public sealed class OpalBridge : IDisposable
                     switch (ev)
                     {
                         case "gemini_live_ready":
-                            _phase = VoicePhase.Listening; _statusText = "Listening"; _detailText = "Gemini 4 Live";
+                            _phase = VoicePhase.Listening;
+                            _statusText = _isMuted ? "Mic muted" : "Listening";
+                            _detailText = _isMuted ? "You can talk freely · tasks keep running" : "Gemini 4 Live";
+                            break;
+                        case "mic_mute_changed":
+                            if (payload.ValueKind == JsonValueKind.Object
+                                && payload.TryGetProperty("muted", out var mEl)
+                                && mEl.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                            {
+                                _isMuted = mEl.GetBoolean();
+                                if (_phase == VoicePhase.Listening)
+                                {
+                                    _statusText = _isMuted ? "Mic muted" : "Listening";
+                                    _detailText = _isMuted ? "You can talk freely · tasks keep running" : "Gemini 4 Live";
+                                }
+                            }
                             break;
                         case "live_media_standby":
                             _liveScreenEnabled = false;
@@ -535,7 +582,9 @@ public sealed class OpalBridge : IDisposable
                             _speakExpectedEndUtc = DateTime.MinValue;
                             string spoken = GetStr(payload, "spoken_reply");
                             if (!string.IsNullOrWhiteSpace(spoken)) _lastReplyText = spoken.Trim();
-                            _phase = VoicePhase.Listening; _statusText = "Listening"; _detailText = "Gemini 4 Live";
+                            _phase = VoicePhase.Listening;
+                            _statusText = _isMuted ? "Mic muted" : "Listening";
+                            _detailText = _isMuted ? "You can talk freely · tasks keep running" : "Gemini 4 Live";
                             break;
                         case "gemini_live_resumption_reset":
                             _phase = VoicePhase.Starting; _statusText = "Reconnecting"; _detailText = "Session-Reset";
