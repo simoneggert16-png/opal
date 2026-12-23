@@ -89,6 +89,202 @@ pub async fn jpeg(frame: Arc<RgbaImage>, limit: u32) -> Result<String, ModelErro
     jpeg_with_cursor(frame, limit, None).await
 }
 
+/// Encode a crisp JPEG specifically for Gemini Live voice vision, optionally prepending a
+/// solid dark OS status bar ABOVE the scaled screenshot (zero overlap with screen pixels!)
+/// listing live open Windows taskbar apps so tiny ultrawide taskbar icons (e.g. Roblox)
+/// are ALWAYS 100% legible without confusing pinned-only shortcuts for running apps.
+pub async fn jpeg_for_live(
+    frame: Arc<RgbaImage>,
+    limit: u32,
+    os_banner: Option<String>,
+) -> Result<String, ModelError> {
+    tokio::task::spawn_blocking(move || {
+        if frame.width() == 0 || frame.height() == 0 {
+            return Err(ModelError::Protocol("Empty screen capture".into()));
+        }
+        let rgb = fast_downscale_rgb(&frame, limit);
+        let composed = match os_banner.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(banner) => prepend_os_banner(&rgb, banner),
+            None => rgb,
+        };
+        let mut bytes = Vec::with_capacity(96 * 1024);
+        JpegEncoder::new_with_quality(&mut bytes, 82)
+            .encode_image(&composed)
+            .map_err(|_| ModelError::Protocol("Cannot encode screen capture".into()))?;
+        Ok(STANDARD.encode(bytes))
+    })
+    .await
+    .map_err(|_| ModelError::Unavailable("Image encoder".into()))?
+}
+
+fn sanitize_banner_ascii(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 8);
+    for ch in text.chars() {
+        match ch {
+            'ä' | 'Ä' => out.push_str("AE"),
+            'ö' | 'Ö' => out.push_str("OE"),
+            'ü' | 'Ü' => out.push_str("UE"),
+            'ß' => out.push_str("SS"),
+            '–' | '—' | '•' | '·' => out.push('-'),
+            c if c.is_ascii() => out.push(c.to_ascii_uppercase()),
+            _ => out.push(' '),
+        }
+    }
+    out
+}
+
+fn glyph_5x7(ch: char) -> [u8; 7] {
+    match ch {
+        'A' => [0b01110, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001],
+        'B' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10001, 0b10001, 0b11110],
+        'C' => [0b01110, 0b10001, 0b10000, 0b10000, 0b10000, 0b10001, 0b01110],
+        'D' => [0b11100, 0b10010, 0b10001, 0b10001, 0b10001, 0b10010, 0b11100],
+        'E' => [0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b11111],
+        'F' => [0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b10000],
+        'G' => [0b01110, 0b10001, 0b10000, 0b10111, 0b10001, 0b10001, 0b01111],
+        'H' => [0b10001, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001],
+        'I' => [0b01110, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
+        'J' => [0b00111, 0b00010, 0b00010, 0b00010, 0b10010, 0b10010, 0b01100],
+        'K' => [0b10001, 0b10010, 0b10100, 0b11000, 0b10100, 0b10010, 0b10001],
+        'L' => [0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b11111],
+        'M' => [0b10001, 0b11011, 0b10101, 0b10101, 0b10001, 0b10001, 0b10001],
+        'N' => [0b10001, 0b11001, 0b10101, 0b10011, 0b10001, 0b10001, 0b10001],
+        'O' => [0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110],
+        'P' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10000, 0b10000, 0b10000],
+        'Q' => [0b01110, 0b10001, 0b10001, 0b10001, 0b10101, 0b10010, 0b01101],
+        'R' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10100, 0b10010, 0b10001],
+        'S' => [0b01111, 0b10000, 0b10000, 0b01110, 0b00001, 0b00001, 0b11110],
+        'T' => [0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100],
+        'U' => [0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110],
+        'V' => [0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01010, 0b00100],
+        'W' => [0b10001, 0b10001, 0b10001, 0b10101, 0b10101, 0b11011, 0b10001],
+        'X' => [0b10001, 0b10001, 0b01010, 0b00100, 0b01010, 0b10001, 0b10001],
+        'Y' => [0b10001, 0b10001, 0b01010, 0b00100, 0b00100, 0b00100, 0b00100],
+        'Z' => [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b10000, 0b11111],
+        '0' => [0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110],
+        '1' => [0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
+        '2' => [0b01110, 0b10001, 0b00001, 0b00110, 0b01000, 0b10000, 0b11111],
+        '3' => [0b11110, 0b00001, 0b00001, 0b01110, 0b00001, 0b00001, 0b11110],
+        '4' => [0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010],
+        '5' => [0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110],
+        '6' => [0b01110, 0b10000, 0b11110, 0b10001, 0b10001, 0b10001, 0b01110],
+        '7' => [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000],
+        '8' => [0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110],
+        '9' => [0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00001, 0b01110],
+        '|' => [0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100],
+        ':' => [0b00000, 0b00100, 0b00100, 0b00000, 0b00100, 0b00100, 0b00000],
+        '[' => [0b01110, 0b01000, 0b01000, 0b01000, 0b01000, 0b01000, 0b01110],
+        ']' => [0b01110, 0b00010, 0b00010, 0b00010, 0b00010, 0b00010, 0b01110],
+        '(' => [0b00010, 0b00100, 0b01000, 0b01000, 0b01000, 0b00100, 0b00010],
+        ')' => [0b01000, 0b00100, 0b00010, 0b00010, 0b00010, 0b00100, 0b01000],
+        '-' => [0b00000, 0b00000, 0b00000, 0b11111, 0b00000, 0b00000, 0b00000],
+        '_' => [0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b11111],
+        '.' => [0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b01100, 0b01100],
+        ',' => [0b00000, 0b00000, 0b00000, 0b00000, 0b00100, 0b00100, 0b01000],
+        '/' => [0b00001, 0b00010, 0b00100, 0b00100, 0b01000, 0b10000, 0b00000],
+        '+' => [0b00000, 0b00100, 0b00100, 0b11111, 0b00100, 0b00100, 0b00000],
+        '!' => [0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00000, 0b00100],
+        '?' => [0b01110, 0b10001, 0b00001, 0b00110, 0b00100, 0b00000, 0b00100],
+        '\'' => [0b00100, 0b00100, 0b01000, 0b00000, 0b00000, 0b00000, 0b00000],
+        '"' => [0b01010, 0b01010, 0b00000, 0b00000, 0b00000, 0b00000, 0b00000],
+        _ => [0; 7],
+    }
+}
+
+fn prepend_os_banner(rgb: &RgbImage, banner: &str) -> RgbImage {
+    let w = rgb.width();
+    let h = rgb.height();
+    let scale: u32 = if w >= 900 { 2 } else { 1 };
+    let char_step = 6 * scale;
+    let pad_x = 12 * scale / 2;
+    let max_chars = ((w.saturating_sub(pad_x * 2)) / char_step.max(1)).max(16) as usize;
+    let clean = sanitize_banner_ascii(banner);
+    let mut lines: Vec<String> = Vec::with_capacity(2);
+    let mut current = String::new();
+    for word in clean.split_whitespace() {
+        let sep = if current.is_empty() { 0 } else { 1 };
+        if current.len() + sep + word.len() <= max_chars {
+            if sep == 1 {
+                current.push(' ');
+            }
+            current.push_str(word);
+        } else {
+            if !current.is_empty() {
+                lines.push(current);
+                if lines.len() >= 2 {
+                    current = String::new();
+                    break;
+                }
+                current = String::new();
+            }
+            if word.len() > max_chars {
+                current.push_str(&word[..max_chars]);
+            } else {
+                current.push_str(word);
+            }
+        }
+    }
+    if !current.is_empty() && lines.len() < 2 {
+        lines.push(current);
+    }
+    if lines.is_empty() {
+        return rgb.clone();
+    }
+    let line_h = 7 * scale;
+    let line_gap = 4 * scale;
+    let pad_y = 6 * scale;
+    let bar_h = pad_y * 2 + (lines.len() as u32) * line_h + (lines.len().saturating_sub(1) as u32) * line_gap + 2;
+
+    let mut dst = vec![0u8; (w as usize) * ((h + bar_h) as usize) * 3];
+    // Fill banner background dark slate (#0D1117) and 2px cyan bottom separator (#38BDF8)
+    for y in 0..bar_h {
+        let is_sep = y >= bar_h - 2;
+        let (r, g, b) = if is_sep { (56u8, 189u8, 248u8) } else { (13u8, 17u8, 23u8) };
+        let row_start = (y as usize) * (w as usize) * 3;
+        for x in 0..(w as usize) {
+            let i = row_start + x * 3;
+            dst[i] = r;
+            dst[i + 1] = g;
+            dst[i + 2] = b;
+        }
+    }
+    // Blit original downscaled screen right below the banner
+    let screen_offset = (bar_h as usize) * (w as usize) * 3;
+    dst[screen_offset..].copy_from_slice(rgb.as_raw());
+
+    let mut out = RgbImage::from_raw(w, h + bar_h, dst).expect("matching composed buffer");
+    let fg = Rgb([248, 250, 252]);
+    let accent = Rgb([125, 211, 252]);
+    for (li, line) in lines.iter().enumerate() {
+        let base_y = pad_y + (li as u32) * (line_h + line_gap);
+        let colon_pos = if li == 0 { line.find(':') } else { None };
+        for (ci, ch) in line.chars().enumerate() {
+            let x0 = pad_x + (ci as u32) * char_step;
+            if x0 + 5 * scale >= w {
+                break;
+            }
+            let color = if colon_pos.is_some_and(|cp| ci <= cp) { accent } else { fg };
+            let glyph = glyph_5x7(ch);
+            for (row, bits) in glyph.iter().enumerate() {
+                for col in 0..5u32 {
+                    if (bits >> (4 - col)) & 1 != 0 {
+                        for sy in 0..scale {
+                            for sx in 0..scale {
+                                let px = x0 + col * scale + sx;
+                                let py = base_y + (row as u32) * scale + sy;
+                                if px < w && py < bar_h.saturating_sub(2) {
+                                    out.put_pixel(px, py, color);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Encode a screenshot JPEG, optionally drawing a crisp high-contrast cursor crosshair
 /// on the encoded copy so the vision brain can visually verify exact cursor placement.
 pub async fn jpeg_with_cursor(
@@ -186,8 +382,14 @@ pub fn screen_context(obs: &Observation, step: Option<(usize, usize)>) -> String
         Some((cur, max)) => format!(" | Step {cur}/{max}"),
         None => String::new(),
     };
+    let open_apps = crate::control::native::open_windows_summary_inline();
+    let apps_note = if open_apps.is_empty() {
+        String::new()
+    } else {
+        format!(" | Open taskbar apps: {open_apps}")
+    };
     format!(
-        "[Desktop state] Monitor: {}x{} | Active focused window: {window} | Cursor: {cursor}{step_note}",
+        "[Desktop state] Monitor: {}x{} | Active focused window: {window}{apps_note} | Cursor: {cursor}{step_note}",
         obs.bounds.width, obs.bounds.height
     )
 }
@@ -212,5 +414,32 @@ pub fn tool_result(result: ResultMsg) -> Value {
             "status":"nack", "reason":reason, "current_generation":current_generation,
             "current_revision":current_revision
         }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn jpeg_for_live_prepends_crisp_os_banner_above_frame() {
+        let frame = Arc::new(RgbaImage::from_pixel(1600, 670, image::Rgba([20, 20, 20, 255])));
+        let b64 = jpeg_for_live(
+            frame,
+            1600,
+            Some("OPEN TASKBAR APPS (LIVE OS): Roblox [ACTIVE] | Antigravity".into()),
+        )
+        .await
+        .expect("jpeg_for_live should succeed");
+        let raw = STANDARD.decode(&b64).expect("valid base64");
+        let decoded = image::load_from_memory(&raw).expect("valid jpeg").to_rgb8();
+        assert_eq!(decoded.width(), 1600);
+        assert!(decoded.height() > 670, "banner must sit above frame without obscuring it");
+        // Verify bright glyph pixels exist in the header bar
+        let bright_px = decoded
+            .enumerate_pixels()
+            .filter(|&(_, y, p)| y < (decoded.height() - 670) && p[0] > 200 && p[1] > 200)
+            .count();
+        assert!(bright_px > 200, "expected crisp rendered banner glyphs, got {bright_px}");
     }
 }

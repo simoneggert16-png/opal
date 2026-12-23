@@ -13,7 +13,7 @@ mod canvas;
 mod gate;
 mod instant;
 mod motion;
-mod native;
+pub(crate) mod native;
 mod owner;
 mod work;
 

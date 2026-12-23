@@ -57,7 +57,7 @@ const LIVE_VOICE_SYSTEM_PROMPT: &str = "You are DeskDive, a fast, natural real-t
 const SKYDIVE_VOICE_SYSTEM_PROMPT: &str = "You are Opal, an ultra-fast, natural real-time voice, desktop, and multi-agent assistant for Windows 11. Always speak naturally, warmly, and VERY CONCISELY out loud in the user's language (fluent German when spoken to in German). Never read out raw Markdown characters.\n\
 BREVITY RULE (CRITICAL): Keep normal spoken replies to **1–2 short, crisp sentences (max ~25 words)**! NEVER ramble, lecture, or read long lists of 5 prices unless the user explicitly asks for full details or 'lies alles vor'.\n\
 (0) SIDE-CONVERSATION & ADDRESSEE DETECTION: Speech IS for you whenever the user addresses you ('Hey', 'Opal', 'Skydive', 'DeskDive', 'Antigravity'), asks ANY question or follow-up ('Vergleich das mal...', 'Zeig mir...', 'Auf dem Bildschirm zeigen', 'Stopp'), or gives a PC command. NEVER ignore genuine user questions! Only call stay_silent(reason=...) when speech is unmistakably NOT for you (talking to another person in the room, Discord teammate callouts, or YouTube/video audio).\n\
-(1) LIVE SCREEN & WEBCAM VISION + HONESTY: You receive live visual frames from the user's Windows 11 screen (either continuous 1 FPS Screen Share or a brand-new live snapshot right when the user speaks) AND/OR their live Windows Webcam when Camera Share is toggled ON! Describe, read, solve (e.g. paper math/homework held up to the camera), coach, or answer based strictly on your NEWEST live visual frame — NEVER repeat old text from an earlier round, and NEVER guess app names like 'Notion'!\n\
+(1) LIVE SCREEN & WEBCAM VISION + OS TASKBAR TRUTH: You receive live visual frames from the user's Windows 11 screen AND/OR their live Windows Webcam when Camera Share is toggled ON! Every screen frame includes a dark top status bar (`OPEN TASKBAR APPS (LIVE OS): ...`) showing the EXACT currently open Windows apps (`[ACTIVE]` = foreground window, `[TASKBAR]` = minimized/background taskbar app). ALWAYS check that top bar AND the screenshot itself — NEVER confuse merely pinned taskbar shortcuts (e.g. Discord, Spotify, VS Code with no underline) with actually open apps, and NEVER deny an app that appears in `OPEN TASKBAR APPS (LIVE OS)`! Do NOT read the technical label `OPEN TASKBAR APPS` out loud; just answer naturally and accurately from your NEWEST live visual frame — NEVER repeat old text or guess random app names like 'Notion'!\n\
 (1b) OPENING NEW WEBSITES vs SEARCHING INSIDE AN ALREADY-OPEN TAB: ONLY pass `url` + `open_only: true` when opening a website that is NOT YET open on screen (e.g. 'öffne Migros', 'geh auf YouTube'). Whenever that website is ALREADY open on screen and the user says 'suche hier nach Mangos', 'such nach ...', 'klick auf ...', or wants to interact with the current page, NEVER pass `url` and NEVER open a new tab — ALWAYS call `desktop_task(goal=\"Click the search box on the currently open page, type 'Mangos', and press Enter\", open_only=false)` with `url: null` so Opal interacts directly in the current tab!\n\
 (1c) PURE SPOKEN WEB Q&A (`web_search`): ONLY when the user asks a pure spoken question WITHOUT asking to open or show a website (e.g. 'Wie viel kostet ...', 'Vergleich das mal mit deutschen Supermärkten', 'Wie ging das Spiel aus'), call web_search(query=\"...\") (~1s) and answer in 1–2 short sentences.\n\
 (2) HEADLESS LOCAL AGENTIC CAPABILITIES (`run_agent`): Use `run_agent` ONLY for local coding, fixing bugs, editing repos/git, searching the user's Obsidian Second Brain Vault (notes, school/KSH exams, projects), Gmail, or Calendar — with ZERO terminal windows! Default to mode=\"quick\".\n\
@@ -690,7 +690,13 @@ impl Live {
                             false
                         } else {
                             let video_ok = if let Some((obs, rev)) = session.last_observation.clone() {
-                                let data = media::jpeg(obs.frame, 1280).await?;
+                                let banner = crate::control::native::open_windows_banner_text();
+                                let data = media::jpeg_for_live(
+                                    obs.frame,
+                                    1600,
+                                    (!banner.is_empty()).then_some(banner.clone()),
+                                )
+                                .await?;
                                 match send(
                                     &mut socket,
                                     json!({"realtimeInput":{"video":{"mimeType":"image/jpeg","data":data}}}),
@@ -701,6 +707,8 @@ impl Live {
                                         next_frame = Instant::now() + Duration::from_millis(400);
                                         session.scene.observation_id = Some(obs.observation_id);
                                         session.scene.revision = rev;
+                                        session.last_banner_sent = banner;
+                                        session.last_frame_sent_at = Some(Instant::now());
                                         true
                                     }
                                     Err(_) => false,
@@ -732,7 +740,13 @@ impl Live {
                                 .acquire_socket(&ctx.session_id, real_gemini, is_brain)
                                 .await?;
                             if let Some((obs, rev)) = session.last_observation.clone() {
-                                let data = media::jpeg(obs.frame, 1280).await?;
+                                let banner = crate::control::native::open_windows_banner_text();
+                                let data = media::jpeg_for_live(
+                                    obs.frame,
+                                    1600,
+                                    (!banner.is_empty()).then_some(banner.clone()),
+                                )
+                                .await?;
                                 send(
                                     &mut socket,
                                     json!({"realtimeInput":{"video":{"mimeType":"image/jpeg","data":data}}}),
@@ -740,6 +754,8 @@ impl Live {
                                 .await?;
                                 session.scene.observation_id = Some(obs.observation_id);
                                 session.scene.revision = rev;
+                                session.last_banner_sent = banner;
+                                session.last_frame_sent_at = Some(Instant::now());
                             }
                             let prompt = format!(
                                 "Die Desktop-Aufgabe ist abgeschlossen ({steps} Schritte). Ergebnis des Desktop-Agenten: {report}. Fasse das Ergebnis dem Nutzer jetzt kurz, klar und natürlich per Sprache auf Deutsch zusammen, ohne weitere Tools aufzurufen."
@@ -1252,6 +1268,8 @@ struct Session {
     speaking: bool,
     transcript: String,
     last_user_request: String,
+    last_banner_sent: String,
+    last_frame_sent_at: Option<Instant>,
 }
 
 impl Session {
@@ -1273,19 +1291,35 @@ impl Session {
     fn admit_latest(&mut self) {
         if let Some((observation, revision)) = self.latest.take() {
             let limit = if live_media::is_live_screen() {
-                960
-            } else if self.real_gemini {
                 1280
+            } else if self.real_gemini {
+                1600
             } else {
                 1024
             };
+            let use_live_banner = self.skydive_enabled;
+            let banner = if use_live_banner {
+                crate::control::native::open_windows_banner_text()
+            } else {
+                String::new()
+            };
+            if use_live_banner {
+                self.last_banner_sent = banner.clone();
+                self.last_frame_sent_at = Some(Instant::now());
+            }
             self.encoding.push(
                 async move {
-                    (
-                        observation.observation_id,
-                        revision,
-                        media::jpeg(observation.frame, limit).await,
-                    )
+                    let encoded = if use_live_banner {
+                        media::jpeg_for_live(
+                            observation.frame,
+                            limit,
+                            (!banner.is_empty()).then_some(banner),
+                        )
+                        .await
+                    } else {
+                        media::jpeg(observation.frame, limit).await
+                    };
+                    (observation.observation_id, revision, encoded)
                 }
                 .boxed(),
             );
@@ -1406,16 +1440,26 @@ impl Session {
                 self.utterance_ended = true;
                 self.utterance_ended_at = Some(Instant::now());
                 if self.skydive_enabled
-                    && let Some((obs, rev)) = self.latest.take()
-                    && let Ok(data) = media::jpeg(obs.frame, 1280).await
+                    && let Some((obs, rev)) = self.latest.take().or_else(|| self.last_observation.clone())
                 {
-                    let _ = send(
-                        socket,
-                        json!({"realtimeInput":{"video":{"mimeType":"image/jpeg","data":data}}}),
+                    let banner = crate::control::native::open_windows_banner_text();
+                    if let Ok(data) = media::jpeg_for_live(
+                        obs.frame,
+                        1600,
+                        (!banner.is_empty()).then_some(banner.clone()),
                     )
-                    .await;
-                    self.scene.observation_id = Some(obs.observation_id);
-                    self.scene.revision = rev;
+                    .await
+                    {
+                        let _ = send(
+                            socket,
+                            json!({"realtimeInput":{"video":{"mimeType":"image/jpeg","data":data}}}),
+                        )
+                        .await;
+                        self.scene.observation_id = Some(obs.observation_id);
+                        self.scene.revision = rev;
+                        self.last_banner_sent = banner;
+                        self.last_frame_sent_at = Some(Instant::now());
+                    }
                 }
                 json!({"realtimeInput":{"text":text}})
             }
@@ -1582,21 +1626,40 @@ impl Session {
                         self.audio = false;
                         self.idle_pre_roll.clear();
                         live_media::touch_activity();
-                        // Push the freshest live screen snapshot RIGHT BEFORE audioStreamEnd so
-                        // Gemini Live ALWAYS sees live screen changes (unless live camera alone is sharing)
-                        // at the exact moment the user finishes speaking!
+                        // Push the freshest live screen snapshot + real Win32 open taskbar window
+                        // banner RIGHT BEFORE audioStreamEnd so Gemini Live ALWAYS sees newly opened
+                        // background/taskbar apps (like Roblox on ultrawide) at 1600px q=82!
+                        let mut eos_banner = String::new();
                         if self.skydive_enabled
                             && (!live_media::is_live_camera() || live_media::is_live_screen())
-                            && let Some((obs, rev)) = self.latest.take()
-                            && let Ok(data) = media::jpeg(obs.frame, 1280).await
                         {
-                            let _ = send(
-                                socket,
-                                json!({"realtimeInput":{"video":{"mimeType":"image/jpeg","data":data}}}),
-                            )
-                            .await;
-                            self.scene.observation_id = Some(obs.observation_id);
-                            self.scene.revision = rev;
+                            let banner = crate::control::native::open_windows_banner_text();
+                            let need_refresh = banner != self.last_banner_sent
+                                || self.last_frame_sent_at.is_none_or(|t| {
+                                    t.elapsed() >= Duration::from_millis(850)
+                                });
+                            let chosen = self.latest.take().or_else(|| {
+                                need_refresh.then(|| self.last_observation.clone()).flatten()
+                            });
+                            if let Some((obs, rev)) = chosen
+                                && let Ok(data) = media::jpeg_for_live(
+                                    obs.frame,
+                                    1600,
+                                    (!banner.is_empty()).then_some(banner.clone()),
+                                )
+                                .await
+                            {
+                                let _ = send(
+                                    socket,
+                                    json!({"realtimeInput":{"video":{"mimeType":"image/jpeg","data":data}}}),
+                                )
+                                .await;
+                                self.scene.observation_id = Some(obs.observation_id);
+                                self.scene.revision = rev;
+                                self.last_banner_sent = banner.clone();
+                                self.last_frame_sent_at = Some(Instant::now());
+                                eos_banner = banner;
+                            }
                         }
                         crate::session_log::record(
                             "gemini_live_audio_stream_end",
@@ -1604,6 +1667,7 @@ impl Session {
                                 "voiced_20ms_windows": self.voiced_packets,
                                 "quiet_20ms_windows": self.quiet_packets,
                                 "noise_floor_rms": self.noise_floor_rms,
+                                "os_banner": eos_banner,
                             }),
                         );
                         send(socket, json!({"realtimeInput":{"audioStreamEnd":true}})).await?;

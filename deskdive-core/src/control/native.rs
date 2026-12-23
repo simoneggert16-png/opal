@@ -1161,6 +1161,166 @@ fn win32_focus_window(needle: &str) -> bool {
     }
 }
 
+/// Enumerate real user-facing open taskbar windows on Windows (active foreground,
+/// open background, and minimized windows — excluding pinned-only shortcuts, cloaked UWP
+/// shells, tool windows, and Opal/DeskDive HUDs) in < 1 ms.
+#[cfg(target_os = "windows")]
+pub(crate) fn list_open_taskbar_windows() -> Vec<String> {
+    use windows_sys::Win32::{
+        Foundation::{HWND, LPARAM},
+        Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute},
+        UI::WindowsAndMessaging::{
+            EnumWindows, GW_OWNER, GWL_EXSTYLE, GetForegroundWindow, GetWindow, GetWindowLongW,
+            GetWindowTextLengthW, GetWindowTextW, IsIconic, IsWindowVisible, WS_EX_APPWINDOW,
+            WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+        },
+    };
+    struct Entry {
+        active: bool,
+        minimized: bool,
+        title: String,
+    }
+    struct Collector {
+        fg: HWND,
+        entries: Vec<Entry>,
+    }
+    unsafe extern "system" fn callback(hwnd: HWND, lp: LPARAM) -> i32 {
+        unsafe {
+            if IsWindowVisible(hwnd) == 0 {
+                return 1;
+            }
+            let len = GetWindowTextLengthW(hwnd);
+            if len <= 0 {
+                return 1;
+            }
+            let mut cloaked: u32 = 0;
+            let _ = DwmGetWindowAttribute(
+                hwnd,
+                DWMWA_CLOAKED as u32,
+                (&raw mut cloaked).cast(),
+                size_of::<u32>() as u32,
+            );
+            if cloaked != 0 {
+                return 1;
+            }
+            let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+            let is_app = (ex & WS_EX_APPWINDOW) != 0;
+            let is_tool = (ex & WS_EX_TOOLWINDOW) != 0;
+            let no_activate = (ex & WS_EX_NOACTIVATE) != 0;
+            let owner = GetWindow(hwnd, GW_OWNER);
+            if !is_app && (is_tool || no_activate || !owner.is_null()) {
+                return 1;
+            }
+            let mut buf = vec![0u16; (len as usize) + 1];
+            let got = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+            if got <= 0 {
+                return 1;
+            }
+            let title = String::from_utf16_lossy(&buf[..got as usize]).trim().to_owned();
+            if title.is_empty() {
+                return 1;
+            }
+            let lower = title.to_ascii_lowercase();
+            const SKIP_EXACT: &[&str] = &[
+                "program manager",
+                "opal",
+                "deskdive",
+                "settings",
+                "windows-eingabeerfahrung",
+                "windows input experience",
+                "default ime",
+                "msctfime ui",
+                "logioptionsplus_agent",
+            ];
+            if SKIP_EXACT.contains(&lower.as_str())
+                || lower.starts_with("cua.")
+                || lower.starts_with("audio.fish.")
+                || lower.starts_with("opal ")
+                || lower.starts_with("opal-")
+            {
+                return 1;
+            }
+            let collector = &mut *(lp as *mut Collector);
+            let active = hwnd == collector.fg;
+            let minimized = IsIconic(hwnd) != 0;
+            collector.entries.push(Entry {
+                active,
+                minimized,
+                title,
+            });
+            1
+        }
+    }
+    let mut collector = Collector {
+        fg: unsafe { GetForegroundWindow() },
+        entries: Vec::with_capacity(16),
+    };
+    unsafe {
+        EnumWindows(Some(callback), &mut collector as *mut Collector as LPARAM);
+    }
+    // Sort: active foreground window first, then visible open windows, then minimized taskbar apps.
+    collector
+        .entries
+        .sort_by_key(|e| if e.active { 0 } else if !e.minimized { 1 } else { 2 });
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for entry in collector.entries {
+        let short = truncate_window_title(&entry.title, 34);
+        let key = short.to_ascii_lowercase();
+        if !seen.insert(key) {
+            continue;
+        }
+        let label = if entry.active {
+            format!("{short} [ACTIVE]")
+        } else if entry.minimized {
+            format!("{short} [TASKBAR]")
+        } else {
+            short
+        };
+        out.push(label);
+        if out.len() >= 10 {
+            break;
+        }
+    }
+    out
+}
+
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn list_open_taskbar_windows() -> Vec<String> {
+    Vec::new()
+}
+
+fn truncate_window_title(title: &str, max_chars: usize) -> String {
+    let trimmed = title.trim();
+    if trimmed.chars().count() <= max_chars {
+        return trimmed.to_owned();
+    }
+    let prefix: String = trimmed.chars().take(max_chars.saturating_sub(3)).collect();
+    format!("{}...", prefix.trim_end())
+}
+
+/// Format live OS taskbar windows into a concise single-line summary for text prompts.
+pub(crate) fn open_windows_summary_inline() -> String {
+    let wins = list_open_taskbar_windows();
+    if wins.is_empty() {
+        String::new()
+    } else {
+        wins.join(" | ")
+    }
+}
+
+/// Format live OS taskbar windows as a top status bar stamped onto Gemini Live frames
+/// so Gemini Live ALWAYS sees open background/minimized taskbar apps (e.g. Roblox on ultrawide)
+/// and NEVER confuses pinned-only shortcuts with actually running apps.
+pub(crate) fn open_windows_banner_text() -> String {
+    let summary = open_windows_summary_inline();
+    if summary.is_empty() {
+        String::new()
+    } else {
+        format!("OPEN TASKBAR APPS (LIVE OS): {summary}")
+    }
+}
+
 fn launcher(intent: &str, target: &str) -> Result<Command, ControlError> {
     if target.trim().is_empty()
         || target.trim().starts_with('-')
@@ -1379,5 +1539,18 @@ mod tests {
         assert!(score_app_match("Chrome", "Google Chrome") >= 75);
         assert!(score_app_match("VS Code", "Visual Studio Code") == 0 || score_app_match("Visual Studio Code", "Visual Studio Code") == 100);
         assert!(win32_resolve_app_path("Obsidian").is_some() || win32_resolve_app_path("Notepad").is_some());
+    }
+
+    #[test]
+    fn open_taskbar_windows_banner_truncates_and_formats_cleanly() {
+        assert_eq!(truncate_window_title("Roblox", 34), "Roblox");
+        assert_eq!(
+            truncate_window_title("Migros Supermarkt Online Bestellen und Liefern - Google Chrome", 24),
+            "Migros Supermarkt Onl..."
+        );
+        let banner = open_windows_banner_text();
+        if !banner.is_empty() {
+            assert!(banner.starts_with("OPEN TASKBAR APPS (LIVE OS): "));
+        }
     }
 }

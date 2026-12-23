@@ -303,12 +303,9 @@ impl Owner {
                     None => break,
                 },
                 _ = tokio::time::sleep(Duration::from_millis(50)), if draining_audio => {}
-                // Keep Gemini Live's visual context continuously fresh (~950 ms when Live Screen
-                // 1 FPS toggle is ON, or ~1600 ms standby refresh in Smart mode) so screen changes
-                // are immediately visible without touching scene_revision!
-                _ = tokio::time::sleep_until(self.last_vision_refresh + Duration::from_millis(
-                    if crate::models::brain::live_media::is_live_screen() { 950 } else { 1600 }
-                )),
+                // Keep Gemini Live's visual context continuously fresh (~950 ms) so newly opened
+                // or switched apps (like Roblox in the taskbar) are visible immediately!
+                _ = tokio::time::sleep_until(self.last_vision_refresh + Duration::from_millis(950)),
                     if self.is_headless_voice()
                         && self.dialogue.is_some()
                         && self.job.is_none()
