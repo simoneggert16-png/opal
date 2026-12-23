@@ -1481,8 +1481,8 @@ impl Session {
                     if self.utterance_ended {
                         let timed_out = self
                             .utterance_ended_at
-                            .is_some_and(|t| t.elapsed() > Duration::from_secs(4));
-                        let voice_thresh = (self.noise_floor_rms * 2.6).max(195.0);
+                            .is_some_and(|t| t.elapsed() > Duration::from_millis(2500));
+                        let voice_thresh = (self.noise_floor_rms * 2.2).max(140.0);
                         let resumed = timed_out
                             || pcm.chunks(320).any(|sub| {
                                 let rms = (sub.iter().map(|&s| f64::from(s).powi(2)).sum::<f64>()
@@ -1508,22 +1508,14 @@ impl Session {
                         if self.noise_floor_rms == 0.0 {
                             self.noise_floor_rms = rms.clamp(60.0, 420.0);
                         }
-                        // Use a slightly higher continuation floor once speech has started so
-                        // steady laptop fan / ambient hum (~130-190 RMS) can NEVER trap
-                        // quiet_packets at 0 and block audioStreamEnd!
-                        let start_thresh = (self.noise_floor_rms * 2.1).max(145.0);
-                        let keep_thresh = (self.noise_floor_rms * 2.5).max(190.0);
-                        let voice_thresh = if was_idle && !newly_voiced {
-                            start_thresh
-                        } else {
-                            keep_thresh
-                        };
+                        // Sensitive to quiet desk speech (~120 RMS) while gently adapting the
+                        // noise floor upward only if steady low-level hum persists >2 seconds.
+                        let voice_thresh = (self.noise_floor_rms * 2.0).max(120.0);
                         if rms >= voice_thresh {
                             self.voiced_packets += 1;
                             self.quiet_packets = 0;
                             newly_voiced = true;
-                            // Gently adapt floor upward if low-level steady fan hum lingers >1.5s
-                            if self.voiced_packets > 75 && rms < 340.0 {
+                            if self.voiced_packets > 100 && rms < 240.0 {
                                 self.noise_floor_rms =
                                     (0.985 * self.noise_floor_rms + 0.015 * rms).clamp(60.0, 420.0);
                             }
@@ -1534,6 +1526,15 @@ impl Session {
                                 self.quiet_packets += 1;
                             }
                         }
+                    }
+                    // If a brief 20-80 ms noise blip triggered 1..4 voiced windows followed by
+                    // 400 ms of silence, reset cleanly so we never stream endless idle silence.
+                    if self.voiced_packets > 0 && self.voiced_packets < 5 && self.quiet_packets >= 20 {
+                        self.voiced_packets = 0;
+                        self.quiet_packets = 0;
+                        self.audio = false;
+                        self.idle_pre_roll.clear();
+                        return Ok(());
                     }
                     // On a persistent hot WebSocket, buffer 300ms of quiet room audio locally
                     // instead of streaming pure silence (zero idle token burn, instant 20ms start!).

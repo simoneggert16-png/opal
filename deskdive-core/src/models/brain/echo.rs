@@ -112,6 +112,11 @@ impl EchoGate {
         if self.barge_playback.is_empty() {
             self.first_audible_at = None;
             self.barge_streak = 0;
+            // Reset per-utterance echo peak/EMA once playback fully stops so a single loud
+            // spike in an earlier turn never permanently raises future barge-in thresholds.
+            self.echo_peak_rms = 0.0;
+            self.echo_rms_ema = 0.0;
+            self.echo_gain = 0.0;
         }
     }
 
@@ -244,15 +249,15 @@ impl EchoGate {
             let (thresh, required_windows) = if open_speakers {
                 // Built-in laptop or desktop speakers: scale threshold dynamically with speaker
                 // loudness + observed acoustic peak so Gemini's own voice never self-interrupts,
-                // while deliberate user speech ("Stopp!", "Warte!", "Zeig mir...") breaks through in ~180 ms.
-                let min_gain = if self.open_speakers_hint { 0.30 } else { 0.22 };
+                // while normal desk-volume user speech ("Stopp!", "Warte!") breaks through in ~140 ms.
+                let min_gain = if self.open_speakers_hint { 0.28 } else { 0.22 };
                 let coupled_echo =
                     (speaker_rms * self.echo_gain.max(min_gain)).max(self.echo_peak_rms);
-                let t = (coupled_echo * 1.60)
-                    .max(self.echo_rms_ema * 2.15)
-                    .max(floor * 5.0)
-                    .max(1150.0);
-                (t, 9usize) // 180 ms sustained near-field speech
+                let t = (coupled_echo * 1.55)
+                    .max(self.echo_rms_ema * 2.05)
+                    .max(floor * 4.5)
+                    .max(850.0);
+                (t, 8usize) // 160 ms sustained near-field speech
             } else {
                 // Headphones / AirPods / closed headset: near-zero echo -> snappy ~100 ms barge-in!
                 let t = (floor * 3.4)

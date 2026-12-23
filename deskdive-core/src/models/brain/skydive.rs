@@ -65,10 +65,9 @@ impl BusyVoiceDetector {
     }
 
     /// Echo-safe deliberate speech detector during `desktop_task`.
-    /// On open laptop speakers, games/apps (e.g. Krillion dive SFX, YouTube) frequently emit
-    /// 400-800 ms audio bursts around 1500-2500 RMS. During long-horizon autonomous games on
-    /// open speakers we require unmistakably close-up user speech (2900 RMS / 480 ms) so
-    /// in-game audio NEVER aborts an active run (mouse side button & 2x Esc still stop instantly!).
+    /// During `desktop_task`, Gemini Live itself is silent (after `grace_ms` clears any trailing
+    /// speaker echo), so normal desk-volume speech ("Stopp!", "Warte!", "Mach was anderes",
+    /// ~900-1800 RMS for >=260 ms) cleanly interrupts the running task on the first try!
     pub(super) fn for_desktop_task(
         noise_floor_rms: f64,
         open_speakers: bool,
@@ -76,10 +75,10 @@ impl BusyVoiceDetector {
         long_horizon: bool,
     ) -> Self {
         let (min_rms, floor_mult, required_windows, effective_grace) = match (open_speakers, long_horizon) {
-            (true, true) => (2900.0, 5.5, 24, grace_ms.max(900)),
-            (true, false) => (1900.0, 4.5, 20, grace_ms.max(600)),
-            (false, true) => (720.0, 4.0, 18, grace_ms.min(400)),
-            (false, false) => (540.0, 3.6, 15, grace_ms.min(350)),
+            (true, true) => (950.0, 4.0, 13, grace_ms.max(700)),
+            (true, false) => (850.0, 3.8, 12, grace_ms.max(550)),
+            (false, true) => (520.0, 3.5, 12, grace_ms.min(350)),
+            (false, false) => (480.0, 3.4, 11, grace_ms.min(300)),
         };
         Self {
             noise_floor_rms: noise_floor_rms.clamp(60.0, 420.0),
