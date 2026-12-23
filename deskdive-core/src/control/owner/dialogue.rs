@@ -243,6 +243,18 @@ impl Dialogue {
         self.deferred.is_empty() && self.pending_feedback.is_empty()
     }
 
+    /// True when another planned action update is already queued right behind the current one
+    /// (e.g. `[click, text, Enter, wait]` burst), so intermediate throwaway captures can be skipped.
+    pub(super) fn has_queued_update(&mut self) -> bool {
+        self.deferred
+            .iter()
+            .any(|step| matches!(step, BrainStep::Event(BrainEvent::Update { .. })))
+            || matches!(
+                std::pin::Pin::new(&mut self.events).peek().now_or_never(),
+                Some(Some(Ok(BrainEvent::Update { .. })))
+            )
+    }
+
     // Idle speech has priority. If the previous stream is already finished,
     // apply the onset gate to this PCM instead of sending it to a retiring turn.
     fn finished_now(&mut self) -> bool {

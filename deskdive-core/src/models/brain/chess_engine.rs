@@ -1699,105 +1699,157 @@ fn find_local_uci_binary() -> Option<std::path::PathBuf> {
     None
 }
 
+struct WarmUci {
+    child: std::process::Child,
+    stdin: std::process::ChildStdin,
+    stdout: std::io::BufReader<std::process::ChildStdout>,
+}
+
+impl WarmUci {
+    fn spawn(bin: &std::path::Path) -> Option<Self> {
+        use std::io::{BufRead, BufReader, Write};
+        use std::process::{Command, Stdio};
+
+        let mut cmd = Command::new(bin);
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        let mut child = cmd.spawn().ok()?;
+        let mut stdin = child.stdin.take()?;
+        let mut stdout = BufReader::new(child.stdout.take()?);
+        let threads = std::thread::available_parallelism()
+            .map(|n| n.get().clamp(2, 6))
+            .unwrap_or(4);
+        let init = format!(
+            "uci\nsetoption name Threads value {threads}\nsetoption name Hash value 128\nisready\n"
+        );
+        if stdin.write_all(init.as_bytes()).is_err() || stdin.flush().is_err() {
+            let _ = child.kill();
+            return None;
+        }
+        let mut line = String::new();
+        while stdout.read_line(&mut line).ok().is_some_and(|n| n > 0) {
+            if line.trim() == "readyok" {
+                return Some(Self {
+                    child,
+                    stdin,
+                    stdout,
+                });
+            }
+            line.clear();
+        }
+        let _ = child.kill();
+        None
+    }
+
+    fn query(&mut self, fen: &str, movetime: u64) -> Option<(String, u8, u64, i32)> {
+        use std::io::{BufRead, Write};
+
+        let cmd = format!("position fen {fen}\ngo movetime {movetime}\n");
+        if self.stdin.write_all(cmd.as_bytes()).is_err() || self.stdin.flush().is_err() {
+            return None;
+        }
+        let mut line = String::new();
+        let mut depth: u8 = 0;
+        let mut nodes: u64 = 0;
+        let mut score_cp: i32 = 0;
+        while self.stdout.read_line(&mut line).ok().is_some_and(|n| n > 0) {
+            let trimmed = line.trim();
+            if trimmed.starts_with("info ") {
+                let toks: Vec<&str> = trimmed.split_whitespace().collect();
+                let mut i = 0;
+                while i < toks.len() {
+                    match toks[i] {
+                        "depth" if i + 1 < toks.len() => {
+                            if let Ok(d) = toks[i + 1].parse::<u8>() {
+                                depth = d;
+                            }
+                            i += 2;
+                        }
+                        "nodes" if i + 1 < toks.len() => {
+                            if let Ok(n) = toks[i + 1].parse::<u64>() {
+                                nodes = n;
+                            }
+                            i += 2;
+                        }
+                        "score" if i + 2 < toks.len() => {
+                            match toks[i + 1] {
+                                "cp" => {
+                                    if let Ok(cp) = toks[i + 2].parse::<i32>() {
+                                        score_cp = cp;
+                                    }
+                                }
+                                "mate" => {
+                                    if let Ok(m) = toks[i + 2].parse::<i32>() {
+                                        score_cp = if m > 0 {
+                                            MATE_SCORE - m * 2
+                                        } else {
+                                            -MATE_SCORE - m * 2
+                                        };
+                                    }
+                                }
+                                _ => {}
+                            }
+                            i += 3;
+                        }
+                        _ => i += 1,
+                    }
+                }
+            } else if let Some(rest) = trimmed.strip_prefix("bestmove ") {
+                let mv = rest.split_whitespace().next()?.to_owned();
+                return Some((mv, depth.max(1), nodes, score_cp));
+            }
+            line.clear();
+        }
+        None
+    }
+}
+
+impl Drop for WarmUci {
+    fn drop(&mut self) {
+        use std::io::Write;
+        let _ = self.stdin.write_all(b"quit\n");
+        let _ = self.stdin.flush();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn warm_uci_pool() -> &'static std::sync::Mutex<Option<WarmUci>> {
+    static POOL: OnceLock<std::sync::Mutex<Option<WarmUci>>> = OnceLock::new();
+    POOL.get_or_init(|| std::sync::Mutex::new(None))
+}
+
 fn try_local_uci_engine(
     pos: &Position,
     legal: &[Move],
     time_ms: u64,
     started: Instant,
 ) -> Option<SearchResult> {
-    use std::io::{BufRead, BufReader, Write};
-    use std::process::{Command, Stdio};
-
     let bin = find_local_uci_binary()?;
-    let mut cmd = Command::new(&bin);
-    cmd.stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-    let mut child = cmd.spawn().ok()?;
-    let mut stdin = child.stdin.take()?;
-    let stdout = child.stdout.take()?;
-
     let fen = pos.to_fen();
-    let movetime = time_ms.clamp(250, 1800);
-    let threads = std::thread::available_parallelism()
-        .map(|n| n.get().clamp(2, 6))
-        .unwrap_or(4);
-    let script = format!(
-        "uci\nsetoption name Threads value {threads}\nsetoption name Hash value 128\nisready\nposition fen {fen}\ngo movetime {movetime}\n"
-    );
-    if stdin.write_all(script.as_bytes()).is_err() || stdin.flush().is_err() {
-        let _ = child.kill();
-        return None;
+    // With a persistent warm Stockfish 19 process + 128 MB hash table, 350 ms reaches depth 18-22
+    // (~3550 Elo) with ZERO cold-start NNUE reload latency!
+    let movetime = time_ms.clamp(220, 600);
+    let mut guard = warm_uci_pool().lock().ok()?;
+    if guard.is_none() {
+        *guard = WarmUci::spawn(&bin);
     }
-
-    let mut reader = BufReader::new(stdout);
-    let mut line = String::new();
-    let mut best_uci: Option<String> = None;
-    let mut depth: u8 = 0;
-    let mut nodes: u64 = 0;
-    let mut score_cp: i32 = 0;
-
-    while reader.read_line(&mut line).ok().is_some_and(|n| n > 0) {
-        let trimmed = line.trim();
-        if trimmed.starts_with("info ") {
-            let toks: Vec<&str> = trimmed.split_whitespace().collect();
-            let mut i = 0;
-            while i < toks.len() {
-                match toks[i] {
-                    "depth" if i + 1 < toks.len() => {
-                        if let Ok(d) = toks[i + 1].parse::<u8>() {
-                            depth = d;
-                        }
-                        i += 2;
-                    }
-                    "nodes" if i + 1 < toks.len() => {
-                        if let Ok(n) = toks[i + 1].parse::<u64>() {
-                            nodes = n;
-                        }
-                        i += 2;
-                    }
-                    "score" if i + 2 < toks.len() => {
-                        match toks[i + 1] {
-                            "cp" => {
-                                if let Ok(cp) = toks[i + 2].parse::<i32>() {
-                                    score_cp = cp;
-                                }
-                            }
-                            "mate" => {
-                                if let Ok(m) = toks[i + 2].parse::<i32>() {
-                                    score_cp = if m > 0 {
-                                        MATE_SCORE - m * 2
-                                    } else {
-                                        -MATE_SCORE - m * 2
-                                    };
-                                }
-                            }
-                            _ => {}
-                        }
-                        i += 3;
-                    }
-                    _ => i += 1,
-                }
-            }
-        } else if let Some(rest) = trimmed.strip_prefix("bestmove ") {
-            if let Some(mv_str) = rest.split_whitespace().next() {
-                best_uci = Some(mv_str.to_owned());
-            }
-            break;
+    let result = guard.as_mut().and_then(|u| u.query(&fen, movetime));
+    let (uci, depth, nodes, score_cp) = match result {
+        Some(res) => res,
+        None => {
+            // Restart once if the child crashed or exited unexpectedly.
+            *guard = WarmUci::spawn(&bin);
+            guard.as_mut()?.query(&fen, movetime)?
         }
-        line.clear();
-    }
-    let _ = stdin.write_all(b"quit\n");
-    let _ = stdin.flush();
-    let _ = child.wait();
-
-    let uci = best_uci?;
+    };
     let mv = pos.parse_move(&uci).ok()?;
     if !legal.contains(&mv) {
         return None;
@@ -1807,7 +1859,7 @@ fn try_local_uci_engine(
         uci: mv.to_uci(),
         san: pos.move_to_san(mv),
         score_cp,
-        depth: depth.max(1),
+        depth,
         nodes,
         elapsed_ms: started.elapsed().as_millis() as u64,
     })

@@ -182,6 +182,9 @@ impl Transport {
         }
         let client = Client::builder()
             .redirect(reqwest::redirect::Policy::none())
+            .tcp_nodelay(true)
+            .tcp_keepalive(Duration::from_secs(20))
+            .pool_idle_timeout(Duration::from_secs(120))
             .build()
             .map_err(|_| ModelError::Transport("Cannot initialize HTTP client".into()))?;
         Ok(Self {
@@ -208,6 +211,23 @@ impl Transport {
         self.client
             .post(self.url(path))
             .headers(self.headers.clone())
+    }
+
+    /// Pre-establish TCP + TLS + HTTP/2 connection in the background so the first executor
+    /// request pays 0 ms handshake latency.
+    pub fn warmup_background(&self) {
+        if self.websocket() {
+            return;
+        }
+        let client = self.client.clone();
+        let url = self.base.as_str().to_owned();
+        tokio::spawn(async move {
+            let _ = client
+                .head(&url)
+                .timeout(Duration::from_secs(4))
+                .send()
+                .await;
+        });
     }
 
     pub async fn connect(&self, path: &str) -> Result<Socket, ModelError> {

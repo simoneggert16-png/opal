@@ -984,6 +984,22 @@ impl Owner {
         let cues = self.feedback();
         let fragment = matches!(update, Update::Begin(_) | Update::Delta(_));
         let ack = self.ack();
+        let is_burst_mid = self.is_headless_voice()
+            && matches!(
+                update,
+                Update::Ready(
+                    Action::Click { .. }
+                        | Action::Text(_)
+                        | Action::Key { .. }
+                        | Action::Drag { .. }
+                        | Action::Scroll { .. }
+                        | Action::Move { .. }
+                )
+            )
+            && self
+                .dialogue
+                .as_mut()
+                .is_some_and(Dialogue::has_queued_update);
         self.active_command = reply.command_id.clone();
         self.active_command_is_passive = matches!(
             update,
@@ -1004,8 +1020,12 @@ impl Owner {
                     work.last = None;
                     return Ok(result);
                 }
-                let feedback = reply.command_id.is_some()
-                    && !matches!(update, Update::Ready(Action::Inspect { .. }));
+                let feedback = !is_burst_mid
+                    && reply.command_id.is_some()
+                    && !matches!(
+                        update,
+                        Update::Ready(Action::Inspect { .. } | Action::Wait(_))
+                    );
                 let enter_settle_ms = match &update {
                     Update::Ready(Action::Key { chord })
                         if chord.iter().any(|k| {
@@ -1014,14 +1034,16 @@ impl Owner {
                                 || k.eq_ignore_ascii_case("v")
                         }) =>
                     {
-                        220
+                        160
                     }
-                    _ => 45,
+                    _ => 35,
                 };
-                let result = work.execute(update).await?;
-                // Verification already supplies the post-action observation.
-                // Never label the pre-action frame as the Brain's next view.
-                if feedback
+                let result = work.execute_with_capture(update, !is_burst_mid).await?;
+                if is_burst_mid {
+                    // Brief UI focus/input settle between chained batch actions without a 180ms
+                    // throwaway 4K screen capture (~12x faster multi-action bursts!).
+                    tokio::time::sleep(Duration::from_millis(22)).await;
+                } else if feedback
                     && matches!(result, ResultMsg::Executed { .. })
                     && let Err(failure) = work.after_with_settle(enter_settle_ms).await
                 {

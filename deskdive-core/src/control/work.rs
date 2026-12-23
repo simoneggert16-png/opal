@@ -161,22 +161,74 @@ impl Work {
     }
 
     pub async fn execute(&mut self, update: Update) -> Result<ResultMsg, ControlError> {
-        telemetry::scope_motion(self.execute_inner(update)).await
+        self.execute_with_capture(update, true).await
     }
 
-    async fn execute_inner(&mut self, update: Update) -> Result<ResultMsg, ControlError> {
+    pub async fn execute_with_capture(
+        &mut self,
+        update: Update,
+        capture_after: bool,
+    ) -> Result<ResultMsg, ControlError> {
+        telemetry::scope_motion(self.execute_inner(update, capture_after)).await
+    }
+
+    async fn execute_inner(
+        &mut self,
+        update: Update,
+        capture_after: bool,
+    ) -> Result<ResultMsg, ControlError> {
         if self.ctx.cancellation_token.is_cancelled() {
             return Err(ModelError::Cancelled.into());
         }
         if let Update::Ready(Action::Wait(delay)) = update {
             let started_at = Instant::now();
-            let clamped = delay.min(Duration::from_secs(4));
-            let until = started_at
-                .checked_add(clamped)
-                .ok_or_else(|| ControlError::InvalidRequest("Invalid wait".into()))?;
-            tokio::select! {
-                _ = self.ctx.cancellation_token.cancelled() => return Err(ModelError::Cancelled.into()),
-                _ = tokio::time::sleep_until(until) => {}
+            let is_lichess = self
+                .last
+                .as_ref()
+                .and_then(|o| o.active_window.as_ref())
+                .is_some_and(|w| w.title.to_ascii_lowercase().contains("lichess.org"));
+            if is_lichess && delay >= Duration::from_millis(600) {
+                // Smart Lichess turn-watcher: wait 350ms minimum for our drag to register,
+                // then poll the foreground browser title every 90ms and wake up THE INSTANT
+                // Lichess switches back to "Du bist am Zug" / "Your turn" / "Partie beendet"!
+                let max_wait = delay.max(Duration::from_millis(5500)).min(Duration::from_secs(6));
+                let until = started_at + max_wait;
+                let min_until = started_at + Duration::from_millis(380);
+                tokio::select! {
+                    _ = self.ctx.cancellation_token.cancelled() => return Err(ModelError::Cancelled.into()),
+                    _ = tokio::time::sleep_until(min_until) => {}
+                }
+                let mut saw_waiting = false;
+                while Instant::now() < until {
+                    if let Some(title) = foreground_title_fast() {
+                        let lower = title.to_ascii_lowercase();
+                        if lower.contains("auf den gegner warten") || lower.contains("waiting for opponent") {
+                            saw_waiting = true;
+                        } else if lower.contains("partie beendet")
+                            || lower.contains("game over")
+                            || (saw_waiting && (lower.contains("du bist am zug") || lower.contains("your turn")))
+                            || (started_at.elapsed() >= Duration::from_millis(950)
+                                && (lower.contains("du bist am zug") || lower.contains("your turn")))
+                        {
+                            // Brief 90ms paint settle so Lichess renders the move notation row cleanly.
+                            tokio::time::sleep(Duration::from_millis(90)).await;
+                            break;
+                        }
+                    }
+                    tokio::select! {
+                        _ = self.ctx.cancellation_token.cancelled() => return Err(ModelError::Cancelled.into()),
+                        _ = tokio::time::sleep(Duration::from_millis(90)) => {}
+                    }
+                }
+            } else {
+                let clamped = delay.min(Duration::from_secs(4));
+                let until = started_at
+                    .checked_add(clamped)
+                    .ok_or_else(|| ControlError::InvalidRequest("Invalid wait".into()))?;
+                tokio::select! {
+                    _ = self.ctx.cancellation_token.cancelled() => return Err(ModelError::Cancelled.into()),
+                    _ = tokio::time::sleep_until(until) => {}
+                }
             }
             // Capture a fresh post-wait frame so animations/game transitions/page loads are
             // immediately visible to the executor on the very next turn!
@@ -361,13 +413,13 @@ impl Work {
             }
             _ => return Ok(ResultMsg::Failed("Unsupported action".into())),
         };
-        if effect.is_empty() {
+        if effect.is_empty() || !capture_after {
             let grounding =
                 grounded.then(|| receipt.started_at.saturating_duration_since(started_at));
             return Ok(executed(receipt, grounding));
         }
         let after = match self
-            .after_with_settle(if grounded { 75 } else { 40 })
+            .after_with_settle(if grounded { 55 } else { 35 })
             .await
         {
             Ok(frame) => frame,
@@ -390,6 +442,25 @@ impl Work {
             elapsed: started_at.elapsed(),
         }))
     }
+}
+
+#[cfg(windows)]
+fn foreground_title_fast() -> Option<String> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowTextW};
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.is_null() {
+            return None;
+        }
+        let mut buf = [0u16; 256];
+        let len = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+        (len > 0).then(|| String::from_utf16_lossy(&buf[..len as usize]))
+    }
+}
+
+#[cfg(not(windows))]
+fn foreground_title_fast() -> Option<String> {
+    None
 }
 
 pub(super) fn executed(receipt: Receipt, grounding: Option<Duration>) -> ResultMsg {

@@ -142,7 +142,7 @@ impl Live {
                 .ok()
                 .map(|s| s.trim().to_owned())
                 .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "medium".into());
+                .unwrap_or_else(|| "low".into());
             let long_profile = ProfileConfig {
                 adapter: "gemini".into(),
                 model: Some(long_model),
@@ -302,6 +302,14 @@ impl Live {
         let mut socket = self
             .acquire_socket(&ctx.session_id, real_gemini, is_brain)
             .await?;
+        if real_gemini && is_brain {
+            if let Some(exec) = &self.executor {
+                exec.warmup_transport();
+            }
+            if let Some(long_exec) = &self.long_executor {
+                long_exec.warmup_transport();
+            }
+        }
 
         // Adaptive self-calibrating voice barge-in works on BOTH headsets AND open laptop speakers:
         // EchoGate measures real speaker-to-mic coupling dynamically so Gemini's own output never
@@ -1565,9 +1573,9 @@ impl Session {
                             .await?;
                         }
                     }
-                    // After >= 100ms of speech (5 * 20ms windows) followed by ~320ms of silence
-                    // (16 * 20ms windows), flush end-of-utterance for fast, natural German turn-taking!
-                    if self.voiced_packets >= 5 && self.quiet_packets >= 16 {
+                    // After >= 100ms of speech (5 * 20ms windows) followed by ~240ms of silence
+                    // (12 * 20ms windows), flush end-of-utterance for snappy Skydive turn-taking!
+                    if self.voiced_packets >= 5 && self.quiet_packets >= 12 {
                         self.utterance_ended = true;
                         self.utterance_ended_at = Some(Instant::now());
                         self.audio = false;
