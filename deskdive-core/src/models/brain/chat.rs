@@ -1109,17 +1109,42 @@ async fn execute_chess_play(
     ModelError,
 > {
     let moves_so_far = req.sans.join(" ");
+    let our_color = if req.our_side == 1 { "white" } else { "black" };
     match req.pos.status() {
         chess_engine::GameStatus::Ongoing => {}
+        chess_engine::GameStatus::Checkmate { winner } => {
+            let we_won = winner == our_color;
+            let outcome_for_us = if we_won {
+                format!("WE ({our_color}) WON by checkmate!")
+            } else {
+                format!("WE ({our_color}) LOST — {winner} checkmated us!")
+            };
+            return Ok((
+                Update::Ready(Action::Inspect { target: None }),
+                json!({
+                    "game_over": true,
+                    "our_color": our_color,
+                    "winner": winner,
+                    "we_won": we_won,
+                    "outcome_for_us": outcome_for_us,
+                    "moves_so_far": moves_so_far,
+                    "next_instruction": format!("{outcome_for_us} Stop calling tools and report this EXACT outcome honestly to the user (NEVER claim we won if we_won is false!).")
+                }),
+                Some((req.pos, req.sans)),
+            ));
+        }
         other => {
             let status_str = format!("{other:?}");
             return Ok((
                 Update::Ready(Action::Inspect { target: None }),
                 json!({
                     "game_over": true,
+                    "our_color": our_color,
+                    "we_won": false,
+                    "outcome_for_us": format!("DRAW ({status_str})"),
                     "status": status_str,
                     "moves_so_far": moves_so_far,
-                    "next_instruction": "The chess game is OVER! Stop calling tools and announce the final result to the user."
+                    "next_instruction": "The chess game ended in a DRAW! Stop calling tools and announce the draw honestly to the user."
                 }),
                 Some((req.pos, req.sans)),
             ));
@@ -1140,7 +1165,7 @@ async fn execute_chess_play(
     }
 
     let pos_for_search = req.pos;
-    let search = tokio::task::spawn_blocking(move || chess_engine::search_best_move(&pos_for_search, 480))
+    let search = tokio::task::spawn_blocking(move || chess_engine::search_best_move(&pos_for_search, 950))
         .await
         .map_err(|e| ModelError::Protocol(format!("chess_play worker failed: {e}")))?
         .map_err(|e| ModelError::Protocol(format!("chess_play search failed: {e}")))?;
@@ -1173,6 +1198,7 @@ async fn execute_chess_play(
     let mut note = json!({
         "played_uci": search.uci,
         "played_san": search.san,
+        "our_color": our_color,
         "eval_cp": search.score_cp,
         "depth": search.depth,
         "nodes": search.nodes,
@@ -1181,10 +1207,20 @@ async fn execute_chess_play(
         "game_over_after_move": game_over_after,
     });
     if game_over_after {
+        let outcome_for_us = match post_status {
+            chess_engine::GameStatus::Checkmate { winner } if winner == our_color => {
+                format!("WE ({our_color}) WON by checkmate!")
+            }
+            chess_engine::GameStatus::Checkmate { winner } => {
+                format!("WE ({our_color}) LOST — {winner} won!")
+            }
+            _ => format!("DRAW ({post_status:?})"),
+        };
         note["post_status"] = json!(format!("{post_status:?}"));
-        note["next_instruction"] = json!(
-            "Our move ended the chess game! Confirm on the screenshot, then stop calling tools and announce the result to the user."
-        );
+        note["outcome_for_us"] = json!(outcome_for_us);
+        note["next_instruction"] = json!(format!(
+            "{outcome_for_us} Confirm on the screenshot, then stop calling tools and announce this exact result honestly to the user."
+        ));
     } else if search.best_move.promo != 0 {
         note["promotion_target"] = json!({ "x": tx, "y": ty });
         note["next_instruction"] = json!(

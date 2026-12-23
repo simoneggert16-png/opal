@@ -226,6 +226,76 @@ impl Position {
         if self.side == 1 { "white" } else { "black" }
     }
 
+    pub fn to_fen(&self) -> String {
+        let mut fen = String::with_capacity(72);
+        for ri in 0..8 {
+            let rank = 7 - ri;
+            let mut empty = 0u8;
+            for file in 0..8 {
+                let p = self.board[rank * 8 + file];
+                if p == 0 {
+                    empty += 1;
+                } else {
+                    if empty > 0 {
+                        fen.push((b'0' + empty) as char);
+                        empty = 0;
+                    }
+                    let ch = match (p.signum(), p.abs()) {
+                        (1, PAWN) => 'P',
+                        (1, KNIGHT) => 'N',
+                        (1, BISHOP) => 'B',
+                        (1, ROOK) => 'R',
+                        (1, QUEEN) => 'Q',
+                        (1, KING) => 'K',
+                        (-1, PAWN) => 'p',
+                        (-1, KNIGHT) => 'n',
+                        (-1, BISHOP) => 'b',
+                        (-1, ROOK) => 'r',
+                        (-1, QUEEN) => 'q',
+                        (-1, KING) => 'k',
+                        _ => '?',
+                    };
+                    fen.push(ch);
+                }
+            }
+            if empty > 0 {
+                fen.push((b'0' + empty) as char);
+            }
+            if ri < 7 {
+                fen.push('/');
+            }
+        }
+        fen.push(' ');
+        fen.push(if self.side == 1 { 'w' } else { 'b' });
+        fen.push(' ');
+        if self.castling == 0 {
+            fen.push('-');
+        } else {
+            if (self.castling & CASTLE_WK) != 0 {
+                fen.push('K');
+            }
+            if (self.castling & CASTLE_WQ) != 0 {
+                fen.push('Q');
+            }
+            if (self.castling & CASTLE_BK) != 0 {
+                fen.push('k');
+            }
+            if (self.castling & CASTLE_BQ) != 0 {
+                fen.push('q');
+            }
+        }
+        fen.push(' ');
+        if self.ep >= 0 {
+            let sq = self.ep as u8;
+            fen.push((b'a' + (sq % 8)) as char);
+            fen.push((b'1' + (sq / 8)) as char);
+        } else {
+            fen.push('-');
+        }
+        fen.push_str(&format!(" {} {}", self.halfmove, self.fullmove.max(1)));
+        fen
+    }
+
     fn compute_hash(&self) -> u64 {
         let z = zobrist();
         let mut h = 0u64;
@@ -1219,6 +1289,41 @@ fn evaluate(pos: &Position) -> i32 {
         }
     }
 
+    // King safety in middlegame: penalize missing pawn shield & open files next to a castled king
+    // when the opponent still has a queen, preventing suicidal pawn grabs like fxg5 into mate nets.
+    let w_has_queen = pos.board.contains(&QUEEN);
+    let b_has_queen = pos.board.contains(&-QUEEN);
+    if b_has_queen && let Some(wksq) = pos.king_sq(1) {
+        let kf = wksq % 8;
+        let kr = wksq / 8;
+        if kr <= 1 && (kf >= 5 || kf <= 2) {
+            let f_lo = kf.saturating_sub(1);
+            let f_hi = (kf + 1).min(7);
+            for f in f_lo..=f_hi {
+                if w_pawns_file[f] == 0 {
+                    mg_w -= 34;
+                } else if pos.board[8 + f] != PAWN && pos.board[16 + f] != PAWN {
+                    mg_w -= 18;
+                }
+            }
+        }
+    }
+    if w_has_queen && let Some(bksq) = pos.king_sq(-1) {
+        let kf = bksq % 8;
+        let kr = bksq / 8;
+        if kr >= 6 && (kf >= 5 || kf <= 2) {
+            let f_lo = kf.saturating_sub(1);
+            let f_hi = (kf + 1).min(7);
+            for f in f_lo..=f_hi {
+                if b_pawns_file[f] == 0 {
+                    mg_b -= 34;
+                } else if pos.board[48 + f] != -PAWN && pos.board[40 + f] != -PAWN {
+                    mg_b -= 18;
+                }
+            }
+        }
+    }
+
     let mg = mg_w - mg_b;
     let eg = eg_w - eg_b;
     let clamped_phase = phase.min(24);
@@ -1522,6 +1627,13 @@ pub fn search_best_move(pos: &Position, time_ms: u64) -> Result<SearchResult, St
         });
     }
 
+    // If a local UCI engine (e.g. Stockfish 17 NNUE at %LOCALAPPDATA%\DeskDive\bin\stockfish.exe
+    // or DESKDIVE_CHESS_UCI) is installed, use it (~3600 Elo) and fall back seamlessly to our
+    // built-in pure-Rust PeSTO engine otherwise!
+    if let Some(uci_res) = try_local_uci_engine(pos, &legal, time_ms, started) {
+        return Ok(uci_res);
+    }
+
     let budget = Duration::from_millis(time_ms.clamp(80, 2500));
     let mut searcher = Searcher::new(budget);
     let mut best_move = legal[0];
@@ -1554,6 +1666,149 @@ pub fn search_best_move(pos: &Position, time_ms: u64) -> Result<SearchResult, St
         score_cp: best_score,
         depth: completed_depth,
         nodes: searcher.nodes,
+        elapsed_ms: started.elapsed().as_millis() as u64,
+    })
+}
+
+fn find_local_uci_binary() -> Option<std::path::PathBuf> {
+    if let Ok(explicit) = std::env::var("DESKDIVE_CHESS_UCI") {
+        let p = std::path::PathBuf::from(explicit.trim());
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        for name in ["stockfish.exe", "stockfish"] {
+            let cand = dir.join(name);
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+    }
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        let cand = std::path::PathBuf::from(local)
+            .join("DeskDive")
+            .join("bin")
+            .join("stockfish.exe");
+        if cand.is_file() {
+            return Some(cand);
+        }
+    }
+    None
+}
+
+fn try_local_uci_engine(
+    pos: &Position,
+    legal: &[Move],
+    time_ms: u64,
+    started: Instant,
+) -> Option<SearchResult> {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::{Command, Stdio};
+
+    let bin = find_local_uci_binary()?;
+    let mut cmd = Command::new(&bin);
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = cmd.spawn().ok()?;
+    let mut stdin = child.stdin.take()?;
+    let stdout = child.stdout.take()?;
+
+    let fen = pos.to_fen();
+    let movetime = time_ms.clamp(250, 1800);
+    let threads = std::thread::available_parallelism()
+        .map(|n| n.get().clamp(2, 6))
+        .unwrap_or(4);
+    let script = format!(
+        "uci\nsetoption name Threads value {threads}\nsetoption name Hash value 128\nisready\nposition fen {fen}\ngo movetime {movetime}\n"
+    );
+    if stdin.write_all(script.as_bytes()).is_err() || stdin.flush().is_err() {
+        let _ = child.kill();
+        return None;
+    }
+
+    let mut reader = BufReader::new(stdout);
+    let mut line = String::new();
+    let mut best_uci: Option<String> = None;
+    let mut depth: u8 = 0;
+    let mut nodes: u64 = 0;
+    let mut score_cp: i32 = 0;
+
+    while reader.read_line(&mut line).ok().is_some_and(|n| n > 0) {
+        let trimmed = line.trim();
+        if trimmed.starts_with("info ") {
+            let toks: Vec<&str> = trimmed.split_whitespace().collect();
+            let mut i = 0;
+            while i < toks.len() {
+                match toks[i] {
+                    "depth" if i + 1 < toks.len() => {
+                        if let Ok(d) = toks[i + 1].parse::<u8>() {
+                            depth = d;
+                        }
+                        i += 2;
+                    }
+                    "nodes" if i + 1 < toks.len() => {
+                        if let Ok(n) = toks[i + 1].parse::<u64>() {
+                            nodes = n;
+                        }
+                        i += 2;
+                    }
+                    "score" if i + 2 < toks.len() => {
+                        match toks[i + 1] {
+                            "cp" => {
+                                if let Ok(cp) = toks[i + 2].parse::<i32>() {
+                                    score_cp = cp;
+                                }
+                            }
+                            "mate" => {
+                                if let Ok(m) = toks[i + 2].parse::<i32>() {
+                                    score_cp = if m > 0 {
+                                        MATE_SCORE - m * 2
+                                    } else {
+                                        -MATE_SCORE - m * 2
+                                    };
+                                }
+                            }
+                            _ => {}
+                        }
+                        i += 3;
+                    }
+                    _ => i += 1,
+                }
+            }
+        } else if let Some(rest) = trimmed.strip_prefix("bestmove ") {
+            if let Some(mv_str) = rest.split_whitespace().next() {
+                best_uci = Some(mv_str.to_owned());
+            }
+            break;
+        }
+        line.clear();
+    }
+    let _ = stdin.write_all(b"quit\n");
+    let _ = stdin.flush();
+    let _ = child.wait();
+
+    let uci = best_uci?;
+    let mv = pos.parse_move(&uci).ok()?;
+    if !legal.contains(&mv) {
+        return None;
+    }
+    Some(SearchResult {
+        best_move: mv,
+        uci: mv.to_uci(),
+        san: pos.move_to_san(mv),
+        score_cp,
+        depth: depth.max(1),
+        nodes,
         elapsed_ms: started.elapsed().as_millis() as u64,
     })
 }
