@@ -160,6 +160,7 @@ impl Work {
         self.drive(before, goal).await.map(Ok)
     }
 
+    #[allow(dead_code)]
     pub async fn execute(&mut self, update: Update) -> Result<ResultMsg, ControlError> {
         self.execute_with_capture(update, true).await
     }

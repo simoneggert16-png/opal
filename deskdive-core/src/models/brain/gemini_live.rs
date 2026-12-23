@@ -137,12 +137,12 @@ impl Live {
                 .ok()
                 .map(|s| s.trim().to_owned())
                 .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "gemini-4-hydrogen".into());
+                .unwrap_or_else(|| "gemini-4-helium".into());
             let long_effort = std::env::var("DESKDIVE_LONG_EXECUTOR_EFFORT")
                 .ok()
                 .map(|s| s.trim().to_owned())
                 .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "low".into());
+                .unwrap_or_else(|| "none".into());
             let long_profile = ProfileConfig {
                 adapter: "gemini".into(),
                 model: Some(long_model),
@@ -620,7 +620,7 @@ impl Live {
                 let use_long =
                     skydive::is_long_horizon_goal(&pending_dt.goal, pending_dt.long_horizon);
                 let (chosen_executor, executor_tag) = match (use_long, &self.long_executor) {
-                    (true, Some(long_exec)) => (long_exec.clone(), "hydrogen-long"),
+                    (true, Some(long_exec)) => (long_exec.clone(), "helium-long"),
                     _ => (fast_executor.clone(), "helium-fast"),
                 };
                 let barge_grace_ms = if session.echo.is_playing() || session.speaking {

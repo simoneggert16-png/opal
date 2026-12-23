@@ -721,7 +721,7 @@ pub(super) async fn execute_task(
     noise_floor_rms: f64,
 ) -> Result<TaskOutcome, ModelError> {
     let _desktop_task_guard = super::live_media::DesktopTaskGuard::enter();
-    let is_long_horizon = executor_tag == "hydrogen-long";
+    let is_long_horizon = executor_tag.ends_with("-long");
     let mut busy_voice = BusyVoiceDetector::for_desktop_task(
         noise_floor_rms,
         open_speakers,
