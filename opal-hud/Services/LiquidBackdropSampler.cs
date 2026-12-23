@@ -28,6 +28,8 @@ public sealed class LiquidBackdropSampler : IDisposable
         "NotifyIconOverflowWindow", "Windows.UI.Core.CoreWindow", "TopLevelWindowForOverflowXamlIsland"
     };
 
+    private readonly object _captureGate = new();
+    private bool _disposed;
     private string _cachedWallpaperPath = string.Empty;
     private Bitmap? _wallpaperStrip;
     private int _stripScreenLeft;
@@ -45,86 +47,92 @@ public sealed class LiquidBackdropSampler : IDisposable
         int screenTop,
         int width,
         int height,
-        bool wallpaperOnly = false)
+        bool wallpaperOnly = false,
+        int monitorWidth = 0,
+        int monitorHeight = 0)
     {
         if (width < 32 || height < 32) return (_lastBackdrop, _lastLuminance);
 
-        try
+        lock (_captureGate)
         {
-            EnsureWallpaperStrip(screenLeft, screenTop, width, height);
-
-            using var composite = new Bitmap(width, height, PixelFormat.Format32bppPArgb);
-            using (var g = Graphics.FromImage(composite))
+            if (_disposed) return (_lastBackdrop, _lastLuminance);
+            try
             {
-                g.CompositingMode = CompositingMode.SourceOver;
-                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                EnsureWallpaperStrip(screenLeft, screenTop, width, height, monitorWidth, monitorHeight);
 
-                if (_wallpaperStrip is not null)
+                using var composite = new Bitmap(width, height, PixelFormat.Format32bppPArgb);
+                using (var g = Graphics.FromImage(composite))
                 {
-                    g.DrawImageUnscaled(_wallpaperStrip, 0, 0);
-                }
-                else
-                {
-                    using var fallback = new System.Drawing.Drawing2D.LinearGradientBrush(
-                        new Rectangle(0, 0, width, height),
-                        DrawingColor.FromArgb(255, 68, 60, 54),
-                        DrawingColor.FromArgb(255, 42, 48, 68),
-                        32f);
-                    g.FillRectangle(fallback, 0, 0, width, height);
-                }
+                    g.CompositingMode = CompositingMode.SourceOver;
+                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
 
-                // Composite top-to-bottom visible windows overlapping Opal's screen region
-                var targetRect = new Rectangle(screenLeft, screenTop, width, height);
-                var overlapping = wallpaperOnly ? new List<(IntPtr, Rectangle)>() : FindOverlappingWindows(ownHwnd, targetRect);
-
-                // Draw back-to-front (reverse Z-order)
-                for (int i = overlapping.Count - 1; i >= 0; i--)
-                {
-                    var (hwnd, rect) = overlapping[i];
-                    int w = rect.Width;
-                    int h = rect.Height;
-                    if (w < 80 || h < 40 || w > 6000 || h > 3000) continue;
-
-                    using var winBmp = new Bitmap(w, h, PixelFormat.Format32bppPArgb);
-                    bool ok;
-                    using (var wg = Graphics.FromImage(winBmp))
+                    if (_wallpaperStrip is not null)
                     {
-                        IntPtr hdc = wg.GetHdc();
-                        try
-                        {
-                            ok = NativeMethods.PrintWindow(hwnd, hdc, NativeMethods.PW_RENDERFULLCONTENT);
-                        }
-                        finally
-                        {
-                            wg.ReleaseHdc(hdc);
-                        }
+                        g.DrawImageUnscaled(_wallpaperStrip, 0, 0);
+                    }
+                    else
+                    {
+                        using var fallback = new System.Drawing.Drawing2D.LinearGradientBrush(
+                            new Rectangle(0, 0, width, height),
+                            DrawingColor.FromArgb(255, 68, 60, 54),
+                            DrawingColor.FromArgb(255, 42, 48, 68),
+                            32f);
+                        g.FillRectangle(fallback, 0, 0, width, height);
                     }
 
-                    if (ok && !IsMostlyBlack(winBmp))
+                    // Composite top-to-bottom visible windows overlapping Opal's screen region
+                    var targetRect = new Rectangle(screenLeft, screenTop, width, height);
+                    var overlapping = wallpaperOnly ? new List<(IntPtr, Rectangle)>() : FindOverlappingWindows(ownHwnd, targetRect);
+
+                    // Draw back-to-front (reverse Z-order)
+                    for (int i = overlapping.Count - 1; i >= 0; i--)
                     {
-                        var inter = Rectangle.Intersect(targetRect, rect);
-                        if (!inter.IsEmpty)
+                        var (hwnd, rect) = overlapping[i];
+                        int w = rect.Width;
+                        int h = rect.Height;
+                        if (w < 80 || h < 40 || w > 6000 || h > 3000) continue;
+
+                        using var winBmp = new Bitmap(w, h, PixelFormat.Format32bppPArgb);
+                        bool ok;
+                        using (var wg = Graphics.FromImage(winBmp))
                         {
-                            var srcRect = new Rectangle(inter.X - rect.X, inter.Y - rect.Y, inter.Width, inter.Height);
-                            var dstRect = new Rectangle(inter.X - screenLeft, inter.Y - screenTop, inter.Width, inter.Height);
-                            g.DrawImage(winBmp, dstRect, srcRect, GraphicsUnit.Pixel);
+                            IntPtr hdc = wg.GetHdc();
+                            try
+                            {
+                                ok = NativeMethods.PrintWindow(hwnd, hdc, NativeMethods.PW_RENDERFULLCONTENT);
+                            }
+                            finally
+                            {
+                                wg.ReleaseHdc(hdc);
+                            }
+                        }
+
+                        if (ok && !IsMostlyBlack(winBmp))
+                        {
+                            var inter = Rectangle.Intersect(targetRect, rect);
+                            if (!inter.IsEmpty)
+                            {
+                                var srcRect = new Rectangle(inter.X - rect.X, inter.Y - rect.Y, inter.Width, inter.Height);
+                                var dstRect = new Rectangle(inter.X - screenLeft, inter.Y - screenTop, inter.Width, inter.Height);
+                                g.DrawImage(winBmp, dstRect, srcRect, GraphicsUnit.Pixel);
+                            }
                         }
                     }
                 }
+
+                // Boost optical color saturation slightly (authentic Apple UIGlassEffect vibrancy) & measure luminance
+                _lastLuminance = ApplyOpticalVibrancyAndMeasure(composite);
+                _lastBackdrop = ToFrozenBitmapSource(composite);
+                return (_lastBackdrop, _lastLuminance);
             }
-
-            // Boost optical color saturation slightly (authentic Apple UIGlassEffect vibrancy) & measure luminance
-            _lastLuminance = ApplyOpticalVibrancyAndMeasure(composite);
-            _lastBackdrop = ToFrozenBitmapSource(composite);
-            return (_lastBackdrop, _lastLuminance);
-        }
-        catch
-        {
-            return (_lastBackdrop, _lastLuminance);
+            catch
+            {
+                return (_lastBackdrop, _lastLuminance);
+            }
         }
     }
 
-    private void EnsureWallpaperStrip(int screenLeft, int screenTop, int width, int height)
+    private void EnsureWallpaperStrip(int screenLeft, int screenTop, int width, int height, int monitorWidth, int monitorHeight)
     {
         string wpPath = GetCurrentWallpaperPath();
         if (_wallpaperStrip is not null &&
@@ -152,8 +160,8 @@ public sealed class LiquidBackdropSampler : IDisposable
 
         try
         {
-            int monW = Math.Max(1, (int)Math.Round(SystemParameters.PrimaryScreenWidth));
-            int monH = Math.Max(1, (int)Math.Round(SystemParameters.PrimaryScreenHeight));
+            int monW = monitorWidth > 0 ? monitorWidth : Math.Max(1, (int)Math.Round(SystemParameters.PrimaryScreenWidth));
+            int monH = monitorHeight > 0 ? monitorHeight : Math.Max(1, (int)Math.Round(SystemParameters.PrimaryScreenHeight));
 
             using var src = new Bitmap(wpPath);
             // Windows "Fill" (UniformToFill) center-crop mapping onto primary monitor
@@ -251,19 +259,34 @@ public sealed class LiquidBackdropSampler : IDisposable
 
     private static bool IsMostlyBlack(Bitmap bmp)
     {
-        int dark = 0, total = 0;
-        int stepX = Math.Max(1, bmp.Width / 24);
-        int stepY = Math.Max(1, bmp.Height / 16);
-        for (int y = 0; y < bmp.Height; y += stepY)
+        int sampleH = Math.Min(bmp.Height, 160);
+        if (bmp.Width <= 0 || sampleH <= 0) return true;
+        var rect = new Rectangle(0, 0, bmp.Width, sampleH);
+        var data = bmp.LockBits(rect, ImageLockMode.ReadOnly, PixelFormat.Format32bppPArgb);
+        try
         {
-            for (int x = 0; x < bmp.Width; x += stepX)
+            int stride = Math.Abs(data.Stride);
+            byte[] buf = new byte[stride * sampleH];
+            Marshal.Copy(data.Scan0, buf, 0, buf.Length);
+            int dark = 0, total = 0;
+            int stepX = Math.Max(1, bmp.Width / 24);
+            int stepY = Math.Max(1, sampleH / 12);
+            for (int y = 0; y < sampleH; y += stepY)
             {
-                var c = bmp.GetPixel(x, y);
-                total++;
-                if (c.R < 10 && c.G < 10 && c.B < 10) dark++;
+                int row = y * stride;
+                for (int x = 0; x < bmp.Width; x += stepX)
+                {
+                    int i = row + x * 4;
+                    total++;
+                    if (buf[i] < 10 && buf[i + 1] < 10 && buf[i + 2] < 10) dark++;
+                }
             }
+            return total > 0 && (dark / (double)total) > 0.62;
         }
-        return total > 0 && (dark / (double)total) > 0.62;
+        finally
+        {
+            bmp.UnlockBits(data);
+        }
     }
 
     private static double ApplyOpticalVibrancyAndMeasure(Bitmap bmp)
@@ -339,7 +362,11 @@ public sealed class LiquidBackdropSampler : IDisposable
 
     public void Dispose()
     {
-        _wallpaperStrip?.Dispose();
-        _wallpaperStrip = null;
+        lock (_captureGate)
+        {
+            _disposed = true;
+            _wallpaperStrip?.Dispose();
+            _wallpaperStrip = null;
+        }
     }
 }

@@ -23,11 +23,15 @@ public sealed record AntigravitySnapshot(
         : (Phase == AntigravityPhase.Done ? 1.0 : 0.0);
 }
 
-public sealed class AntigravityMonitor
+public sealed class AntigravityMonitor : IDisposable
 {
     private readonly string _brainRoot;
     private readonly ConcurrentDictionary<string, byte> _ignoredConversationIds = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, DateTime> _hotConversations = new(StringComparer.OrdinalIgnoreCase);
+    private readonly object _pollGate = new();
+    private FileSystemWatcher? _watcher;
 
+    private DateTime _lastFullSweepUtc = DateTime.MinValue;
     private string? _cachedKey;
     private AntigravitySnapshot _lastSnapshot = Empty;
 
@@ -38,51 +42,145 @@ public sealed class AntigravityMonitor
     {
         string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         _brainRoot = Path.Combine(home, ".gemini", "antigravity", "brain");
+        TryStartWatcher();
     }
 
-    public AntigravitySnapshot Poll()
+    private void TryStartWatcher()
     {
         try
         {
-            if (!Directory.Exists(_brainRoot)) return Empty;
-
-            var candidates = new List<(string ConvId, string Path, DateTime WriteUtc, long Length)>();
-            foreach (var dir in Directory.EnumerateDirectories(_brainRoot))
+            if (!Directory.Exists(_brainRoot)) return;
+            var w = new FileSystemWatcher(_brainRoot, "transcript.jsonl")
             {
-                string convId = Path.GetFileName(dir);
-                if (_ignoredConversationIds.ContainsKey(convId)) continue;
-
-                string transcript = Path.Combine(dir, ".system_generated", "logs", "transcript.jsonl");
-                if (!File.Exists(transcript)) continue;
-
-                var info = new FileInfo(transcript);
-                if ((DateTime.UtcNow - info.LastWriteTimeUtc) > TimeSpan.FromMinutes(10)) continue;
-                candidates.Add((convId, transcript, info.LastWriteTimeUtc, info.Length));
-            }
-
-            if (candidates.Count == 0) return Empty;
-            candidates.Sort((a, b) => b.WriteUtc.CompareTo(a.WriteUtc));
-            int limit = Math.Min(candidates.Count, 10);
-
-            var sbKey = new StringBuilder(256);
-            for (int i = 0; i < limit; i++)
-                sbKey.Append(candidates[i].ConvId).Append(':').Append(candidates[i].Length).Append(':').Append(candidates[i].WriteUtc.Ticks).Append('|');
-
-            string key = sbKey.ToString();
-            if (key == _cachedKey) return ApplyAging(_lastSnapshot);
-            _cachedKey = key;
-
-            AntigravitySnapshot? bestDone = null;
-            for (int i = 0; i < limit; i++)
-            {
-                var snap = ApplyAging(ParseTail(candidates[i].Path, candidates[i].WriteUtc));
-                if (snap.Phase == AntigravityPhase.Working) { _lastSnapshot = snap; return snap; }
-                if (snap.Phase == AntigravityPhase.Done && bestDone is null) bestDone = snap;
-            }
-            _lastSnapshot = bestDone ?? Empty;
-            return _lastSnapshot;
+                IncludeSubdirectories = true,
+                NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.FileName,
+                InternalBufferSize = 32 * 1024,
+            };
+            FileSystemEventHandler onTouch = (_, e) => RecordHotTranscriptPath(e.FullPath);
+            w.Changed += onTouch;
+            w.Created += onTouch;
+            w.Renamed += (_, e) => RecordHotTranscriptPath(e.FullPath);
+            w.Error += (_, _) => _lastFullSweepUtc = DateTime.MinValue;
+            w.EnableRaisingEvents = true;
+            _watcher = w;
         }
-        catch { return ApplyAging(_lastSnapshot); }
+        catch { }
+    }
+
+    private void RecordHotTranscriptPath(string fullPath)
+    {
+        try
+        {
+            if (string.IsNullOrEmpty(fullPath)) return;
+            string rel = Path.GetRelativePath(_brainRoot, fullPath);
+            int sep = rel.IndexOfAny(new[] { Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar });
+            if (sep <= 0) return;
+            string convId = rel[..sep];
+            if (!_ignoredConversationIds.ContainsKey(convId))
+            {
+                _hotConversations[convId] = DateTime.UtcNow;
+            }
+        }
+        catch { }
+    }
+
+    /// <summary>
+    /// Safe to invoke ONLY from a background thread (never WPF UI thread).
+    /// Uses O(1) FileSystemWatcher hot-set + rare 60s safety sweep instead of
+    /// scanning 1,400+ brain folders every second.
+    /// </summary>
+    public AntigravitySnapshot Poll()
+    {
+        lock (_pollGate)
+        {
+            try
+            {
+                if (!Directory.Exists(_brainRoot)) return Empty;
+
+                DateTime now = DateTime.UtcNow;
+                bool needSweep = _lastFullSweepUtc == DateTime.MinValue
+                    || (_watcher is null && (now - _lastFullSweepUtc) > TimeSpan.FromSeconds(10))
+                    || (now - _lastFullSweepUtc) > TimeSpan.FromSeconds(60);
+
+                if (needSweep)
+                {
+                    _lastFullSweepUtc = now;
+                    foreach (var dir in Directory.EnumerateDirectories(_brainRoot))
+                    {
+                        string convId = Path.GetFileName(dir);
+                        if (_ignoredConversationIds.ContainsKey(convId)) continue;
+                        string transcript = Path.Combine(dir, ".system_generated", "logs", "transcript.jsonl");
+                        if (!File.Exists(transcript)) continue;
+                        var writeUtc = File.GetLastWriteTimeUtc(transcript);
+                        if ((now - writeUtc) <= TimeSpan.FromMinutes(10))
+                        {
+                            _hotConversations[convId] = writeUtc;
+                        }
+                    }
+                }
+
+                var candidates = new List<(string ConvId, string Path, DateTime WriteUtc, long Length)>(8);
+                foreach (var kv in _hotConversations)
+                {
+                    string convId = kv.Key;
+                    if (_ignoredConversationIds.ContainsKey(convId))
+                    {
+                        _hotConversations.TryRemove(convId, out _);
+                        continue;
+                    }
+                    string transcript = Path.Combine(_brainRoot, convId, ".system_generated", "logs", "transcript.jsonl");
+                    if (!File.Exists(transcript))
+                    {
+                        _hotConversations.TryRemove(convId, out _);
+                        continue;
+                    }
+                    var info = new FileInfo(transcript);
+                    if ((now - info.LastWriteTimeUtc) > TimeSpan.FromMinutes(10))
+                    {
+                        _hotConversations.TryRemove(convId, out _);
+                        continue;
+                    }
+                    candidates.Add((convId, transcript, info.LastWriteTimeUtc, info.Length));
+                }
+
+                if (candidates.Count == 0) { _lastSnapshot = Empty; return Empty; }
+                candidates.Sort((a, b) => b.WriteUtc.CompareTo(a.WriteUtc));
+                int limit = Math.Min(candidates.Count, 8);
+
+                var sbKey = new StringBuilder(256);
+                for (int i = 0; i < limit; i++)
+                    sbKey.Append(candidates[i].ConvId).Append(':').Append(candidates[i].Length).Append(':').Append(candidates[i].WriteUtc.Ticks).Append('|');
+
+                string key = sbKey.ToString();
+                if (key == _cachedKey) return ApplyAging(_lastSnapshot);
+                _cachedKey = key;
+
+                AntigravitySnapshot? bestDone = null;
+                for (int i = 0; i < limit; i++)
+                {
+                    var snap = ApplyAging(ParseTail(candidates[i].Path, candidates[i].WriteUtc));
+                    if (snap.Phase == AntigravityPhase.Working) { _lastSnapshot = snap; return snap; }
+                    if (snap.Phase == AntigravityPhase.Done && bestDone is null) bestDone = snap;
+                }
+                _lastSnapshot = bestDone ?? Empty;
+                return _lastSnapshot;
+            }
+            catch { return ApplyAging(_lastSnapshot); }
+        }
+    }
+
+    public void Dispose()
+    {
+        try
+        {
+            if (_watcher is not null)
+            {
+                _watcher.EnableRaisingEvents = false;
+                _watcher.Dispose();
+                _watcher = null;
+            }
+        }
+        catch { }
     }
 
     private static AntigravitySnapshot ApplyAging(AntigravitySnapshot snap)

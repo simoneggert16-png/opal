@@ -59,13 +59,16 @@ public partial class MainWindow : Window
 
     private bool _isExpanded;
     private bool _manualHidden;
-    private bool _fullscreenHidden;
+    private volatile bool _fullscreenHidden;
     private bool _fullscreenOverridePeek;
     private bool _allowTemporaryActivation;
     private bool _previewMode;
     private readonly bool _showcaseMode;
     private BitmapSource? _showcaseArt;
     private int _agPollCounter;
+    private int _backdropBusy;
+    private volatile bool _autoHideOnFullscreen = true;
+    private volatile bool _rearSideButtonForVoice = true;
 
     private static readonly SolidColorBrush BrushGreen = Freeze(Color.FromRgb(48, 209, 88));
     private static readonly SolidColorBrush BrushRed = Freeze(Color.FromArgb(224, 255, 69, 58));
@@ -77,8 +80,17 @@ public partial class MainWindow : Window
 
     private static SolidColorBrush Freeze(Color c) { var b = new SolidColorBrush(c); b.Freeze(); return b; }
 
-    public bool AutoHideOnFullscreen { get; set; } = true;
-    public bool RearSideButtonForVoice { get; set; } = true;
+    public bool AutoHideOnFullscreen
+    {
+        get => _autoHideOnFullscreen;
+        set => _autoHideOnFullscreen = value;
+    }
+
+    public bool RearSideButtonForVoice
+    {
+        get => _rearSideButtonForVoice;
+        set => _rearSideButtonForVoice = value;
+    }
 
     private SpringValue _widthSpring = new(172);
     private SpringValue _heightSpring = new(38);
@@ -174,30 +186,48 @@ public partial class MainWindow : Window
     private void RefreshLiquidBackdrop(bool force = false)
     {
         double now = _animClock.Elapsed.TotalSeconds;
-        if (!force && (now - _lastBackdropSec) < 0.22) return;
+        if (!force && (now - _lastBackdropSec) < 0.65) return;
+        if (Interlocked.Exchange(ref _backdropBusy, 1) != 0) return;
         _lastBackdropSec = now;
 
+        IntPtr hwnd = _hwnd;
         int winLeft = (int)Math.Round(Left);
         int winTop = (int)Math.Round(Top);
         int winW = (int)Math.Round(Width);
         int winH = (int)Math.Round(Height);
+        int monW = Math.Max(1, (int)Math.Round(SystemParameters.PrimaryScreenWidth));
+        int monH = Math.Max(1, (int)Math.Round(SystemParameters.PrimaryScreenHeight));
 
-        var (backdrop, lum) = _backdropSampler.CaptureBackdrop(_hwnd, winLeft, winTop, winW, winH);
-        if (backdrop is not null)
+        _ = Task.Run(() =>
         {
-            MainBackdropImage.Source = backdrop;
-            SplitBackdropImage.Source = backdrop;
-        }
+            try
+            {
+                var (backdrop, lum) = _backdropSampler.CaptureBackdrop(hwnd, winLeft, winTop, winW, winH, wallpaperOnly: false, monitorWidth: monW, monitorHeight: monH);
+                _ = Dispatcher.BeginInvoke(() =>
+                {
+                    if (backdrop is not null)
+                    {
+                        MainBackdropImage.Source = backdrop;
+                        SplitBackdropImage.Source = backdrop;
+                    }
 
-        // Deep Apple Obsidian Dark Liquid Glass adaptive tint:
-        // Rich smoked black capsule (~80-88% obsidian) with subtle refracted depth & crisp Apple glass rim!
-        byte topA = (byte)Math.Clamp(Math.Round(196 + lum * 28), 192, 224);
-        byte midA = (byte)Math.Clamp(Math.Round(216 + lum * 24), 210, 240);
-        byte botA = (byte)Math.Clamp(Math.Round(228 + lum * 18), 222, 246);
+                    // Deep Apple Obsidian Dark Liquid Glass adaptive tint:
+                    // Rich smoked black capsule (~80-88% obsidian) with subtle refracted depth & crisp Apple glass rim!
+                    byte topA = (byte)Math.Clamp(Math.Round(196 + lum * 28), 192, 224);
+                    byte midA = (byte)Math.Clamp(Math.Round(216 + lum * 24), 210, 240);
+                    byte botA = (byte)Math.Clamp(Math.Round(228 + lum * 18), 222, 246);
 
-        TintStopTop.Color = Color.FromArgb(topA, 10, 11, 16);
-        TintStopMid.Color = Color.FromArgb(midA, 6, 7, 11);
-        TintStopBot.Color = Color.FromArgb(botA, 4, 5, 8);
+                    TintStopTop.Color = Color.FromArgb(topA, 10, 11, 16);
+                    TintStopMid.Color = Color.FromArgb(midA, 6, 7, 11);
+                    TintStopBot.Color = Color.FromArgb(botA, 4, 5, 8);
+                }, DispatcherPriority.Background);
+            }
+            catch { }
+            finally
+            {
+                Interlocked.Exchange(ref _backdropBusy, 0);
+            }
+        });
     }
 
     private void SyncBackdropOffsets(double capsuleW, double splitW, double splitMargin)
@@ -223,6 +253,7 @@ public partial class MainWindow : Window
         _mediaLoopCts = new CancellationTokenSource();
         var ct = _mediaLoopCts.Token;
 
+        // 1. Media Session monitor loop (background thread)
         _ = Task.Run(async () =>
         {
             while (!ct.IsCancellationRequested)
@@ -246,6 +277,93 @@ public partial class MainWindow : Window
                 }
                 catch { }
                 try { await Task.Delay(750, ct).ConfigureAwait(false); }
+                catch (OperationCanceledException) { break; }
+            }
+        }, ct);
+
+        // 2. Antigravity monitor loop (background thread — ZERO disk I/O on WPF UI thread!)
+        _ = Task.Run(async () =>
+        {
+            AntigravitySnapshot lastAg = AntigravityMonitor.Empty;
+            while (!ct.IsCancellationRequested)
+            {
+                try
+                {
+                    var snap = _agMonitor.Poll();
+                    if (!ct.IsCancellationRequested && !Equals(lastAg, snap))
+                    {
+                        lastAg = snap;
+                        _ = Dispatcher.BeginInvoke(() =>
+                        {
+                            if (!Equals(_ag, snap))
+                            {
+                                _ag = snap;
+                                _uiDirty = true;
+                                ApplyStateToUi();
+                                RecomputeTargets();
+                            }
+                        }, DispatcherPriority.Background);
+                    }
+                }
+                catch { }
+                try { await Task.Delay(650, ct).ConfigureAwait(false); }
+                catch (OperationCanceledException) { break; }
+            }
+        }, ct);
+
+        // 3. Opal voice bridge + local inbox watcher loop (background thread — ZERO File I/O on WPF UI thread!)
+        _ = Task.Run(async () =>
+        {
+            VoiceSnapshot? lastVoice = null;
+            while (!ct.IsCancellationRequested)
+            {
+                try
+                {
+                    var newVoice = _voice.Poll();
+                    string[]? inboxLines = null;
+                    if (File.Exists(InboxPath))
+                    {
+                        try
+                        {
+                            inboxLines = File.ReadAllLines(InboxPath);
+                            File.Delete(InboxPath);
+                        }
+                        catch { inboxLines = null; }
+                    }
+
+                    bool voiceChanged = lastVoice is null || !Equals(lastVoice, newVoice);
+                    if (voiceChanged || (inboxLines is not null && inboxLines.Length > 0))
+                    {
+                        lastVoice = newVoice;
+                        var linesCopy = inboxLines;
+                        _ = Dispatcher.BeginInvoke(() =>
+                        {
+                            bool dirty = false;
+                            if (!Equals(_voiceSnap, newVoice))
+                            {
+                                _voiceSnap = newVoice;
+                                dirty = true;
+                            }
+                            if (!_voiceSnap.IsRunning && _webcam.IsRunning)
+                            {
+                                _ = StopCameraCleanlyAsync();
+                            }
+                            if (linesCopy is not null && linesCopy.Length > 0)
+                            {
+                                ApplyCommandInboxLines(linesCopy, _animClock.Elapsed.TotalSeconds);
+                                dirty = true;
+                            }
+                            if (dirty)
+                            {
+                                _uiDirty = false;
+                                ApplyStateToUi();
+                                RecomputeTargets();
+                            }
+                        }, DispatcherPriority.Background);
+                    }
+                }
+                catch { }
+                try { await Task.Delay(220, ct).ConfigureAwait(false); }
                 catch (OperationCanceledException) { break; }
             }
         }, ct);
@@ -340,6 +458,7 @@ public partial class MainWindow : Window
         }
         _hwndSource?.RemoveHook(WndProc);
         _mouseHook?.Dispose(); _mouseHook = null;
+        _agMonitor.Dispose();
         _webcam.Dispose();
         _voice.Dispose();
         _virtualScreenWin?.Close();
@@ -356,13 +475,10 @@ public partial class MainWindow : Window
     private static readonly string InboxPath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Opal", "inbox.txt");
 
-    private void PollCommandInbox(double nowSec)
+    private void ApplyCommandInboxLines(string[] lines, double nowSec)
     {
         try
         {
-            if (!File.Exists(InboxPath)) return;
-            string[] lines = File.ReadAllLines(InboxPath);
-            File.Delete(InboxPath);
             foreach (var raw in lines)
             {
                 string cmd = raw.Trim();
@@ -522,25 +638,14 @@ public partial class MainWindow : Window
             _uiDirty = true;
         }
 
-        PollCommandInbox(nowSec);
         if (_forceExpandedUntilSec > nowSec && !_isExpanded) SetExpanded(true);
 
-        var newVoice = _voice.Poll();
-        if (!Equals(newVoice, _voiceSnap)) { _voiceSnap = newVoice; _uiDirty = true; }
-        if (!_voiceSnap.IsRunning && _webcam.IsRunning)
-        {
-            _ = StopCameraCleanlyAsync();
-        }
         if (_lastLiveScreenUi != _voice.IsLiveScreenEnabled || _lastLiveCameraUi != _webcam.IsRunning)
         {
             _uiDirty = true;
         }
 
-        if ((++_agPollCounter % 3) == 1)
-        {
-            var newAg = _agMonitor.Poll();
-            if (!Equals(newAg, _ag)) { _ag = newAg; _uiDirty = true; }
-        }
+        ++_agPollCounter;
 
         if (_uiDirty)
         {
