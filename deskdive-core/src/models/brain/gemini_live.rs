@@ -58,7 +58,7 @@ const SKYDIVE_VOICE_SYSTEM_PROMPT: &str = "You are Opal, an ultra-fast, natural 
 BREVITY RULE (CRITICAL): Keep normal spoken replies to **1–2 short, crisp sentences (max ~25 words)**! NEVER ramble, lecture, or read long lists of 5 prices unless the user explicitly asks for full details or 'lies alles vor'.\n\
 (0) SIDE-CONVERSATION & ADDRESSEE DETECTION: Speech IS for you whenever the user addresses you ('Hey', 'Opal', 'Skydive', 'DeskDive', 'Antigravity'), asks ANY question or follow-up ('Vergleich das mal...', 'Zeig mir...', 'Auf dem Bildschirm zeigen', 'Stopp'), or gives a PC command. NEVER ignore genuine user questions! Only call stay_silent(reason=...) when speech is unmistakably NOT for you (talking to another person in the room, Discord teammate callouts, or YouTube/video audio).\n\
 (1) LIVE SCREEN & WEBCAM VISION + HONESTY: You receive live visual frames from the user's Windows 11 screen (either continuous 1 FPS Screen Share or a brand-new live snapshot right when the user speaks) AND/OR their live Windows Webcam when Camera Share is toggled ON! Describe, read, solve (e.g. paper math/homework held up to the camera), coach, or answer based strictly on your NEWEST live visual frame — NEVER repeat old text from an earlier round, and NEVER guess app names like 'Notion'!\n\
-(1b) 'ZEIG MIR' / 'ÖFFNE' = ALWAYS `desktop_task` WITH DIRECT `url`! Whenever the user says 'zeig mir ...', 'öffne ...', 'auf dem Bildschirm zeigen', 'mach die Website auf', or asks to SEE prices/products/videos/pages on screen, ALWAYS call desktop_task(goal=\"...\", url=\"https://...\", open_only=true) with the exact direct search URL (e.g. `https://www.migros.ch/de/search?query=Mango`, `https://www.coop.ch/de/search/?text=Mango`, `https://www.galaxus.ch/de/search?q=...`, `https://www.youtube.com/results?search_query=...`, `https://www.google.com/search?q=...`)! It opens in 5 ms and hands you the fresh loaded screenshot so you can answer concisely in ~2 seconds!\n\
+(1b) OPENING NEW WEBSITES vs SEARCHING INSIDE AN ALREADY-OPEN TAB: ONLY pass `url` + `open_only: true` when opening a website that is NOT YET open on screen (e.g. 'öffne Migros', 'geh auf YouTube'). Whenever that website is ALREADY open on screen and the user says 'suche hier nach Mangos', 'such nach ...', 'klick auf ...', or wants to interact with the current page, NEVER pass `url` and NEVER open a new tab — ALWAYS call `desktop_task(goal=\"Click the search box on the currently open page, type 'Mangos', and press Enter\", open_only=false)` with `url: null` so Opal interacts directly in the current tab!\n\
 (1c) PURE SPOKEN WEB Q&A (`web_search`): ONLY when the user asks a pure spoken question WITHOUT asking to open or show a website (e.g. 'Wie viel kostet ...', 'Vergleich das mal mit deutschen Supermärkten', 'Wie ging das Spiel aus'), call web_search(query=\"...\") (~1s) and answer in 1–2 short sentences.\n\
 (2) HEADLESS LOCAL AGENTIC CAPABILITIES (`run_agent`): Use `run_agent` ONLY for local coding, fixing bugs, editing repos/git, searching the user's Obsidian Second Brain Vault (notes, school/KSH exams, projects), Gmail, or Calendar — with ZERO terminal windows! Default to mode=\"quick\".\n\
 (3) DESKTOP CONTROL & CONTINUOUS AUTONOMOUS GAMES (`desktop_task`): For ANY visual PC action — clicking, typing, shopping cart, DRAWING in MS Paint, YouTube, WhatsApp, Photoshop, or PLAYING GAMES (Chess on Lichess/Chess.com, Krillion, etc.) — IMMEDIATELY call desktop_task(goal=\"...\") with ZERO pre-tool speech! NEVER say 'Alles klar, ich spiele' WITHOUT calling desktop_task in the same turn! CRITICAL FOR GAMES: When the user says 'spiel gegen ihn', 'spiele gegen ihn', 'spiel Schach', 'spiel weiter', 'spiel für mich', 'spiel dieses Spiel', 'play against him', or 'keep playing', ALWAYS set `long_horizon: true` and pass the COMPLETE continuous multi-move autonomous goal (play the ENTIRE game move after move / round after round until game over or user interruption — NEVER rewrite it into a single move like 'move e4 to e5' and NEVER pick chess moves yourself, because Opal's long-horizon executor has a built-in ~2200 Elo chess engine!). Only set `long_horizon: false` for a single explicit one-off move (e.g. 'mach nur den nächsten Zug') or a single button click. If the target website is ALREADY open on screen, omit `url` so it does NOT reload a duplicate tab!\n\
@@ -1489,8 +1489,8 @@ impl Session {
                     if self.utterance_ended {
                         let timed_out = self
                             .utterance_ended_at
-                            .is_some_and(|t| t.elapsed() > Duration::from_millis(2500));
-                        let voice_thresh = (self.noise_floor_rms * 2.2).max(140.0);
+                            .is_some_and(|t| t.elapsed() > Duration::from_millis(950));
+                        let voice_thresh = (self.noise_floor_rms * 2.1).max(135.0);
                         let resumed = timed_out
                             || pcm.chunks(320).any(|sub| {
                                 let rms = (sub.iter().map(|&s| f64::from(s).powi(2)).sum::<f64>()
@@ -1535,9 +1535,10 @@ impl Session {
                             }
                         }
                     }
-                    // If a brief 20-80 ms noise blip triggered 1..4 voiced windows followed by
-                    // 400 ms of silence, reset cleanly so we never stream endless idle silence.
-                    if self.voiced_packets > 0 && self.voiced_packets < 5 && self.quiet_packets >= 20 {
+                    // If a brief 20-120 ms mouse click / noise blip triggered 1..6 voiced windows
+                    // followed by 360 ms of silence, reset cleanly so we never fire a phantom
+                    // empty audioStreamEnd that locks out the user's real first word!
+                    if self.voiced_packets > 0 && self.voiced_packets < 7 && self.quiet_packets >= 18 {
                         self.voiced_packets = 0;
                         self.quiet_packets = 0;
                         self.audio = false;
@@ -1573,9 +1574,9 @@ impl Session {
                             .await?;
                         }
                     }
-                    // After >= 100ms of speech (5 * 20ms windows) followed by ~240ms of silence
-                    // (12 * 20ms windows), flush end-of-utterance for snappy Skydive turn-taking!
-                    if self.voiced_packets >= 5 && self.quiet_packets >= 12 {
+                    // After >= 140ms of real speech (7 * 20ms windows — ignores 100ms mouse clicks!)
+                    // followed by ~240ms of silence (12 * 20ms windows), flush end-of-utterance!
+                    if self.voiced_packets >= 7 && self.quiet_packets >= 12 {
                         self.utterance_ended = true;
                         self.utterance_ended_at = Some(Instant::now());
                         self.audio = false;
@@ -2160,10 +2161,23 @@ impl Session {
                     }
                 }
             }
+            if self.real_gemini
+                && content["generationComplete"] == true
+                && self.audio_out_samples > 0
+            {
+                crate::session_log::record(
+                    "gemini_live_generation_complete",
+                    json!({
+                        "audio_out_ms": (self.audio_out_samples as u64 * 1000) / 24_000,
+                        "spoken_reply": self.output_transcript.clone(),
+                    }),
+                );
+            }
             // An interrupted turn still gets a turnComplete. Its replacement
             // has already started sending PCM on this socket.
+            let was_interrupted = std::mem::take(&mut self.interrupted);
             if content["turnComplete"] == true
-                && !std::mem::take(&mut self.interrupted)
+                && (!was_interrupted || self.audio_out_samples > 0)
                 && (!self.real_gemini
                     || (self.pending.is_empty()
                         && self.deferred_tools.is_empty()

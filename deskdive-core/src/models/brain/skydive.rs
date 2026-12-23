@@ -437,6 +437,9 @@ fn detect_fast_launch(goal: &str, active_window: Option<&str>) -> Option<FastLau
         .find(|w| w.starts_with("https://") || w.starts_with("http://"))
     {
         let clean = url.trim_end_matches(|c: char| matches!(c, '.' | ',' | ')' | '"' | '\''));
+        if active_window_matches_url(clean, active_window) {
+            return None;
+        }
         return Some(FastLaunch {
             intent: "open_url",
             target: clean.to_owned(),
@@ -468,6 +471,9 @@ fn detect_fast_launch(goal: &str, active_window: Option<&str>) -> Option<FastLau
     ];
     for (keys, url, label) in sites {
         if keys.iter().any(|k| lower.contains(k)) {
+            if active_window_matches_url(url, active_window) {
+                return None;
+            }
             return Some(FastLaunch {
                 intent: "open_url",
                 target: (*url).into(),
@@ -842,19 +848,23 @@ pub(super) async fn execute_task(
         .map(str::trim)
         .filter(|u| u.starts_with("https://") || u.starts_with("http://"))
         .and_then(|u| {
+            // NEVER open a duplicate tab if the user is ALREADY on this website in the active
+            // foreground browser window (e.g. "Suche hier nach Mangos" while Migros is open)!
+            // Fall through to `helium-fast` so it directly clicks the visible search input / UI
+            // inside the existing tab instead of spawning a new tab!
+            if active_window_matches_url(u, active_window.as_deref()) {
+                return None;
+            }
             let lower_goal = goal.to_lowercase();
             let needs_extra_ui = [
                 "click", "klick", "play", "spiel", "login", "anmeld", "scroll", "download",
                 "herunterlad", "draw", "zeichne", "send", "schick", "write", "schreib",
                 "type", "tipp", "buy", "kauf", "cart", "warenkorb", "add", "leg",
+                "suche hier", "such hier", "search here",
             ]
             .iter()
             .any(|kw| lower_goal.contains(kw));
             let is_only_open = !needs_extra_ui;
-            if !is_only_open && active_window_matches_url(u, active_window.as_deref()) {
-                // Already on this website in the foreground browser — skip opening a duplicate tab!
-                return None;
-            }
             Some(FastLaunch {
                 intent: "open_url",
                 target: u.to_owned(),
@@ -1015,7 +1025,16 @@ pub(super) async fn execute_task(
                     // Gemini Live can read real prices/content straight off the loaded page!
                     if fast.intent == "open_url" && !ctx.cancellation_token.is_cancelled() {
                         for snap_round in 0..2 {
-                            let wait_ms = if snap_round == 0 { 1800 } else { 1300 };
+                            let cur_title_now = last_observation
+                                .as_ref()
+                                .and_then(|(o, _)| o.active_window.as_ref())
+                                .map(|w| w.title.as_str());
+                            let already_titled = !is_browser_loading_shell(cur_title_now, &fast.target);
+                            let wait_ms = if snap_round == 0 {
+                                if already_titled { 650 } else { 1150 }
+                            } else {
+                                900
+                            };
                             let wait_until = tokio::time::Instant::now()
                                 + std::time::Duration::from_millis(wait_ms);
                             loop {
@@ -1351,6 +1370,35 @@ mod tests {
         assert_eq!(fast.intent, "open_url");
         assert_eq!(fast.target, "https://x.com");
         assert!(fast.is_only_open);
+    }
+
+    #[test]
+    fn fast_launch_never_reopens_duplicate_tab_when_site_already_active() {
+        assert!(active_window_matches_url(
+            "https://www.migros.ch/de/search?query=Mangos",
+            Some("Migros Supermarkt – Online bestellen • Migros - Google Chrome")
+        ));
+        assert!(
+            detect_fast_launch(
+                "Suche hier nach Mangos",
+                Some("Migros Supermarkt – Online bestellen • Migros - Google Chrome")
+            )
+            .is_none()
+        );
+        assert!(
+            detect_fast_launch(
+                "Open Migros and search for Mangos",
+                Some("Migros Supermarkt – Online bestellen • Migros - Google Chrome")
+            )
+            .is_none()
+        );
+        assert!(
+            detect_fast_launch(
+                "Show https://www.migros.ch/de/search?query=Mangos",
+                Some("Migros - Google Chrome")
+            )
+            .is_none()
+        );
     }
 
     #[test]

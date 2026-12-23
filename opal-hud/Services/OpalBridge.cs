@@ -33,6 +33,7 @@ public sealed class OpalBridge : IDisposable
     private string _lastReplyText = string.Empty;
     private string _activeAgentLabel = "Agent";
     private DateTime _lastSpeakUtc = DateTime.MinValue;
+    private DateTime _speakExpectedEndUtc = DateTime.MinValue;
     private bool _liveScreenEnabled;
     private bool _liveCameraEnabled;
     private int _cameraFrameBusy;
@@ -354,11 +355,18 @@ public sealed class OpalBridge : IDisposable
                 return new VoiceSnapshot(false, _phase, _statusText, _detailText, _lastReplyText);
             }
             PollSessionLogLocked();
-            if (_phase == VoicePhase.Speaking && (DateTime.UtcNow - _lastSpeakUtc) > TimeSpan.FromSeconds(25))
+            if (_phase == VoicePhase.Speaking)
             {
-                _phase = VoicePhase.Listening;
-                _statusText = "Listening";
-                _detailText = "Gemini 4 Live";
+                DateTime now = DateTime.UtcNow;
+                bool expectedDone = _speakExpectedEndUtc != DateTime.MinValue && now >= _speakExpectedEndUtc;
+                bool fallbackExpired = (now - _lastSpeakUtc) > TimeSpan.FromSeconds(10);
+                if (expectedDone || fallbackExpired)
+                {
+                    _speakExpectedEndUtc = DateTime.MinValue;
+                    _phase = VoicePhase.Listening;
+                    _statusText = "Listening";
+                    _detailText = "Gemini 4 Live";
+                }
             }
             return new VoiceSnapshot(true, _phase, _statusText, _detailText, _lastReplyText);
         }
@@ -441,6 +449,10 @@ public sealed class OpalBridge : IDisposable
                                     _liveCameraEnabled = lc.GetBoolean();
                             }
                             break;
+                        case "gemini_live_speech_start":
+                            _speakExpectedEndUtc = DateTime.MinValue;
+                            _phase = VoicePhase.Listening; _statusText = "Listening"; _detailText = "Hearing you";
+                            break;
                         case "gemini_live_user_heard":
                             string heard = GetStr(payload, "text");
                             if (!string.IsNullOrWhiteSpace(heard)) { _phase = VoicePhase.Listening; _statusText = Truncate(heard.Trim(), 32); _detailText = "Understood · Gemini 4 Live"; }
@@ -503,12 +515,24 @@ public sealed class OpalBridge : IDisposable
                             _phase = VoicePhase.Listening; _statusText = "Ignoring room talk"; _detailText = "Ambient Shield active";
                             break;
                         case "gemini_live_speaking":
-                            _phase = VoicePhase.Speaking; _lastSpeakUtc = DateTime.UtcNow; _statusText = "Speaking"; _detailText = "Side button to interrupt";
+                            _phase = VoicePhase.Speaking; _lastSpeakUtc = DateTime.UtcNow; _speakExpectedEndUtc = DateTime.MinValue; _statusText = "Speaking"; _detailText = "Side button to interrupt";
+                            break;
+                        case "gemini_live_generation_complete":
+                            string genSpoken = GetStr(payload, "spoken_reply");
+                            if (!string.IsNullOrWhiteSpace(genSpoken)) _lastReplyText = genSpoken.Trim();
+                            long ms = 1200;
+                            if (payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty("audio_out_ms", out var msEl) && msEl.TryGetInt64(out long parsedMs))
+                                ms = Math.Clamp(parsedMs, 300, 12000);
+                            _speakExpectedEndUtc = _lastSpeakUtc == DateTime.MinValue
+                                ? DateTime.UtcNow.AddMilliseconds(600)
+                                : _lastSpeakUtc.AddMilliseconds(ms + 300);
                             break;
                         case "manual_speech_interrupt":
+                            _speakExpectedEndUtc = DateTime.MinValue;
                             _phase = VoicePhase.Listening; _statusText = "Interrupted · Listening"; _detailText = "Gemini 4 Live · ready";
                             break;
                         case "gemini_live_turn_complete":
+                            _speakExpectedEndUtc = DateTime.MinValue;
                             string spoken = GetStr(payload, "spoken_reply");
                             if (!string.IsNullOrWhiteSpace(spoken)) _lastReplyText = spoken.Trim();
                             _phase = VoicePhase.Listening; _statusText = "Listening"; _detailText = "Gemini 4 Live";

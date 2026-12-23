@@ -457,7 +457,7 @@ pub(super) fn skydive_live_declarations() -> Vec<Value> {
                     },
                     "url": {
                         "type": "string",
-                        "description": "Optional direct HTTPS URL (including search query, e.g. 'https://www.migros.ch/de/search?query=Mango', 'https://www.coop.ch/de/search/?text=Mango', 'https://www.youtube.com/results?search_query=...') to launch instantaneously in 5 ms."
+                        "description": "Optional direct HTTPS URL ONLY when opening a website that is NOT YET open on screen. NEVER pass `url` when the user is already on that website and says 'suche hier...', 'klick auf...', or wants to use the search bar/UI inside the current tab!"
                     },
                     "open_only": {
                         "type": "boolean",
