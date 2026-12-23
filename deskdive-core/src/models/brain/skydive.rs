@@ -65,18 +65,21 @@ impl BusyVoiceDetector {
     }
 
     /// Echo-safe deliberate speech detector during `desktop_task`.
-    /// On open laptop speakers (where speaker echo peaks around 1100-1350 RMS while real speech
-    /// exceeds 3500+ RMS), uses a grace window for trailing Gemini Live audio + 1750 RMS floor
-    /// so Opal NEVER self-aborts a desktop task on its own voice!
+    /// On open laptop speakers, games/apps (e.g. Krillion dive SFX, YouTube) frequently emit
+    /// 400-800 ms audio bursts around 1500-2500 RMS. During long-horizon autonomous games on
+    /// open speakers we require unmistakably close-up user speech (2900 RMS / 480 ms) so
+    /// in-game audio NEVER aborts an active run (mouse side button & 2x Esc still stop instantly!).
     pub(super) fn for_desktop_task(
         noise_floor_rms: f64,
         open_speakers: bool,
         grace_ms: u64,
+        long_horizon: bool,
     ) -> Self {
-        let (min_rms, floor_mult, required_windows, effective_grace) = if open_speakers {
-            (1750.0, 4.5, 20, grace_ms.max(600))
-        } else {
-            (540.0, 3.6, 15, grace_ms.min(350))
+        let (min_rms, floor_mult, required_windows, effective_grace) = match (open_speakers, long_horizon) {
+            (true, true) => (2900.0, 5.5, 24, grace_ms.max(900)),
+            (true, false) => (1900.0, 4.5, 20, grace_ms.max(600)),
+            (false, true) => (720.0, 4.0, 18, grace_ms.min(400)),
+            (false, false) => (540.0, 3.6, 15, grace_ms.min(350)),
         };
         Self {
             noise_floor_rms: noise_floor_rms.clamp(60.0, 420.0),
@@ -719,8 +722,13 @@ pub(super) async fn execute_task(
     noise_floor_rms: f64,
 ) -> Result<TaskOutcome, ModelError> {
     let _desktop_task_guard = super::live_media::DesktopTaskGuard::enter();
-    let mut busy_voice =
-        BusyVoiceDetector::for_desktop_task(noise_floor_rms, open_speakers, barge_grace_ms);
+    let is_long_horizon = executor_tag == "hydrogen-long";
+    let mut busy_voice = BusyVoiceDetector::for_desktop_task(
+        noise_floor_rms,
+        open_speakers,
+        barge_grace_ms,
+        is_long_horizon,
+    );
     let active_window = last_observation
         .as_ref()
         .and_then(|(o, _)| o.active_window.as_ref())

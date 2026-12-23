@@ -121,6 +121,7 @@ pub(super) struct Owner {
     repeats: gate::RepeatGuard,
     pending: Option<Pending>,
     active_command: Option<String>,
+    active_command_is_passive: bool,
     hud_command: Option<Arc<str>>,
     hud_seq: Arc<AtomicU64>,
     has_partial: bool,
@@ -169,6 +170,7 @@ impl Owner {
             repeats: gate::RepeatGuard::default(),
             pending: None,
             active_command: None,
+            active_command_is_passive: false,
             hud_command: None,
             hud_seq: Arc::default(),
             has_partial: false,
@@ -260,6 +262,7 @@ impl Owner {
                         let work = *work;
                         self.job = None;
                         self.active_command = None;
+                        self.active_command_is_passive = false;
                         self.review_observation = match completion {
                             Completion::Rechecked(..) => self.status.observation_id,
                             _ => None,
@@ -457,6 +460,7 @@ impl Owner {
             _ if relaxed_desktop_mode
                 && self.status.state != Reviewing
                 && (self.active_command.is_none()
+                    || self.active_command_is_passive
                     || self
                         .command_grace_until
                         .is_some_and(|until| event.at <= until)) =>
@@ -542,6 +546,7 @@ impl Owner {
         self.partial(String::new());
         self.repeats.reset();
         self.active_command = None;
+        self.active_command_is_passive = false;
         self.hud_command = None;
         self.review_observation = None;
         self.instant_turn = false;
@@ -980,6 +985,10 @@ impl Owner {
         let fragment = matches!(update, Update::Begin(_) | Update::Delta(_));
         let ack = self.ack();
         self.active_command = reply.command_id.clone();
+        self.active_command_is_passive = matches!(
+            update,
+            Update::Ready(Action::Wait(_) | Action::Inspect { .. })
+        );
         self.job = Some(Box::pin(async move {
             let result = async {
                 if let Some((scene, context)) = presentation {
@@ -1050,6 +1059,7 @@ impl Owner {
         scene.shapes.extend(changes);
         let mut work = self.work();
         self.active_command = reply.command_id.clone();
+        self.active_command_is_passive = true;
         self.job = Some(Box::pin(async move {
             let result = async {
                 if !scene.shapes.is_empty() {

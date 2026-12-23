@@ -326,6 +326,7 @@ impl Live {
         let mut open = true;
         let mut ready_frame: Option<EncodedFrame> = None;
         let mut next_frame = Instant::now();
+        let mut next_keepalive = Instant::now() + Duration::from_secs(18);
         let mut last_camera_seq: u64 = 0;
         let mut next_camera_poll = Instant::now();
         loop {
@@ -803,6 +804,10 @@ impl Live {
                                 .acquire_socket(&ctx.session_id, real_gemini, is_brain)
                                 .await?;
                             ready_frame = None;
+                            next_keepalive = Instant::now() + Duration::from_secs(18);
+                            if let Destination::Brain(events) = &destination {
+                                let _ = events.emit(BrainEvent::TextDelta(String::new())).await;
+                            }
                             continue;
                         }
                         Err(err) => return Err(err),
@@ -874,8 +879,9 @@ impl Live {
                         && Instant::now() < next_frame => {}
                 // Keep persistent duplex Gemini Live sessions alive across idle listening intervals
                 // without hitting Owner's 60s model_timeout, and auto-standby 1-FPS Live Screen if idle 120s.
-                _ = tokio::time::sleep(Duration::from_secs(18)),
+                _ = tokio::time::sleep_until(next_keepalive),
                     if real_gemini && is_brain && open && !session.awaiting_turn => {
+                    next_keepalive = Instant::now() + Duration::from_secs(18);
                     if live_media::check_idle_standby() {
                         eprintln!("[Opal] Live Screen Standby (120s inaktiv)");
                     }
