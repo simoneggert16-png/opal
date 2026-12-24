@@ -97,6 +97,15 @@ public partial class App : System.Windows.Application
             return;
         }
 
+        // Real live desktop morph FPS benchmark (--bench-morph <outFile>)
+        if (e.Args.Length >= 2 && string.Equals(e.Args[0], "--bench-morph", StringComparison.OrdinalIgnoreCase))
+        {
+            _mainWindow = new MainWindow(showcaseMode: false);
+            _mainWindow.Show();
+            _mainWindow.StartMorphBenchmark(e.Args[1]);
+            return;
+        }
+
         // Real live desktop Liquid Glass showcase choreography (--showcase)
         bool showcaseMode = e.Args.Any(a => string.Equals(a, "--showcase", StringComparison.OrdinalIgnoreCase));
         if (showcaseMode)

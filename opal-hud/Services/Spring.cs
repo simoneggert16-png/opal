@@ -17,7 +17,7 @@ public struct SpringValue
         Velocity = 0;
     }
 
-    public bool IsSettled => Math.Abs(Target - Value) < 0.05 && Math.Abs(Velocity) < 0.25;
+    public bool IsSettled => Math.Abs(Target - Value) < 0.25 && Math.Abs(Velocity) < 2.0;
 
     public void Snap(double v)
     {
