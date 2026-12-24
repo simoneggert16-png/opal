@@ -1,0 +1,70 @@
+{
+  "deviceHub": {
+    "repository": "https://github.com/JaviSoto/device-hub-ios.git",
+    "revision": "1fcdfb0a6799b62f05625d0cbb359bec57256b94",
+    "rustLockPatch": {
+      "path": "Patches/devicehub-cargo-lock.patch",
+      "sha256": "00ab2d037e8866609b3c0e6b629d0813567dce738978653abc7a09fb8dfddb5e",
+      "before": "23d479c6a31caccd4fd52f759f5dbc24fb8c8c542d78af6478a6d20ee5da1f93",
+      "after": "4a8b1b0dc264dd7fa57044cb5ecf136c517d66f216ece2a241ca3165b30dc9aa"
+    },
+    "probePatch": {
+      "path": "Patches/devicehub-media-diagnostics.patch",
+      "sha256": "86b11d4a36a1c356c0c22cee583a183b2b78b8529ba8627cca1bebcc200d3218",
+      "files": {
+        "Packages/DeviceHubKit/Sources/DeviceHubMedia/DeviceHubMedia.swift": {
+          "before": "af3f4f88be05ee72d52458fc3462a8b25dfd83205248576695743bc23dcf3ccc",
+          "after": "00e101a2f81cef7971c44cd85110d59db1b04fdca398ef95b23fbdc9bed4a58e"
+        },
+        "Packages/DeviceHubKit/Sources/DeviceHubTransport/RemoteSessionMediaOperation.swift": {
+          "before": "210f4a8f1cee513ca2f433b0cf9b6ff93d2225d8239d8151454c77493c8f9a58",
+          "after": "80b4e730dd71d5c379feb012cf4283c1d8693724ff73b251d58e297e5f72294a"
+        },
+        "Packages/DeviceHubKit/Sources/DeviceHubMedia/HEVCVideoDecoder.swift": {
+          "before": "6f0c32f8215a44a36a819c0acc17282f5c45e2483ad7cab8f56ef2e9dbe94942",
+          "after": "e7609d2ac56a003db5e9cca359e7e50f42fc2202ad3f71b061155bb69f9936c2"
+        },
+        "Rust/DeviceHubFFI/include/device_hub_ffi.h": {
+          "before": "52a2f0704ac2dcc60cf7b28e451fa7cfd19d9ba15ee00665a8d184c9647d810d",
+          "after": "a5e6c29b6537f2fdce081e1dd88702c949e93b82c902ca49da676c1bf4c03948"
+        },
+        "Rust/DeviceHubFFI/src/abi.rs": {
+          "before": "8dceca62d18e3357bd60187a497d78bc0043b630bf4ffa1c04e2b53de4dbc23c",
+          "after": "058f3a8b9c483a77893d17a1975e40096713dcc067e505f87af02f05e44bf3f4"
+        },
+        "Rust/DeviceHubFFI/src/model.rs": {
+          "before": "abe4f4652f5cea9c59d5f6fba22896bf7f70a180ede0fbfcde4476a2a1f0e9b7",
+          "after": "24db62e53b09aba9b66ad986264d7ef2d8f3c5b69c62dc9e2c93e0bb191e275d"
+        },
+        "Rust/DeviceHubFFI/src/session.rs": {
+          "before": "47cd88ca001cff8a38e2a5903a05d75cab0b1c42e8eb694ccde042f2b0715034",
+          "after": "ac3710df50f960ea153085b5d9081d0927556ebe20b2df330b8886df2c0801cc"
+        },
+        "Rust/DeviceHubFFI/src/protocol.rs": {
+          "before": "5ab0378f73996a9dfccdb02cc7505fa121aba6f64ac35e847fe63801c844e46a",
+          "after": "fadf0299f058f06281fd749cefa2e24b8c7ef74c68127b9c42e7d6a91ad48b00"
+        },
+        "Sources/DeviceHubLive/DeviceHubNativeInputMarshaller.swift": {
+          "before": "c987f9febd80ce1a7e344fd2632323be609ddc6332e1497dcc9b47393eea11c1",
+          "after": "58a4efea8fee66e3c44dac864793cb2fc1db63918bbf8dde20178dea132607de"
+        },
+        "Sources/DeviceHubLive/DeviceHubNativeSessionClient.swift": {
+          "before": "2764e4fbc7d6bd4cde69f824875d4d3eb48ca870405b8b84568a433dce270253",
+          "after": "48e2c937d4b96aa9f21869a5d9879de98e636fe42558514a68125862b6b712d4"
+        },
+        "Sources/DeviceHubLive/DeviceHubAVConferenceSession.swift": {
+          "before": "207a2b3a8f20570f6d941ffc9d663cd65f41da4cfff1a9475b0c476b82f5cce4",
+          "after": "3e47860426f028ce2d5d9022f6a7c304ddb5d8e6a18183e05bef3661abba947a"
+        },
+        "Sources/DeviceHubLive/DeviceHubNativeCallbackContext.swift": {
+          "before": "160608ae44c329294ff2b3d2b8366b970f02f4919566fc52f27a97618cc33cce",
+          "after": "3763fcf0d4a630751d0be6a510185e518c84f2f52777980a2fa8c3ee78afed88"
+        },
+        "Sources/DeviceHubLive/DeviceHubNativeSessionExecutor.swift": {
+          "before": "524e578eacba0b41f47b8aa01d59493d6722a0fe37ff262bfa92687102b74a16",
+          "after": "a561f17c2bfebffafd1dde48f722f1cbd8458c21629b1565fbecf881ad61ac70"
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,3 @@
+PROBE_BUNDLE_ID = ch.opalbridge.opal
+PROBE_TEAM =
+#include? "Local.xcconfig"

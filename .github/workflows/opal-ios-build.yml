@@ -1,0 +1,57 @@
+name: Build Opal for iOS (.ipa)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - opal-ios/**
+      - .github/workflows/opal-ios-build.yml
+
+permissions:
+  contents: read
+
+jobs:
+  swift-core-tests:
+    runs-on: ubuntu-latest
+    container: swift:6.4.0
+    defaults:
+      run:
+        working-directory: opal-ios
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install bootstrap test tools
+        run: apt-get update -qq && apt-get install -y --no-install-recommends python3 git
+      - name: Run CellUse & Runtime Swift tests
+        run: |
+          swift test
+          swift test --package-path Runtime
+          python3 Scripts/test-bootstrap.py
+
+  build-ios-ipa:
+    runs-on: xcode-27
+    defaults:
+      run:
+        working-directory: opal-ios
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare macOS build tools (XcodeGen, Ripgrep, Rust)
+        run: |
+          brew install xcodegen ripgrep
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o /tmp/rustup-init.sh
+            sh /tmp/rustup-init.sh -y --profile minimal --no-modify-path
+          fi
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Build OpalSideload & OpalFull unsigned IPAs
+        run: bash Scripts/build-macos.sh
+      - name: Upload Opal iOS unsigned IPAs (Sideloadly + Full)
+        uses: actions/upload-artifact@v4
+        with:
+          name: opal-ios-unsigned-ipas
+          path: |
+            opal-ios/.build/opal-ios-sideloadly-unsigned.ipa
+            opal-ios/.build/opal-ios-full-unsigned.ipa
+            opal-ios/.build/SHA256SUMS.txt
+          retention-days: 90
+          if-no-files-found: error

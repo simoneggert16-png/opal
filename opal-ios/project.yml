@@ -1,0 +1,219 @@
+name: OpalIOS
+options:
+  deploymentTarget:
+    iOS: "27.0"
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    IPHONEOS_DEPLOYMENT_TARGET: "27.0"
+    "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
+packages:
+  CellUse:
+    path: .
+  CellUseNative:
+    path: Runtime
+  DeviceHubKit:
+    path: .build/devicehub/Packages/DeviceHubKit
+targets:
+  DeviceHubLive:
+    type: library.static
+    platform: iOS
+    sources:
+      - path: .build/devicehub/Sources/DeviceHubLive
+    dependencies:
+      - framework: .build/devicehub/Rust/Artifacts/DeviceHubFFI.xcframework
+        embed: false
+        link: false
+      - package: DeviceHubKit
+        product: DeviceHubCore
+        link: false
+      - package: DeviceHubKit
+        product: DeviceHubClient
+        link: false
+      - package: DeviceHubKit
+        product: DeviceHubDiagnostics
+        link: false
+      - package: DeviceHubKit
+        product: DeviceHubPersistence
+        link: false
+      - package: DeviceHubKit
+        product: DeviceHubTransport
+        link: false
+    settings:
+      base:
+        DEFINES_MODULE: YES
+        PRODUCT_MODULE_NAME: DeviceHubLive
+        SKIP_INSTALL: YES
+        SWIFT_INSTALL_OBJC_HEADER: NO
+
+  OpalTunnel:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Templates/EmbeddedTunnel/PacketTunnelProvider.swift
+    configFiles:
+      Debug: Config/Project.xcconfig
+      Release: Config/Project.xcconfig
+    dependencies:
+      - package: CellUse
+        product: CellUseTunnel
+    settings:
+      base:
+        INFOPLIST_FILE: Templates/EmbeddedTunnel/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Templates/EmbeddedTunnel/Tunnel.entitlements
+        PRODUCT_BUNDLE_IDENTIFIER: $(PROBE_BUNDLE_ID).tunnel
+        DEVELOPMENT_TEAM: $(PROBE_TEAM)
+        CODE_SIGN_STYLE: Automatic
+        TARGETED_DEVICE_FAMILY: "1"
+        SKIP_INSTALL: YES
+
+  OpalActivity:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Examples/SkydiveActivity
+      - path: Examples/SharedBrand
+    configFiles:
+      Debug: Config/Project.xcconfig
+      Release: Config/Project.xcconfig
+    settings:
+      base:
+        INFOPLIST_FILE: Config/Activity.plist
+        PRODUCT_BUNDLE_IDENTIFIER: $(PROBE_BUNDLE_ID).activity
+        DEVELOPMENT_TEAM: $(PROBE_TEAM)
+        CODE_SIGN_STYLE: Automatic
+        TARGETED_DEVICE_FAMILY: "1"
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
+
+  OpalSideload:
+    type: application
+    platform: iOS
+    sources:
+      - path: Examples/CellUseDemo
+      - path: Examples/SharedBrand
+      - path: Runtime/Sources/PhoneProbeRouting
+      - path: THIRD_PARTY_NOTICES.md
+        buildPhase: resources
+      - path: LICENSE
+        buildPhase: resources
+      - path: NOTICE
+        buildPhase: resources
+      - path: Licenses/DeviceHub-MIT.txt
+        buildPhase: resources
+      - path: .build/devicehub/Licenses
+        buildPhase: resources
+        type: folder
+    configFiles:
+      Debug: Config/Project.xcconfig
+      Release: Config/Project.xcconfig
+    dependencies:
+      - target: DeviceHubLive
+        embed: false
+      - framework: .build/devicehub/Rust/Artifacts/DeviceHubFFI.xcframework
+        embed: false
+      - package: CellUseNative
+        product: PhoneProbeCore
+      - package: CellUseNative
+        product: CellUseRuntime
+      - package: CellUse
+      - package: CellUse
+        product: CellUseTunnel
+      - target: OpalActivity
+        embed: true
+      - package: DeviceHubKit
+        product: DeviceHubMedia
+      - package: DeviceHubKit
+        product: DeviceHubCore
+      - package: DeviceHubKit
+        product: DeviceHubClient
+      - package: DeviceHubKit
+        product: DeviceHubDiagnostics
+      - package: DeviceHubKit
+        product: DeviceHubPersistence
+      - package: DeviceHubKit
+        product: DeviceHubTransport
+    settings:
+      base:
+        PRODUCT_NAME: Opal
+        SWIFT_OBJC_BRIDGING_HEADER: Examples/CellUseDemo/SkydiveBridge.h
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        INFOPLIST_FILE: Config/Info-Sideload.plist
+        PRODUCT_BUNDLE_IDENTIFIER: $(PROBE_BUNDLE_ID)
+        DEVELOPMENT_TEAM: $(PROBE_TEAM)
+        CODE_SIGN_STYLE: Automatic
+        TARGETED_DEVICE_FAMILY: "1"
+        SUPPORTS_MACCATALYST: NO
+
+  OpalFull:
+    type: application
+    platform: iOS
+    sources:
+      - path: Examples/CellUseDemo
+      - path: Examples/SharedBrand
+      - path: Runtime/Sources/PhoneProbeRouting
+      - path: THIRD_PARTY_NOTICES.md
+        buildPhase: resources
+      - path: LICENSE
+        buildPhase: resources
+      - path: NOTICE
+        buildPhase: resources
+      - path: Licenses/DeviceHub-MIT.txt
+        buildPhase: resources
+      - path: .build/devicehub/Licenses
+        buildPhase: resources
+        type: folder
+    configFiles:
+      Debug: Config/Project.xcconfig
+      Release: Config/Project.xcconfig
+    dependencies:
+      - target: DeviceHubLive
+        embed: false
+      - framework: .build/devicehub/Rust/Artifacts/DeviceHubFFI.xcframework
+        embed: false
+      - package: CellUseNative
+        product: PhoneProbeCore
+      - package: CellUseNative
+        product: CellUseRuntime
+      - package: CellUse
+      - package: CellUse
+        product: CellUseTunnel
+      - target: OpalActivity
+        embed: true
+      - target: OpalTunnel
+        embed: true
+      - package: DeviceHubKit
+        product: DeviceHubMedia
+      - package: DeviceHubKit
+        product: DeviceHubCore
+      - package: DeviceHubKit
+        product: DeviceHubClient
+      - package: DeviceHubKit
+        product: DeviceHubDiagnostics
+      - package: DeviceHubKit
+        product: DeviceHubPersistence
+      - package: DeviceHubKit
+        product: DeviceHubTransport
+    settings:
+      base:
+        PRODUCT_NAME: Opal
+        CODE_SIGN_ENTITLEMENTS: Templates/EmbeddedTunnel/Host.entitlements
+        SWIFT_OBJC_BRIDGING_HEADER: Examples/CellUseDemo/SkydiveBridge.h
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        INFOPLIST_FILE: Config/Info.plist
+        PRODUCT_BUNDLE_IDENTIFIER: $(PROBE_BUNDLE_ID)
+        DEVELOPMENT_TEAM: $(PROBE_TEAM)
+        CODE_SIGN_STYLE: Automatic
+        TARGETED_DEVICE_FAMILY: "1"
+        SUPPORTS_MACCATALYST: NO
+
+schemes:
+  OpalSideload:
+    build:
+      targets:
+        OpalSideload: all
+  OpalFull:
+    build:
+      targets:
+        OpalFull: all
