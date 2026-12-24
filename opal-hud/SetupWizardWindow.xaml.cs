@@ -42,6 +42,10 @@ public partial class SetupWizardWindow : Window
                 bmp.Freeze();
                 WizardLogoImg.Source = bmp;
             }
+            else
+            {
+                WizardLogoImg.Source = new BitmapImage(new Uri("pack://application:,,,/Assets/opal_logo.jpg"));
+            }
         }
         catch { }
 

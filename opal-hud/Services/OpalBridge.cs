@@ -49,9 +49,9 @@ public sealed class OpalBridge : IDisposable
         string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         string localEngine = Path.Combine(localAppData, "DeskDive", "bin", "deskdive.exe");
         string bundledEngine = Path.Combine(AppContext.BaseDirectory, "deskdive.exe");
-        _exePath = File.Exists(localEngine)
-            ? localEngine
-            : (File.Exists(bundledEngine) ? bundledEngine : localEngine);
+        _exePath = File.Exists(bundledEngine)
+            ? bundledEngine
+            : (File.Exists(localEngine) ? localEngine : bundledEngine);
         _configPath = Path.Combine(home, ".config", "deskdive", "config.toml");
         _sessionLogPath = Path.Combine(home, ".config", "deskdive", "logs", "session.jsonl");
     }
@@ -541,6 +541,28 @@ public sealed class OpalBridge : IDisposable
                             _phase = VoicePhase.Speaking; _lastSpeakUtc = DateTime.UtcNow;
                             _statusText = "Speaking"; _detailText = $"{doneAgent} → Gemini 4 Live";
                             if (!string.IsNullOrWhiteSpace(reply)) _lastReplyText = reply;
+                            break;
+                        case "skydive_quick_action_start":
+                            string qaKind = GetStr(payload, "kind");
+                            _phase = VoicePhase.Executing;
+                            _statusText = qaKind switch
+                            {
+                                "screenshot" => "Screenshot → Clipboard",
+                                "paste" => "Pasting (Ctrl+V)",
+                                "key" => "Shortcut",
+                                "click" => "Clicking",
+                                "scroll" => "Scrolling",
+                                "type" => "Typing",
+                                "open_url" or "launch_app" or "focus_window" => "Switching",
+                                _ => "Quick Action"
+                            };
+                            _detailText = "Instant Rust · < 50 ms";
+                            break;
+                        case "skydive_quick_action_complete":
+                        case "skydive_instant_action":
+                            _phase = VoicePhase.Speaking; _lastSpeakUtc = DateTime.UtcNow;
+                            _statusText = "Done";
+                            _detailText = "Instant · Gemini 4 Live";
                             break;
                         case "skydive_task_start":
                             string goal = GetStr(payload, "goal");

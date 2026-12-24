@@ -36,9 +36,16 @@
                     </Grid.ColumnDefinitions>
 
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                        <Border Width="38" Height="38" CornerRadius="11" ClipToBounds="True" BorderBrush="#38FFFFFF" BorderThickness="1">
-                            <Image x:Name="WizardLogoImg" Stretch="UniformToFill"/>
-                        </Border>
+                        <Grid Width="38" Height="38">
+                            <Grid Width="38" Height="38">
+                                <Grid.Clip>
+                                    <RectangleGeometry Rect="0,0,38,38" RadiusX="11" RadiusY="11"/>
+                                </Grid.Clip>
+                                <Border Background="#FF090B0E"/>
+                                <Image x:Name="WizardLogoImg" Stretch="UniformToFill" RenderOptions.BitmapScalingMode="HighQuality"/>
+                            </Grid>
+                            <Border CornerRadius="11" BorderBrush="#38FFFFFF" BorderThickness="1" IsHitTestVisible="False"/>
+                        </Grid>
                         <StackPanel Margin="12,0,0,0" VerticalAlignment="Center">
                             <TextBlock Text="Opal Setup" Foreground="#F5F5F7" FontSize="16" FontWeight="SemiBold"/>
                             <TextBlock Text="Ready in 30 seconds · No terminal needed" Foreground="#8E8E93" FontSize="12"/>

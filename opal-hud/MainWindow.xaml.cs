@@ -1547,18 +1547,23 @@ public partial class MainWindow : Window
         var (backdrop, _) = sampler.CaptureBackdrop(IntPtr.Zero, left, 0, 560, 560, wallpaperOnly: true);
         var art = CreateRichEditorialArtwork();
 
-        RenderOneQa(outputDir, "01_opal_dual_split.png", backdrop, expanded: false, split: true, art);
-        RenderOneQa(outputDir, "02_opal_expanded_liquid_glass.png", backdrop, expanded: true, split: false, art);
+        RenderOneQa(outputDir, "00_opal_compact_idle.png", backdrop, expanded: false, split: false, art, idleOnly: true);
+        RenderOneQa(outputDir, "01_opal_dual_split.png", backdrop, expanded: false, split: true, art, idleOnly: false);
+        RenderOneQa(outputDir, "02_opal_expanded_liquid_glass.png", backdrop, expanded: true, split: false, art, idleOnly: false);
     }
 
-    private static void RenderOneQa(string outputDir, string fileName, BitmapSource? backdrop, bool expanded, bool split, BitmapSource art)
+    private static void RenderOneQa(string outputDir, string fileName, BitmapSource? backdrop, bool expanded, bool split, BitmapSource art, bool idleOnly = false)
     {
         var win = new MainWindow(false) { _previewMode = true };
         win.MainBackdropImage.Source = backdrop;
         win.SplitBackdropImage.Source = backdrop;
-        win._media = new MediaSnapshot(true, true, "Starboy", "The Weeknd · Daft Punk", "Spotify", art, Color.FromRgb(120, 210, 255), TimeSpan.FromSeconds(84), TimeSpan.FromSeconds(230), true, true);
-        win._ag = new AntigravitySnapshot(AntigravityPhase.Working, "Liquid Glass Shader · 60 FPS", 3, 5,
-            new[] { new AntigravityStep("Optical Refraction", "done"), new AntigravityStep("Dual-Island Split", "in_progress") }, "Gemini 4 Live", DateTime.UtcNow);
+        win._media = idleOnly
+            ? MediaMonitor.Empty
+            : new MediaSnapshot(true, true, "Starboy", "The Weeknd · Daft Punk", "Spotify", art, Color.FromRgb(120, 210, 255), TimeSpan.FromSeconds(84), TimeSpan.FromSeconds(230), true, true);
+        win._ag = idleOnly
+            ? AntigravityMonitor.Empty
+            : new AntigravitySnapshot(AntigravityPhase.Working, "Liquid Glass Shader · 60 FPS", 3, 5,
+                new[] { new AntigravityStep("Optical Refraction", "done"), new AntigravityStep("Dual-Island Split", "in_progress") }, "Gemini 4 Live", DateTime.UtcNow);
         win._voiceSnap = expanded
             ? new VoiceSnapshot(true, VoicePhase.Speaking, "\"Ask Claude & sync my vault notes\"", "Antigravity → Gemini 4 Live", "Delegated headlessly to Antigravity & Claude Code — 0 terminal tabs opened.")
             : new VoiceSnapshot(false, VoicePhase.Stopped, "Opal ready", "Gemini 4 Live · DeskDive Core (@lymvista)", "");

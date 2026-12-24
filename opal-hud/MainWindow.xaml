@@ -154,18 +154,12 @@
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
 
-                            <!-- Opal Iridescent Gem Ring -->
-                            <Grid Width="18" Height="18" VerticalAlignment="Center" Margin="0,0,8,0">
-                                <Ellipse Width="14" Height="14" StrokeThickness="1.6">
-                                    <Ellipse.Stroke>
-                                        <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
-                                            <GradientStop Color="#FFFFFFFF" Offset="0"/>
-                                            <GradientStop Color="#FF9DD8FF" Offset="0.5"/>
-                                            <GradientStop Color="#FFE3C2FF" Offset="1"/>
-                                        </LinearGradientBrush>
-                                    </Ellipse.Stroke>
-                                </Ellipse>
-                                <Ellipse Width="4.5" Height="4.5" Fill="#FFFFFFFF"/>
+                            <!-- Opal Concept B: Liquid Opal Wave Orb Emblem -->
+                            <Grid Width="22" Height="22" VerticalAlignment="Center" Margin="0,0,7,0">
+                                <Image Source="pack://application:,,,/Assets/opal_orb.png"
+                                       Width="22" Height="22"
+                                       Stretch="Uniform"
+                                       RenderOptions.BitmapScalingMode="HighQuality"/>
                             </Grid>
 
                             <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
@@ -372,7 +366,19 @@
                             </Grid.ColumnDefinitions>
 
                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                <Ellipse x:Name="HeaderStatusDot" Width="7" Height="7" Fill="#FF30D158" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                                <Grid Width="22" Height="22" Margin="0,0,8,0" VerticalAlignment="Center">
+                                    <Image Source="pack://application:,,,/Assets/opal_orb.png"
+                                           Width="22" Height="22"
+                                           Stretch="Uniform"
+                                           RenderOptions.BitmapScalingMode="HighQuality"/>
+                                    <Ellipse x:Name="HeaderStatusDot"
+                                             Width="7" Height="7"
+                                             Fill="#FF30D158"
+                                             Stroke="#FF06070B"
+                                             StrokeThickness="1.2"
+                                             HorizontalAlignment="Right"
+                                             VerticalAlignment="Bottom"/>
+                                </Grid>
                                 <TextBlock Text="Opal"
                                            Foreground="#FFFFFFFF"
                                            FontSize="13"

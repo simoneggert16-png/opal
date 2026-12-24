@@ -15,11 +15,20 @@
     <Company>Opal Bridge (opalbridge.ch)</Company>
     <Authors>Simon Eggert &amp; @lymvista (DeskDive Core)</Authors>
     <Copyright>Copyright (c) 2026 Opal Bridge &amp; @lymvista · MIT OR Apache-2.0</Copyright>
-    <Version>1.6.0</Version>
-    <AssemblyVersion>1.6.0.0</AssemblyVersion>
-    <FileVersion>1.6.0.0</FileVersion>
+    <Version>1.7.0</Version>
+    <AssemblyVersion>1.7.0.0</AssemblyVersion>
+    <FileVersion>1.7.0.0</FileVersion>
     <RepositoryUrl>https://github.com/simoneggert16-png/opal</RepositoryUrl>
     <ApplicationIcon Condition="Exists('Assets\opal.ico')">Assets\opal.ico</ApplicationIcon>
     <Description>Open-Source Liquid Glass Dynamic Island &amp; Real-Time AI Computer-Use HUD for Windows 11, powered by DeskDive (@lymvista).</Description>
   </PropertyGroup>
+
+  <ItemGroup>
+    <Resource Include="Assets\opal_orb.png" Condition="Exists('Assets\opal_orb.png')" />
+    <Resource Include="Assets\opal_logo.jpg" Condition="Exists('Assets\opal_logo.jpg')" />
+    <Resource Include="Assets\opal.ico" Condition="Exists('Assets\opal.ico')" />
+    <Content Include="Assets\opal_logo.jpg" CopyToOutputDirectory="PreserveNewest" Condition="Exists('Assets\opal_logo.jpg')" />
+    <Content Include="Assets\opal_orb.png" CopyToOutputDirectory="PreserveNewest" Condition="Exists('Assets\opal_orb.png')" />
+    <Content Include="Assets\opal.ico" CopyToOutputDirectory="PreserveNewest" Condition="Exists('Assets\opal.ico')" />
+  </ItemGroup>
 </Project>

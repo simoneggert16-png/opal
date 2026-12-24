@@ -270,25 +270,38 @@ public partial class App : System.Windows.Application
 
     private static Icon CreateOpalTrayIcon()
     {
+        try
+        {
+            string icoPath = Path.Combine(AppContext.BaseDirectory, "Assets", "opal.ico");
+            if (!File.Exists(icoPath))
+                icoPath = Path.Combine(Directory.GetCurrentDirectory(), "Assets", "opal.ico");
+            if (File.Exists(icoPath))
+                return new Icon(icoPath, 32, 32);
+
+            var sri = GetResourceStream(new Uri("pack://application:,,,/Assets/opal.ico"));
+            if (sri?.Stream is not null)
+            {
+                using var ms = new MemoryStream();
+                sri.Stream.CopyTo(ms);
+                ms.Position = 0;
+                return new Icon(ms, 32, 32);
+            }
+        }
+        catch { }
+
         using var bmp = new Bitmap(32, 32);
         using var g = Graphics.FromImage(bmp);
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.Clear(Color.Transparent);
 
-        using var path = new GraphicsPath();
-        int x = 2, y = 8, w = 28, r = 15;
-        path.AddArc(x, y, r, r, 90, 180);
-        path.AddArc(x + w - r, y, r, r, 270, 180);
-        path.CloseFigure();
-
         using var fill = new LinearGradientBrush(
-            new Rectangle(x, y, w, r),
-            Color.FromArgb(220, 230, 245, 255),
-            Color.FromArgb(220, 145, 165, 210),
-            35f);
-        using var pen = new Pen(Color.FromArgb(250, 255, 255, 255), 1.8f);
-        g.FillPath(fill, path);
-        g.DrawPath(pen, path);
+            new Rectangle(2, 2, 28, 28),
+            Color.FromArgb(245, 22, 26, 36),
+            Color.FromArgb(245, 8, 10, 14),
+            45f);
+        using var pen = new Pen(Color.FromArgb(230, 235, 245, 255), 1.8f);
+        g.FillEllipse(fill, 2, 2, 28, 28);
+        g.DrawEllipse(pen, 2, 2, 28, 28);
 
         IntPtr hIcon = bmp.GetHicon();
         return Icon.FromHandle(hIcon);
