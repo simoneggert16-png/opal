@@ -52,7 +52,7 @@ struct PhoneSetup: View {
         case .starting:
             return hasEmbeddedTunnel
                 ? "Allow the requests from iOS. You may need to enter your iPhone passcode."
-                : "Checking local network and LocalDevVPN route…"
+                : "Checking local network and Clash Mi loopback route…"
         case .pair:
             return "You’ll make a quick visit to Settings. Read the steps first so you know where to go."
         case .pairing:
@@ -184,7 +184,7 @@ struct PhoneSetup: View {
                 if hasEmbeddedTunnel {
                     item("shield", "Embedded local VPN", "Tap Allow to connect Opal’s local loopback tunnel. Regular internet traffic stays outside Opal.")
                 } else {
-                    item("shield", "LocalDevVPN (Free Apple ID)", "Install free LocalDevVPN from the App Store and switch it ON before tapping Continue. No paid Apple Developer account needed.")
+                    item("shield", "Loopback VPN (Free Apple ID)", "Install free Clash Mi from the App Store with loopback.yaml and switch it ON after pairing. No paid Apple Developer account needed.")
                 }
             }.card()
         case .pair, .pairing:
@@ -286,7 +286,7 @@ struct PhoneSetup: View {
             guard model.initialized else {
                 fail(hasEmbeddedTunnel
                     ? "Turn on Wi-Fi and allow Local Network in Opal’s settings."
-                    : "Turn on LocalDevVPN, enable Wi-Fi, and allow Local Network in Opal’s settings.",
+                    : "Turn on Clash Mi (loopback.yaml), enable Wi-Fi, and allow Local Network in Opal’s settings.",
                      settings: true)
                 return
             }
@@ -339,7 +339,7 @@ struct PhoneSetup: View {
         guard !Task.isCancelled else { return }
         explain(hasEmbeddedTunnel
             ? "Opal couldn’t reach this iPhone. Keep Wi-Fi on, unlock your phone, and check Local Network."
-            : "Opal couldn’t reach this iPhone. Make sure LocalDevVPN is ON, Wi-Fi is active, and Local Network is allowed.",
+            : "Opal couldn’t reach this iPhone. Make sure Clash Mi is ON, Wi-Fi is active, and Local Network is allowed.",
                 settings: true)
     }
 

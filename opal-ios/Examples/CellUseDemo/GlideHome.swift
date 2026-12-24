@@ -57,7 +57,7 @@ struct GlideHome: View {
             ? "Starts Gemini 4 Live voice + Helium visual control in the Dynamic Island."
             : (ProbeModel.hasEmbeddedTunnel
                 ? "Set up screen sharing and touch control once."
-                : "Enable LocalDevVPN (free on App Store) and pair this iPhone once.")
+                : "Enable Clash Mi (loopback.yaml) and pair this iPhone once.")
     }
 
     private var actionTitle: String {
@@ -112,7 +112,7 @@ struct GlideHome: View {
                 case .network:
                     problem = ProbeModel.hasEmbeddedTunnel
                         ? "Check Wi-Fi and Opal’s Local Network permission, then try again."
-                        : "Make sure LocalDevVPN is switched ON, Wi-Fi is active, and Local Network is allowed."
+                        : "Make sure Clash Mi (loopback.yaml) is ON, Wi-Fi is active, and Local Network is allowed."
                 case .portrait: problem = "Hold your iPhone upright and tap Start again."
                 case .busy: problem = "Phone control is busy. Try again in a moment."
                 default:
@@ -124,7 +124,7 @@ struct GlideHome: View {
                     default:
                         problem = ProbeModel.hasEmbeddedTunnel
                             ? "Opal couldn’t reach this iPhone. Check Wi-Fi and tap Start to retry."
-                            : "Opal couldn’t reach this iPhone. Turn ON LocalDevVPN, check Wi-Fi, and tap Start."
+                            : "Opal couldn’t reach this iPhone. Turn ON Clash Mi, check Wi-Fi, and tap Start."
                     }
                 }
             }

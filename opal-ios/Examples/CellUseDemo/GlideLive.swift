@@ -16,7 +16,7 @@ import UserNotifications
 /// - Dynamic Island Live Activity (`Working`, `Needs help`, `Muted`, `Paused`, `Reply`) + 30-reply inbox
 @MainActor @Observable final class GlideLive {
     private static let liveWebSocketURL = URL(
-        string: "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.BidiGenerateContent"
+        string: "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
     )!
 
     @ObservationIgnored private var audioEngine: OpalAudioEngine?
@@ -428,8 +428,13 @@ import UserNotifications
             ]
         }
 
+        let rawModel = account.liveModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedModel = rawModel.isEmpty
+            ? GlideAccount.defaultLiveModel
+            : (rawModel.hasPrefix("models/") ? rawModel : "models/\(rawModel)")
+
         var setup: [String: Any] = [
-            "model": account.liveModel,
+            "model": normalizedModel,
             "generationConfig": genConfig,
             "inputAudioTranscription": [String: Any](),
             "outputAudioTranscription": [String: Any](),
@@ -455,6 +460,10 @@ import UserNotifications
         try await sendJSON(["setup": setup], on: task)
         let ack = try await receiveJSON(from: task)
         guard ack["setupComplete"] != nil else {
+            if let errObj = ack["error"] as? [String: Any],
+               let errMsg = errObj["message"] as? String, !errMsg.isEmpty {
+                throw GlideError("Gemini 4 Live rejected setup: \(errMsg)")
+            }
             throw GlideError("Gemini 4 Live did not confirm session setup. Check your API key and model name.")
         }
         return task
@@ -518,8 +527,14 @@ import UserNotifications
         model.liveFrameSignal = signal
 
         heartbeatTask = Task { [weak self] in
+            var ticks = 0
             while !Task.isCancelled {
                 signal.yield(())
+                ticks += 1
+                // Keep idle Gemini 4 Live WebSocket alive across Clash Mi / Wi-Fi NAT every ~18s
+                if ticks % 112 == 0, let ws = self?.wsTask {
+                    ws.sendPing { _ in }
+                }
                 let fast = self.map { $0.feedback.pending != nil || Date() <= $0.shareAfter } ?? false
                 do { try await Task.sleep(for: fast ? .milliseconds(50) : .milliseconds(160), clock: .continuous) } catch { return }
             }
