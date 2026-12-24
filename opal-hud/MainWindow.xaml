@@ -12,9 +12,11 @@
         ShowActivated="False"
         ResizeMode="NoResize"
         UseLayoutRounding="True"
-        SnapsToDevicePixels="True"
-        TextOptions.TextFormattingMode="Display"
-        TextOptions.TextRenderingMode="ClearType"
+        SnapsToDevicePixels="False"
+        TextOptions.TextFormattingMode="Ideal"
+        TextOptions.TextRenderingMode="Grayscale"
+        TextOptions.TextHintingMode="Fixed"
+        RenderOptions.BitmapScalingMode="HighQuality"
         FontFamily="Segoe UI Variable Display, Segoe UI">
 
     <Grid Background="{x:Null}">
@@ -30,28 +32,37 @@
             </StackPanel.RenderTransform>
 
             <!-- ==================== PRIMARY DARK OBSIDIAN LIQUID GLASS CAPSULE ==================== -->
-            <Border x:Name="MainCapsule"
-                    Width="172"
-                    Height="38"
-                    CornerRadius="19"
-                    Background="Transparent"
-                    BorderThickness="1.25"
-                    MouseEnter="OnIslandMouseEnter"
-                    MouseLeave="OnIslandMouseLeave"
-                    MouseLeftButtonDown="OnMainCapsuleMouseDown">
-                <!-- Subtle Apple Dark Liquid Glass Specular Rim -->
-                <Border.BorderBrush>
-                    <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
-                        <GradientStop Color="#98FFFFFF" Offset="0.00"/>
-                        <GradientStop Color="#44B8DCFF" Offset="0.24"/>
-                        <GradientStop Color="#1CFFFFFF" Offset="0.55"/>
-                        <GradientStop Color="#2CFFFFFF" Offset="0.82"/>
-                        <GradientStop Color="#58FFFFFF" Offset="1.00"/>
-                    </LinearGradientBrush>
-                </Border.BorderBrush>
-                <Border.Effect>
-                    <DropShadowEffect Color="#000000" BlurRadius="34" ShadowDepth="10" Direction="270" Opacity="0.72"/>
-                </Border.Effect>
+            <Grid x:Name="MainCapsuleHost">
+                <!-- Sibling DropShadow Plate (BEHIND content so WPF NEVER offscreen-rasterizes text/vectors!) -->
+                <Border x:Name="MainShadowPlate"
+                        IsHitTestVisible="False"
+                        Margin="1"
+                        CornerRadius="19"
+                        Background="#E805060A">
+                    <Border.Effect>
+                        <DropShadowEffect Color="#000000" BlurRadius="32" ShadowDepth="10" Direction="270" Opacity="0.70"/>
+                    </Border.Effect>
+                </Border>
+
+                <Border x:Name="MainCapsule"
+                        Width="172"
+                        Height="38"
+                        CornerRadius="19"
+                        Background="Transparent"
+                        BorderThickness="1.25"
+                        MouseEnter="OnIslandMouseEnter"
+                        MouseLeave="OnIslandMouseLeave"
+                        MouseLeftButtonDown="OnMainCapsuleMouseDown">
+                    <!-- Subtle Apple Dark Liquid Glass Specular Rim -->
+                    <Border.BorderBrush>
+                        <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                            <GradientStop Color="#98FFFFFF" Offset="0.00"/>
+                            <GradientStop Color="#44B8DCFF" Offset="0.24"/>
+                            <GradientStop Color="#1CFFFFFF" Offset="0.55"/>
+                            <GradientStop Color="#2CFFFFFF" Offset="0.82"/>
+                            <GradientStop Color="#58FFFFFF" Offset="1.00"/>
+                        </LinearGradientBrush>
+                    </Border.BorderBrush>
 
                 <Grid x:Name="MainInnerGrid" ClipToBounds="True">
                     <Grid.Clip>
@@ -62,8 +73,8 @@
                     <Canvas IsHitTestVisible="False">
                         <Image x:Name="MainBackdropImage"
                                Width="560"
-                               Height="560"
-                               Stretch="None"
+                               Height="760"
+                               Stretch="UniformToFill"
                                RenderTransformOrigin="0.5,0.5"
                                RenderOptions.BitmapScalingMode="HighQuality">
                             <Image.RenderTransform>
@@ -825,37 +836,50 @@
                     </StackPanel>
                 </Grid>
             </Border>
+            </Grid>
 
             <!-- ==================== DETACHED DARK LIQUID GLASS SATELLITE (APPLE DUAL-ISLAND SPLIT) ==================== -->
-            <Border x:Name="SplitCapsule"
-                    Width="0"
-                    Height="38"
-                    CornerRadius="19"
-                    Margin="0,0,0,0"
-                    Opacity="0"
-                    Background="Transparent"
-                    BorderThickness="1.25"
-                    Visibility="Collapsed"
-                    MouseEnter="OnIslandMouseEnter"
-                    MouseLeave="OnIslandMouseLeave"
-                    MouseLeftButtonDown="OnMainCapsuleMouseDown">
-                <Border.BorderBrush>
-                    <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
-                        <GradientStop Color="#92FFFFFF" Offset="0.00"/>
-                        <GradientStop Color="#3EB8DCFF" Offset="0.38"/>
-                        <GradientStop Color="#36FFFFFF" Offset="1.00"/>
-                    </LinearGradientBrush>
-                </Border.BorderBrush>
-                <Border.Effect>
-                    <DropShadowEffect Color="#000000" BlurRadius="26" ShadowDepth="8" Direction="270" Opacity="0.68"/>
-                </Border.Effect>
+            <Grid x:Name="SplitCapsuleHost">
+                <Border x:Name="SplitShadowPlate"
+                        IsHitTestVisible="False"
+                        Width="0"
+                        Height="38"
+                        CornerRadius="19"
+                        Margin="0,0,0,0"
+                        Opacity="0"
+                        Visibility="Collapsed"
+                        Background="#E005060A">
+                    <Border.Effect>
+                        <DropShadowEffect Color="#000000" BlurRadius="24" ShadowDepth="8" Direction="270" Opacity="0.66"/>
+                    </Border.Effect>
+                </Border>
+
+                <Border x:Name="SplitCapsule"
+                        Width="0"
+                        Height="38"
+                        CornerRadius="19"
+                        Margin="0,0,0,0"
+                        Opacity="0"
+                        Background="Transparent"
+                        BorderThickness="1.25"
+                        Visibility="Collapsed"
+                        MouseEnter="OnIslandMouseEnter"
+                        MouseLeave="OnIslandMouseLeave"
+                        MouseLeftButtonDown="OnMainCapsuleMouseDown">
+                    <Border.BorderBrush>
+                        <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                            <GradientStop Color="#92FFFFFF" Offset="0.00"/>
+                            <GradientStop Color="#3EB8DCFF" Offset="0.38"/>
+                            <GradientStop Color="#36FFFFFF" Offset="1.00"/>
+                        </LinearGradientBrush>
+                    </Border.BorderBrush>
 
                 <Grid ClipToBounds="True">
                     <Grid.Clip>
                         <EllipseGeometry Center="18,18" RadiusX="18" RadiusY="18"/>
                     </Grid.Clip>
                     <Canvas IsHitTestVisible="False">
-                        <Image x:Name="SplitBackdropImage" Width="560" Height="560" Stretch="None" RenderOptions.BitmapScalingMode="HighQuality">
+                        <Image x:Name="SplitBackdropImage" Width="560" Height="760" Stretch="UniformToFill" RenderOptions.BitmapScalingMode="HighQuality">
                             <Image.RenderTransform>
                                 <TranslateTransform x:Name="SplitBackdropOffset" X="0" Y="0"/>
                             </Image.RenderTransform>
@@ -886,6 +910,7 @@
                     </Grid>
                 </Grid>
             </Border>
+            </Grid>
         </StackPanel>
     </Grid>
 </Window>

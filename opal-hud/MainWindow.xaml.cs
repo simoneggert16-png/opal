@@ -132,6 +132,7 @@ public partial class MainWindow : Window
         SourceInitialized += OnSourceInitialized;
         Loaded += OnLoaded;
         Deactivated += OnWindowDeactivated;
+        DpiChanged += (_, _) => Dispatcher.BeginInvoke(() => { PositionTopCenter(); RefreshLiquidBackdrop(true); });
         SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
     }
 
@@ -192,18 +193,26 @@ public partial class MainWindow : Window
         _lastBackdropSec = now;
 
         IntPtr hwnd = _hwnd;
-        int winLeft = (int)Math.Round(Left);
-        int winTop = (int)Math.Round(Top);
-        int winW = (int)Math.Round(Width);
-        int winH = (int)Math.Round(Height);
-        int monW = Math.Max(1, (int)Math.Round(SystemParameters.PrimaryScreenWidth));
-        int monH = Math.Max(1, (int)Math.Round(SystemParameters.PrimaryScreenHeight));
+        var dpi = VisualTreeHelper.GetDpi(this);
+        double scaleX = dpi.DpiScaleX > 0.1 ? dpi.DpiScaleX : 1.0;
+        double scaleY = dpi.DpiScaleY > 0.1 ? dpi.DpiScaleY : 1.0;
+        int winLeft = (int)Math.Round(Left * scaleX);
+        int winTop = (int)Math.Round(Top * scaleY);
+        int winW = Math.Max(32, (int)Math.Round(Width * scaleX));
+        int winH = Math.Max(32, (int)Math.Round(Height * scaleY));
+        int monW = Math.Max(1, (int)Math.Round(SystemParameters.PrimaryScreenWidth * scaleX));
+        int monH = Math.Max(1, (int)Math.Round(SystemParameters.PrimaryScreenHeight * scaleY));
+        double dpiX = dpi.PixelsPerInchX;
+        double dpiY = dpi.PixelsPerInchY;
 
         _ = Task.Run(() =>
         {
             try
             {
-                var (backdrop, lum) = _backdropSampler.CaptureBackdrop(hwnd, winLeft, winTop, winW, winH, wallpaperOnly: false, monitorWidth: monW, monitorHeight: monH);
+                var (backdrop, lum) = _backdropSampler.CaptureBackdrop(
+                    hwnd, winLeft, winTop, winW, winH,
+                    wallpaperOnly: false, monitorWidth: monW, monitorHeight: monH,
+                    dpiX: dpiX, dpiY: dpiY);
                 _ = Dispatcher.BeginInvoke(() =>
                 {
                     if (backdrop is not null)
@@ -888,10 +897,11 @@ public partial class MainWindow : Window
             MainCapsule.Width = w;
             MainCapsule.Height = h;
             MainCapsule.CornerRadius = new CornerRadius(r);
+            MainShadowPlate.CornerRadius = new CornerRadius(Math.Max(0.0, r - 1.0));
 
-            double innerW = Math.Max(1.0, w - 2.7);
-            double innerH = Math.Max(1.0, h - 2.7);
-            double innerR = Math.Max(0.0, r - 1.35);
+            double innerW = Math.Max(1.0, w - 2.5);
+            double innerH = Math.Max(1.0, h - 2.5);
+            double innerR = Math.Max(0.0, r - 1.25);
             MainInnerClip.Rect = new Rect(0, 0, innerW, innerH);
             MainInnerClip.RadiusX = innerR;
             MainInnerClip.RadiusY = innerR;
@@ -936,6 +946,12 @@ public partial class MainWindow : Window
                 SplitCapsule.Width = splitW;
                 SplitCapsule.Margin = new Thickness(splitM, 0, 0, 0);
                 SplitCapsule.Opacity = split;
+                SplitShadowPlate.Visibility = Visibility.Visible;
+                SplitShadowPlate.Width = Math.Max(0.0, splitW - 2.0);
+                SplitShadowPlate.Height = 36.0;
+                SplitShadowPlate.CornerRadius = new CornerRadius(18.0);
+                SplitShadowPlate.Margin = new Thickness(splitM + 1.0, 1.0, 1.0, 1.0);
+                SplitShadowPlate.Opacity = split;
             }
             else
             {
@@ -943,6 +959,10 @@ public partial class MainWindow : Window
                 SplitCapsule.Width = 0;
                 SplitCapsule.Margin = new Thickness(0);
                 SplitCapsule.Opacity = 0;
+                SplitShadowPlate.Visibility = Visibility.Collapsed;
+                SplitShadowPlate.Width = 0;
+                SplitShadowPlate.Margin = new Thickness(0);
+                SplitShadowPlate.Opacity = 0;
             }
             geomChanged = true;
         }

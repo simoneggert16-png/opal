@@ -8,16 +8,27 @@
         AllowsTransparency="True"
         Background="Transparent"
         ResizeMode="NoResize"
-        Topmost="True">
+        Topmost="True"
+        UseLayoutRounding="True"
+        SnapsToDevicePixels="False"
+        TextOptions.TextFormattingMode="Ideal"
+        TextOptions.TextRenderingMode="Grayscale"
+        TextOptions.TextHintingMode="Fixed"
+        RenderOptions.BitmapScalingMode="HighQuality">
     <Grid Margin="16">
+        <Border IsHitTestVisible="False"
+                Margin="1"
+                CornerRadius="28"
+                Background="#E8080A10">
+            <Border.Effect>
+                <DropShadowEffect BlurRadius="32" ShadowDepth="10" Opacity="0.72" Color="#000000"/>
+            </Border.Effect>
+        </Border>
         <Border x:Name="RootCard"
                 CornerRadius="28"
                 Background="#F20B0D13"
                 BorderBrush="#33FFFFFF"
                 BorderThickness="1.25">
-            <Border.Effect>
-                <DropShadowEffect BlurRadius="32" ShadowDepth="10" Opacity="0.72" Color="#000000"/>
-            </Border.Effect>
 
             <Grid Margin="32,28,32,28">
                 <Grid.RowDefinitions>

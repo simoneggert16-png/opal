@@ -49,7 +49,9 @@ public sealed class LiquidBackdropSampler : IDisposable
         int height,
         bool wallpaperOnly = false,
         int monitorWidth = 0,
-        int monitorHeight = 0)
+        int monitorHeight = 0,
+        double dpiX = 96.0,
+        double dpiY = 96.0)
     {
         if (width < 32 || height < 32) return (_lastBackdrop, _lastLuminance);
 
@@ -122,7 +124,7 @@ public sealed class LiquidBackdropSampler : IDisposable
 
                 // Boost optical color saturation slightly (authentic Apple UIGlassEffect vibrancy) & measure luminance
                 _lastLuminance = ApplyOpticalVibrancyAndMeasure(composite);
-                _lastBackdrop = ToFrozenBitmapSource(composite);
+                _lastBackdrop = ToFrozenBitmapSource(composite, dpiX, dpiY);
                 return (_lastBackdrop, _lastLuminance);
             }
             catch
@@ -341,14 +343,15 @@ public sealed class LiquidBackdropSampler : IDisposable
         }
     }
 
-    private static BitmapSource ToFrozenBitmapSource(Bitmap bmp)
+    private static BitmapSource ToFrozenBitmapSource(Bitmap bmp, double dpiX = 96.0, double dpiY = 96.0)
     {
         var rect = new Rectangle(0, 0, bmp.Width, bmp.Height);
         var data = bmp.LockBits(rect, ImageLockMode.ReadOnly, PixelFormat.Format32bppPArgb);
         try
         {
             var src = BitmapSource.Create(
-                bmp.Width, bmp.Height, 96, 96,
+                bmp.Width, bmp.Height,
+                Math.Max(72.0, dpiX), Math.Max(72.0, dpiY),
                 PixelFormats.Pbgra32, null,
                 data.Scan0, Math.Abs(data.Stride) * bmp.Height, data.Stride);
             src.Freeze();
