@@ -35,8 +35,11 @@ public partial class MainWindow : Window
 
     private readonly DispatcherTimer _localTimer;
     private readonly DispatcherTimer _hoverExpandTimer;
+    private readonly DispatcherTimer _collapseTimer;
+    private readonly DispatcherTimer _subAnimTimer;
     private readonly Stopwatch _animClock = Stopwatch.StartNew();
     private CancellationTokenSource? _mediaLoopCts;
+    private bool _renderLoopActive;
 
     private IntPtr _hwnd;
     private HwndSource? _hwndSource;
@@ -118,7 +121,7 @@ public partial class MainWindow : Window
         };
         _webcam.StreamJpegReady += b64 => _voice.SendCameraFrame(b64);
 
-        _hoverExpandTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(150) };
+        _hoverExpandTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(45) };
         _hoverExpandTimer.Tick += (_, _) =>
         {
             _hoverExpandTimer.Stop();
@@ -127,6 +130,41 @@ public partial class MainWindow : Window
                 _lastCursorInsideSec = _animClock.Elapsed.TotalSeconds;
                 SetExpanded(true);
             }
+        };
+
+        _collapseTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(40) };
+        _collapseTimer.Tick += (_, _) =>
+        {
+            if (_showcaseMode || !_isExpanded) { _collapseTimer.Stop(); return; }
+            double nowSec = _animClock.Elapsed.TotalSeconds;
+            if (IsRealCursorOverIsland(padPx: 14))
+            {
+                _lastCursorInsideSec = nowSec;
+                _collapseTimer.Stop();
+                return;
+            }
+            if (_allowTemporaryActivation && NativeMethods.GetForegroundWindow() != _hwnd)
+            {
+                _allowTemporaryActivation = false;
+                Keyboard.ClearFocus();
+            }
+            if (!_allowTemporaryActivation && _forceExpandedUntilSec <= nowSec && (nowSec - _lastCursorInsideSec) >= 0.13)
+            {
+                _collapseTimer.Stop();
+                SetExpanded(false);
+            }
+        };
+
+        _subAnimTimer = new DispatcherTimer(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(33) };
+        _subAnimTimer.Tick += (_, _) =>
+        {
+            if (_renderLoopActive || _previewMode) return;
+            if (!NeedsContinuousSubAnim()) { _subAnimTimer.Stop(); return; }
+            double t = _animClock.Elapsed.TotalSeconds;
+            _lastSubAnimSec = t;
+            AnimateEqualizer(t);
+            AnimateVoiceWave(t);
+            AnimateAntigravityRings(t);
         };
 
         SourceInitialized += OnSourceInitialized;
@@ -169,7 +207,7 @@ public partial class MainWindow : Window
         UpdateClockTexts();
         RefreshWorkspaceModeUi();
         RefreshLiquidBackdrop(force: true);
-        CompositionTarget.Rendering += OnRenderFrame;
+        EnsureRenderLoopActive();
         _localTimer.Start();
 
         if (_showcaseMode)
@@ -188,7 +226,8 @@ public partial class MainWindow : Window
     private void RefreshLiquidBackdrop(bool force = false)
     {
         double now = _animClock.Elapsed.TotalSeconds;
-        if (!force && (now - _lastBackdropSec) < 0.65) return;
+        // Never trigger PrintWindow during an active morph animation (prevents mid-animation DWM stalls!)
+        if (!force && (IsMorphing() || (now - _lastBackdropSec) < 1.80)) return;
         if (Interlocked.Exchange(ref _backdropBusy, 1) != 0) return;
         _lastBackdropSec = now;
 
@@ -212,7 +251,7 @@ public partial class MainWindow : Window
                 var (backdrop, lum) = _backdropSampler.CaptureBackdrop(
                     hwnd, winLeft, winTop, winW, winH,
                     wallpaperOnly: false, monitorWidth: monW, monitorHeight: monH,
-                    dpiX: dpiX, dpiY: dpiY);
+                    dpiX: dpiX, dpiY: dpiY, preBlur: true);
                 _ = Dispatcher.BeginInvoke(() =>
                 {
                     if (backdrop is not null)
@@ -377,6 +416,33 @@ public partial class MainWindow : Window
                 catch (OperationCanceledException) { break; }
             }
         }, ct);
+
+        // 4. Fullscreen watcher loop (off UI thread — ZERO Process.GetProcessById / Win32 stalls on UI thread!)
+        _ = Task.Run(async () =>
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                try
+                {
+                    IntPtr own = _hwnd;
+                    bool fsNow = AutoHideOnFullscreen && own != IntPtr.Zero && _fullscreenWatcher.IsFullscreenActive(own);
+                    if (fsNow != _fullscreenHidden)
+                    {
+                        _fullscreenHidden = fsNow;
+                        _ = Dispatcher.BeginInvoke(() =>
+                        {
+                            if (!fsNow) _fullscreenOverridePeek = false;
+                            else if (!_fullscreenOverridePeek) SetExpanded(false);
+                            ApplyStateToUi();
+                            RecomputeTargets();
+                        }, DispatcherPriority.Background);
+                    }
+                }
+                catch { }
+                try { await Task.Delay(400, ct).ConfigureAwait(false); }
+                catch (OperationCanceledException) { break; }
+            }
+        }, ct);
     }
 
     private void OnWindowDeactivated(object? sender, EventArgs e)
@@ -455,9 +521,15 @@ public partial class MainWindow : Window
 
     public void ShutdownCleanly()
     {
-        CompositionTarget.Rendering -= OnRenderFrame;
+        if (_renderLoopActive)
+        {
+            CompositionTarget.Rendering -= OnRenderFrame;
+            _renderLoopActive = false;
+        }
         _localTimer.Stop();
         _hoverExpandTimer.Stop();
+        _collapseTimer.Stop();
+        _subAnimTimer.Stop();
         _mediaLoopCts?.Cancel();
         SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
 
@@ -626,6 +698,7 @@ public partial class MainWindow : Window
         if (cursorInside)
         {
             _lastCursorInsideSec = nowSec;
+            _collapseTimer.Stop();
         }
         else
         {
@@ -635,19 +708,10 @@ public partial class MainWindow : Window
                 _allowTemporaryActivation = false;
                 Keyboard.ClearFocus();
             }
-            if (_isExpanded && !_allowTemporaryActivation && _forceExpandedUntilSec <= nowSec && (nowSec - _lastCursorInsideSec) > 0.30)
+            if (_isExpanded && !_allowTemporaryActivation && _forceExpandedUntilSec <= nowSec && (nowSec - _lastCursorInsideSec) >= 0.13)
             {
                 SetExpanded(false);
             }
-        }
-
-        bool fsNow = AutoHideOnFullscreen && _fullscreenWatcher.IsFullscreenActive(_hwnd);
-        if (fsNow != _fullscreenHidden)
-        {
-            if (!fsNow) _fullscreenOverridePeek = false;
-            else if (!_fullscreenOverridePeek) SetExpanded(false);
-            _fullscreenHidden = fsNow;
-            _uiDirty = true;
         }
 
         if (_forceExpandedUntilSec > nowSec && !_isExpanded) SetExpanded(true);
@@ -860,13 +924,40 @@ public partial class MainWindow : Window
             else { _widthSpring.Target = 172.0; _heightSpring.Target = 38.0; _radiusSpring.Target = 19.0; }
             _splitSpring.Target = ShowDualSplit ? 1.0 : 0.0;
         }
+        EnsureRenderLoopActive();
+    }
+
+    private bool IsMorphing() =>
+        !_widthSpring.IsSettled ||
+        !_heightSpring.IsSettled ||
+        !_radiusSpring.IsSettled ||
+        !_slideYSpring.IsSettled ||
+        !_opacitySpring.IsSettled ||
+        !_splitSpring.IsSettled ||
+        !_expandBlendSpring.IsSettled;
+
+    private bool NeedsContinuousSubAnim() =>
+        !IsCurrentlyHidden() &&
+        ((HasAnyMedia && _media.IsPlaying) ||
+         (_voiceSnap.IsRunning && !(_voice.IsMuted && _voiceSnap.Phase is not (VoicePhase.Executing or VoicePhase.Agent or VoicePhase.Speaking))) ||
+         _ag.Phase == AntigravityPhase.Working);
+
+    private void EnsureRenderLoopActive()
+    {
+        if (_previewMode) return;
+        if (!_renderLoopActive)
+        {
+            _renderLoopActive = true;
+            _lastFrameSec = _animClock.Elapsed.TotalSeconds;
+            CompositionTarget.Rendering += OnRenderFrame;
+        }
     }
 
     private double ComputeExpandedHeight()
     {
         var prevVis = ExpandedLayer.Visibility;
         ExpandedLayer.Visibility = Visibility.Visible;
-        ExpandedLayer.Measure(new Size(436.0 - 4.0, double.PositiveInfinity));
+        ExpandedLayer.Measure(new Size(396.0, double.PositiveInfinity));
         double measured = ExpandedLayer.DesiredSize.Height + 6.0;
         ExpandedLayer.Visibility = prevVis;
         return Math.Clamp(Math.Ceiling(measured), 160.0, 660.0);
@@ -875,20 +966,41 @@ public partial class MainWindow : Window
     private void OnRenderFrame(object? sender, EventArgs e)
     {
         double now = _animClock.Elapsed.TotalSeconds;
-        double dt = _lastFrameSec > 0 ? now - _lastFrameSec : 0.016;
+        double dt = _lastFrameSec > 0 ? now - _lastFrameSec : 0.008;
         _lastFrameSec = now;
         StepVisualFrame(dt, now);
+
+        // Detach full-refresh CompositionTarget.Rendering as soon as springs & sheen settle -> 0% idle GPU!
+        double sheenAge = now - _sheenTriggerSec;
+        bool sheenRunning = sheenAge >= 0 && sheenAge < 0.50;
+        if (!_showcaseMode && !IsMorphing() && !sheenRunning)
+        {
+            CompositionTarget.Rendering -= OnRenderFrame;
+            _renderLoopActive = false;
+            if (NeedsContinuousSubAnim())
+            {
+                if (!_subAnimTimer.IsEnabled) _subAnimTimer.Start();
+            }
+            else if (_subAnimTimer.IsEnabled)
+            {
+                _subAnimTimer.Stop();
+            }
+        }
+        else if (_subAnimTimer.IsEnabled)
+        {
+            _subAnimTimer.Stop();
+        }
     }
 
     private void StepVisualFrame(double dt, double t)
     {
-        double w = Math.Max(44.0, _widthSpring.Step(dt, 310.0, 26.0));
-        double h = Math.Max(32.0, _heightSpring.Step(dt, 310.0, 26.0));
-        double r = Math.Clamp(_radiusSpring.Step(dt, 310.0, 26.0), 14.0, Math.Min(w, h) / 2.0);
-        double slideY = _slideYSpring.Step(dt, 240.0, 26.0);
-        double masterOpacity = Math.Clamp(_opacitySpring.Step(dt, 220.0, 25.0), 0.0, 1.0);
-        double split = Math.Clamp(_splitSpring.Step(dt, 300.0, 24.0), 0.0, 1.0);
-        double expBlend = Math.Clamp(_expandBlendSpring.Step(dt, 340.0, 28.0), 0.0, 1.0);
+        double w = Math.Max(44.0, _widthSpring.Step(dt, 560.0, 36.0));
+        double h = Math.Max(32.0, _heightSpring.Step(dt, 560.0, 36.0));
+        double r = Math.Clamp(_radiusSpring.Step(dt, 560.0, 36.0), 14.0, Math.Min(w, h) / 2.0);
+        double slideY = _slideYSpring.Step(dt, 480.0, 36.0);
+        double masterOpacity = Math.Clamp(_opacitySpring.Step(dt, 460.0, 36.0), 0.0, 1.0);
+        double split = Math.Clamp(_splitSpring.Step(dt, 520.0, 34.0), 0.0, 1.0);
+        double expBlend = Math.Clamp(_expandBlendSpring.Step(dt, 620.0, 42.0), 0.0, 1.0);
 
         bool geomChanged = false;
         if (Math.Abs(w - _lastRenderedW) > 0.05 || Math.Abs(h - _lastRenderedH) > 0.05 || Math.Abs(r - _lastRenderedR) > 0.05)
@@ -923,15 +1035,18 @@ public partial class MainWindow : Window
             IslandAssembly.IsHitTestVisible = masterOpacity > 0.15;
         }
 
-        if (double.IsNaN(_lastRenderedExpBlend) || Math.Abs(expBlend - _lastRenderedExpBlend) > 0.005)
+        if (double.IsNaN(_lastRenderedExpBlend) || Math.Abs(expBlend - _lastRenderedExpBlend) > 0.004)
         {
             _lastRenderedExpBlend = expBlend;
-            double compactOp = Math.Clamp(1.0 - expBlend * 2.2, 0.0, 1.0);
-            double expandedOp = Math.Clamp((expBlend - 0.25) / 0.75, 0.0, 1.0);
+            double compactOp = Math.Clamp(1.0 - expBlend * 2.4, 0.0, 1.0);
+            double expandedOp = Math.Clamp((expBlend - 0.18) / 0.82, 0.0, 1.0);
+            double expScale = 0.94 + 0.06 * expBlend;
             CompactLayer.Opacity = compactOp;
             CompactLayer.Visibility = compactOp > 0.02 ? Visibility.Visible : Visibility.Collapsed;
             ExpandedLayer.Opacity = expandedOp;
             ExpandedLayer.Visibility = expandedOp > 0.02 ? Visibility.Visible : Visibility.Collapsed;
+            ExpandedScaleTransform.ScaleX = expScale;
+            ExpandedScaleTransform.ScaleY = expScale;
         }
 
         double splitW = 0, splitM = 0;
@@ -977,11 +1092,11 @@ public partial class MainWindow : Window
             SyncBackdropOffsets(w, splitW, splitM);
         }
 
-        // Dynamic glass specular glint sweep on every morph
+        // Dynamic glass specular glint sweep on every morph (crisp 500 ms to match snappy spring)
         double sheenAge = t - _sheenTriggerSec;
-        if (sheenAge >= 0 && sheenAge < 0.75)
+        if (sheenAge >= 0 && sheenAge < 0.50)
         {
-            double p = sheenAge / 0.75;
+            double p = sheenAge / 0.50;
             MainSpecularSweep.Opacity = Math.Sin(p * Math.PI) * 0.72;
             MainSheenX.X = -160.0 + (w + 300.0) * p;
         }
@@ -1077,10 +1192,19 @@ public partial class MainWindow : Window
     private void OnIslandMouseEnter(object sender, MouseEventArgs e)
     {
         _lastCursorInsideSec = _animClock.Elapsed.TotalSeconds;
+        _collapseTimer.Stop();
         if (!_showcaseMode && !_isExpanded && !IsCurrentlyHidden()) _hoverExpandTimer.Start();
     }
 
-    private void OnIslandMouseLeave(object sender, MouseEventArgs e) => _hoverExpandTimer.Stop();
+    private void OnIslandMouseLeave(object sender, MouseEventArgs e)
+    {
+        _hoverExpandTimer.Stop();
+        if (!_showcaseMode && _isExpanded)
+        {
+            _lastCursorInsideSec = _animClock.Elapsed.TotalSeconds;
+            _collapseTimer.Start();
+        }
+    }
 
     private void OnMainCapsuleMouseDown(object sender, MouseButtonEventArgs e)
     {
@@ -1564,19 +1688,20 @@ public partial class MainWindow : Window
         using var sampler = new LiquidBackdropSampler();
         int screenW = (int)Math.Round(SystemParameters.PrimaryScreenWidth);
         int left = (screenW - 560) / 2;
-        var (backdrop, _) = sampler.CaptureBackdrop(IntPtr.Zero, left, 0, 560, 560, wallpaperOnly: true);
+        var (sharpWallpaper, _) = sampler.CaptureBackdrop(IntPtr.Zero, left, 0, 560, 760, wallpaperOnly: true, preBlur: false);
+        var (glassBackdrop, _) = sampler.CaptureBackdrop(IntPtr.Zero, left, 0, 560, 760, wallpaperOnly: true, preBlur: true);
         var art = CreateRichEditorialArtwork();
 
-        RenderOneQa(outputDir, "00_opal_compact_idle.png", backdrop, expanded: false, split: false, art, idleOnly: true);
-        RenderOneQa(outputDir, "01_opal_dual_split.png", backdrop, expanded: false, split: true, art, idleOnly: false);
-        RenderOneQa(outputDir, "02_opal_expanded_liquid_glass.png", backdrop, expanded: true, split: false, art, idleOnly: false);
+        RenderOneQa(outputDir, "00_opal_compact_idle.png", sharpWallpaper, glassBackdrop, expanded: false, split: false, art, idleOnly: true);
+        RenderOneQa(outputDir, "01_opal_dual_split.png", sharpWallpaper, glassBackdrop, expanded: false, split: true, art, idleOnly: false);
+        RenderOneQa(outputDir, "02_opal_expanded_liquid_glass.png", sharpWallpaper, glassBackdrop, expanded: true, split: false, art, idleOnly: false);
     }
 
-    private static void RenderOneQa(string outputDir, string fileName, BitmapSource? backdrop, bool expanded, bool split, BitmapSource art, bool idleOnly = false)
+    private static void RenderOneQa(string outputDir, string fileName, BitmapSource? sharpWallpaper, BitmapSource? glassBackdrop, bool expanded, bool split, BitmapSource art, bool idleOnly = false)
     {
         var win = new MainWindow(false) { _previewMode = true };
-        win.MainBackdropImage.Source = backdrop;
-        win.SplitBackdropImage.Source = backdrop;
+        win.MainBackdropImage.Source = glassBackdrop;
+        win.SplitBackdropImage.Source = glassBackdrop;
         win._media = idleOnly
             ? MediaMonitor.Empty
             : new MediaSnapshot(true, true, "Starboy", "The Weeknd · Daft Punk", "Spotify", art, Color.FromRgb(120, 210, 255), TimeSpan.FromSeconds(84), TimeSpan.FromSeconds(230), true, true);
@@ -1605,9 +1730,9 @@ public partial class MainWindow : Window
         double canvasH = expanded ? Math.Ceiling(win._heightSpring.Target + 54.0) : 112.0;
 
         var host = new Grid { Width = canvasW, Height = canvasH };
-        if (backdrop is not null)
+        if (sharpWallpaper is not null)
         {
-            host.Children.Add(new System.Windows.Controls.Image { Source = backdrop, Width = 560, Height = 560, Stretch = Stretch.None, VerticalAlignment = VerticalAlignment.Top });
+            host.Children.Add(new System.Windows.Controls.Image { Source = sharpWallpaper, Width = 560, Height = 760, Stretch = Stretch.None, VerticalAlignment = VerticalAlignment.Top });
         }
 
         var rootGrid = (Grid)win.Content;

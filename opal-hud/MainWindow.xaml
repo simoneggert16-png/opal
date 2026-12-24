@@ -69,23 +69,20 @@
                         <RectangleGeometry x:Name="MainInnerClip" Rect="0,0,170,36" RadiusX="18" RadiusY="18"/>
                     </Grid.Clip>
 
-                    <!-- OPTICAL LAYER 0: Subtle Live Refracted Desktop Backdrop (real Apple dark glass depth) -->
+                    <!-- OPTICAL LAYER 0: Pre-Blurred Off-Thread Refracted Desktop Backdrop (0 ms GPU Blur per frame!) -->
                     <Canvas IsHitTestVisible="False">
                         <Image x:Name="MainBackdropImage"
                                Width="560"
                                Height="760"
-                               Stretch="UniformToFill"
+                               Stretch="Fill"
                                RenderTransformOrigin="0.5,0.5"
-                               RenderOptions.BitmapScalingMode="HighQuality">
+                               RenderOptions.BitmapScalingMode="Linear">
                             <Image.RenderTransform>
                                 <TransformGroup>
                                     <TranslateTransform x:Name="MainBackdropOffset" X="0" Y="0"/>
                                     <ScaleTransform ScaleX="1.10" ScaleY="1.12"/>
                                 </TransformGroup>
                             </Image.RenderTransform>
-                            <Image.Effect>
-                                <BlurEffect Radius="24" KernelType="Gaussian" RenderingBias="Quality"/>
-                            </Image.Effect>
                         </Image>
                     </Canvas>
 
@@ -361,11 +358,18 @@
                         </Grid>
                     </Grid>
 
-                    <!-- ==================== EXPANDED LIQUID GLASS CONTROL DECK ==================== -->
+                    <!-- ==================== EXPANDED LIQUID GLASS CONTROL DECK (FIXED WIDTH: ZERO LAYOUT THRASHING) ==================== -->
                     <StackPanel x:Name="ExpandedLayer"
+                                Width="396"
+                                HorizontalAlignment="Center"
+                                VerticalAlignment="Top"
                                 Opacity="0"
                                 Visibility="Collapsed"
-                                Margin="18,14,18,16">
+                                Margin="0,14,0,16"
+                                RenderTransformOrigin="0.5,0.0">
+                        <StackPanel.RenderTransform>
+                            <ScaleTransform x:Name="ExpandedScaleTransform" ScaleX="0.94" ScaleY="0.94"/>
+                        </StackPanel.RenderTransform>
 
                         <!-- HEADER + MUTE + 1-CLICK VOICE PILL -->
                         <Grid Height="28">
@@ -879,13 +883,10 @@
                         <EllipseGeometry Center="18,18" RadiusX="18" RadiusY="18"/>
                     </Grid.Clip>
                     <Canvas IsHitTestVisible="False">
-                        <Image x:Name="SplitBackdropImage" Width="560" Height="760" Stretch="UniformToFill" RenderOptions.BitmapScalingMode="HighQuality">
+                        <Image x:Name="SplitBackdropImage" Width="560" Height="760" Stretch="Fill" RenderOptions.BitmapScalingMode="Linear">
                             <Image.RenderTransform>
                                 <TranslateTransform x:Name="SplitBackdropOffset" X="0" Y="0"/>
                             </Image.RenderTransform>
-                            <Image.Effect>
-                                <BlurEffect Radius="22" KernelType="Gaussian"/>
-                            </Image.Effect>
                         </Image>
                     </Canvas>
                     <Border Background="#DC06070B" IsHitTestVisible="False"/>

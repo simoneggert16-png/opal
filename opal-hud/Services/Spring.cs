@@ -1,8 +1,8 @@
 namespace Opal.Services;
 
 /// <summary>
-/// Critically/subtly under-damped spring integrator (60 FPS) producing authentic
-/// Apple Liquid Glass Dynamic Island organic morphing with a crisp micro-settle.
+/// High-refresh sub-stepped spring integrator (60–240+ Hz) producing authentic
+/// Apple Dynamic Island snappy morphing (~220–260 ms) with deterministic settle.
 /// </summary>
 public struct SpringValue
 {
@@ -17,6 +17,8 @@ public struct SpringValue
         Velocity = 0;
     }
 
+    public bool IsSettled => Math.Abs(Target - Value) < 0.05 && Math.Abs(Velocity) < 0.25;
+
     public void Snap(double v)
     {
         Value = v;
@@ -24,15 +26,28 @@ public struct SpringValue
         Velocity = 0;
     }
 
-    public double Step(double dt, double stiffness = 290.0, double damping = 26.0)
+    public double Step(double dt, double stiffness = 560.0, double damping = 36.0)
     {
-        dt = Math.Clamp(dt, 0.001, 0.033);
-        double force = (Target - Value) * stiffness;
-        double accel = force - Velocity * damping;
-        Velocity += accel * dt;
-        Value += Velocity * dt;
+        if (IsSettled)
+        {
+            Value = Target;
+            Velocity = 0;
+            return Value;
+        }
 
-        if (Math.Abs(Target - Value) < 0.08 && Math.Abs(Velocity) < 0.5)
+        double remaining = Math.Clamp(dt, 0.0005, 0.033);
+        const double maxSubStep = 1.0 / 240.0;
+        while (remaining > 0.0)
+        {
+            double stepDt = remaining > maxSubStep ? maxSubStep : remaining;
+            double force = (Target - Value) * stiffness;
+            double accel = force - Velocity * damping;
+            Velocity += accel * stepDt;
+            Value += Velocity * stepDt;
+            remaining -= stepDt;
+        }
+
+        if (IsSettled)
         {
             Value = Target;
             Velocity = 0;

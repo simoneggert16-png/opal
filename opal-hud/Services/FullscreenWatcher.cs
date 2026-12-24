@@ -20,6 +20,23 @@ public sealed class FullscreenWatcher
     };
 
     private readonly uint _ownPid = (uint)Environment.ProcessId;
+    private uint _cachedPid;
+    private bool _cachedIsExplorer;
+
+    private bool IsExplorerPid(uint pid)
+    {
+        if (pid == _cachedPid) return _cachedIsExplorer;
+        bool isExp = false;
+        try
+        {
+            using var proc = Process.GetProcessById((int)pid);
+            isExp = string.Equals(proc.ProcessName, "explorer", StringComparison.OrdinalIgnoreCase);
+        }
+        catch { }
+        _cachedPid = pid;
+        _cachedIsExplorer = isExp;
+        return isExp;
+    }
 
     public bool IsFullscreenActive(IntPtr ownHwnd)
     {
@@ -45,16 +62,10 @@ public sealed class FullscreenWatcher
             string cls = classBuf.ToString();
             if (ShellOnlyClasses.Contains(cls)) return false;
 
-            try
+            if (IgnoredClasses.Contains(cls) && IsExplorerPid(fgPid))
             {
-                using var proc = Process.GetProcessById((int)fgPid);
-                if (string.Equals(proc.ProcessName, "explorer", StringComparison.OrdinalIgnoreCase) &&
-                    IgnoredClasses.Contains(cls))
-                {
-                    return false;
-                }
+                return false;
             }
-            catch { }
 
             IntPtr monitor = NativeMethods.MonitorFromWindow(fg, NativeMethods.MONITOR_DEFAULTTONEAREST);
             if (monitor == IntPtr.Zero) return false;
