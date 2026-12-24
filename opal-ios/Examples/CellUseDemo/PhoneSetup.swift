@@ -82,27 +82,42 @@ struct PhoneSetup: View {
                 if stage != .ready && stage != .failed && !returning {
                     HStack(spacing: 6) {
                         ForEach(1...3, id: \.self) { i in
-                            Capsule()
-                                .fill(i <= stage.progress ? Color.cyan : Color.white.opacity(0.16))
-                                .frame(height: 5)
+                            Capsule(style: .continuous)
+                                .fill(i <= stage.progress ? Color.white : Color.white.opacity(0.16))
+                                .frame(height: 4)
                         }
                     }
-                    .frame(width: 116)
+                    .frame(width: 112)
                     .accessibilityLabel("Step \(stage.progress) of 3")
                 }
                 Image(systemName: symbol)
-                    .font(.system(size: 34, weight: .medium))
+                    .font(.system(size: 32, weight: .medium))
                     .foregroundStyle(.white)
-                    .frame(width: 82, height: 82)
-                    .background(
-                        LinearGradient(colors: [.cyan, Color(red: 0.16, green: 0.42, blue: 0.92)], startPoint: .topLeading, endPoint: .bottomTrailing),
-                        in: Circle()
+                    .frame(width: 84, height: 84)
+                    .background(.ultraThinMaterial, in: Circle())
+                    .overlay(Circle().fill(Color.white.opacity(0.05)))
+                    .overlay(
+                        Circle()
+                            .strokeBorder(
+                                LinearGradient(
+                                    colors: [Color.white.opacity(0.32), Color.white.opacity(0.06), Color.white.opacity(0.16)],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                ),
+                                lineWidth: 1.2
+                            )
                     )
-                    .shadow(color: .cyan.opacity(0.24), radius: 14, y: 6)
+                    .shadow(color: .black.opacity(0.45), radius: 18, y: 8)
                     .accessibilityHidden(true)
                 VStack(spacing: 10) {
-                    Text(title).font(.title.bold()).tracking(-0.6).accessibilityAddTraits(.isHeader)
-                    Text(detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Text(title)
+                        .font(.system(size: 28, weight: .semibold, design: .rounded))
+                        .tracking(-0.6)
+                        .accessibilityAddTraits(.isHeader)
+                    Text(detail)
+                        .font(.subheadline)
+                        .foregroundStyle(.white.opacity(0.64))
+                        .fixedSize(horizontal: false, vertical: true)
                 }.multilineTextAlignment(.center)
                 if busy && !(stage == .pairing && model.pairingCode != nil) { ProgressView().accessibilityLabel(title) }
                 instructions
@@ -113,7 +128,7 @@ struct PhoneSetup: View {
         }
         .background(
             LinearGradient(
-                colors: [Color(red: 0.04, green: 0.05, blue: 0.08), Color(red: 0.07, green: 0.09, blue: 0.14)],
+                colors: [Color(red: 0.025, green: 0.03, blue: 0.045), Color(red: 0.055, green: 0.065, blue: 0.095)],
                 startPoint: .top,
                 endPoint: .bottom
             )
@@ -184,7 +199,37 @@ struct PhoneSetup: View {
                 if hasEmbeddedTunnel {
                     item("shield", "Embedded local VPN", "Tap Allow to connect Opal’s local loopback tunnel. Regular internet traffic stays outside Opal.")
                 } else {
-                    item("shield", "Loopback VPN (Free Apple ID)", "Install free Clash Mi from the App Store with loopback.yaml and switch it ON after pairing. No paid Apple Developer account needed.")
+                    item("shield", "Clash Mi Loopback (Free Apple ID)", "Keep Clash Mi OFF while pairing, then switch loopback.yaml ON right before returning to Opal.")
+                    HStack(spacing: 10) {
+                        Button {
+                            if let url = URL(string: "clashmi://"), UIApplication.shared.canOpenURL(url) {
+                                UIApplication.shared.open(url)
+                            } else if let store = URL(string: "https://apps.apple.com/app/clash-mi/id6744321968") {
+                                UIApplication.shared.open(store)
+                            }
+                        } label: {
+                            Label("Open Clash Mi", systemImage: "network")
+                                .font(.footnote.weight(.semibold))
+                                .padding(.horizontal, 14)
+                                .frame(height: 36)
+                                .background(Color.white.opacity(0.10), in: Capsule(style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            if let url = URL(string: "clashmi://install-config?url=https%3A%2F%2Fraw.githubusercontent.com%2FStikDebug%2FStikDebug%2Frefs%2Fheads%2Fmain%2Floopback.yaml&name=loopback.yaml") {
+                                UIApplication.shared.open(url)
+                            }
+                        } label: {
+                            Label("Import profile", systemImage: "arrow.down.circle")
+                                .font(.footnote.weight(.semibold))
+                                .padding(.horizontal, 14)
+                                .frame(height: 36)
+                                .background(Color.white.opacity(0.10), in: Capsule(style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }.card()
         case .pair, .pairing:
@@ -229,10 +274,10 @@ struct PhoneSetup: View {
 
     private func item(_ icon: String, _ name: String, _ body: String) -> some View {
         HStack(alignment: .top, spacing: 12) {
-            Image(systemName: icon).font(.title3).foregroundStyle(.cyan).frame(width: 26)
+            Image(systemName: icon).font(.title3).foregroundStyle(Color(red: 0.78, green: 0.90, blue: 1.0)).frame(width: 26)
             VStack(alignment: .leading, spacing: 4) {
                 Text(name).font(.headline).foregroundStyle(.white)
-                Text(body).font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Text(body).font(.subheadline).foregroundStyle(.white.opacity(0.66)).fixedSize(horizontal: false, vertical: true)
             }
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -367,7 +412,18 @@ private extension View {
     func card() -> some View {
         padding(20)
             .frame(maxWidth: .infinity)
-            .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 22))
-            .overlay(RoundedRectangle(cornerRadius: 22).strokeBorder(.white.opacity(0.14), lineWidth: 1))
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 28, style: .continuous).fill(Color.white.opacity(0.035)))
+            .overlay(
+                RoundedRectangle(cornerRadius: 28, style: .continuous)
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: [Color.white.opacity(0.24), Color.white.opacity(0.04), Color.white.opacity(0.12)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: 1
+                    )
+            )
     }
 }

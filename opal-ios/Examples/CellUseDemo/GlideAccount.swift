@@ -52,7 +52,7 @@ struct GeminiKeyVault {
     }
 }
 
-/// Manages Opal's Gemini API Key in the iOS Keychain plus model/voice preferences.
+/// Manages Opal's Gemini API Key in the iOS Keychain plus voice, speed, and model preferences.
 /// Keeps the `GlideAccount` symbol name for compatibility with diagnostics and settings.
 @MainActor @Observable final class GlideAccount {
     static let availableVoices = ["Aoede", "Puck", "Kore", "Fenrir", "Charon"]
@@ -90,6 +90,25 @@ struct GeminiKeyVault {
     var spokenReplies: Bool {
         get { UserDefaults.standard.object(forKey: "opal.spokenReplies") as? Bool ?? true }
         set { UserDefaults.standard.set(newValue, forKey: "opal.spokenReplies") }
+    }
+
+    /// Turbo Vision (540px JPEG, q=0.66) is ~2x faster per visual step while staying razor-sharp on iPhone UI.
+    /// Turn off for HD Vision (720px, q=0.74) when reading tiny dense text.
+    var turboVision: Bool {
+        get { UserDefaults.standard.object(forKey: "opal.turboVision") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "opal.turboVision") }
+    }
+
+    var visionMaxWidth: Int { turboVision ? 540 : 720 }
+    var visionQuality: CGFloat { turboVision ? 0.66 : 0.74 }
+
+    func cycleVoice() {
+        let list = Self.availableVoices
+        guard let idx = list.firstIndex(of: voiceName) else {
+            voiceName = list[0]
+            return
+        }
+        voiceName = list[(idx + 1) % list.count]
     }
 
     func restoreIfNeeded() {

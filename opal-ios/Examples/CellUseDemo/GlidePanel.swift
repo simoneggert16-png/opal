@@ -28,7 +28,7 @@ struct GlidePanel: View {
                         Button(sample) { command = sample }.buttonStyle(.bordered).controlSize(.small)
                     }
                 }
-                Text("Dictate Scroll up or down, Tap followed by a unique visible label, or Type followed by text. Type accepts up to 32 printable ASCII characters. Skydive keeps screen images on this phone in Local mode.")
+                Text("Dictate Scroll up or down, Tap followed by a unique visible label, or Type followed by text. Type accepts up to 32 printable ASCII characters. Opal keeps screen images on this phone in Local mode.")
             }
             Text("Prepare the target app first. After starting, switch to it within 4 seconds. Return here to stop.")
                 .font(.callout.bold())

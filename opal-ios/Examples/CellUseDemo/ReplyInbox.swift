@@ -126,13 +126,14 @@ struct ReplyHistory: View {
         .safeAreaInset(edge:.bottom) {
             HStack {
                 if live.active {
-                    if live.streaming { Button("Pause sharing") { live.pause() } }
-                    Button("Stop session",role:.destructive) { live.stop() }
+                    if live.streaming { Button("Pause") { live.pause() } }
+                    Button("Stop",role:.destructive) { live.stop() }
                 }
                 Spacer()
                 Button("Done") { inbox.presented = false }.bold()
             }.padding().background(.bar)
         }
+        .preferredColorScheme(.dark)
     }
 }
 

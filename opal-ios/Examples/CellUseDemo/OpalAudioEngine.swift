@@ -4,8 +4,9 @@ import os
 
 /// Pure Apple AVAudioEngine duplex audio layer for Opal on iOS (zero WebRTC bloat):
 /// - Captures hardware mic (built-in or Bluetooth AirPods) and resamples to 16 kHz mono Int16 PCM
-///   for Gemini 4 Live WebSocket streaming.
-/// - Computes lock-free 5-bar RMS `waveformSnapshot` for the Dynamic Island `VoiceBars`.
+///   in ultra-low-latency 20 ms (320-sample) chunks for Gemini 4 Live WebSocket streaming.
+/// - Computes lock-free 5-bar RMS `waveformSnapshot` for the Dynamic Island `VoiceBars` plus a
+///   normalized `currentMicLevel` (0..1) for the Liquid Glass Opal Lens Orb.
 /// - Supports instant non-disruptive `isMuted` so active phone tasks continue while you talk freely.
 /// - Plays Gemini 4 Live's 24 kHz mono Int16 PCM voice output smoothly through speaker or AirPods
 ///   with millisecond-accurate `isPlayingAudio` tracking and zero-latency barge-in `flushPlayback()`.
@@ -19,6 +20,7 @@ final class OpalAudioEngine: @unchecked Sendable {
         var lastStatus: Int32 = 0
         var activePlaybackBuffers = 0
         var playbackRMS: Double = 0
+        var micLevel: Double = 0
         var waveEnergy: UInt64 = 0
         var waveCount: UInt32 = 0
         var waveSequence: UInt32 = 0
@@ -54,6 +56,7 @@ final class OpalAudioEngine: @unchecked Sendable {
     var lastStatus: Int32 { lock.withLock { $0.lastStatus } }
     var isPlayingAudio: Bool { lock.withLock { $0.activePlaybackBuffers > 0 } }
     var currentPlaybackRMS: Double { lock.withLock { $0.activePlaybackBuffers > 0 ? $0.playbackRMS : 0 } }
+    var currentMicLevel: Double { lock.withLock { $0.muted ? 0 : $0.micLevel } }
 
     var isMuted: Bool {
         get { lock.withLock { $0.muted } }
@@ -62,6 +65,7 @@ final class OpalAudioEngine: @unchecked Sendable {
                 state.muted = newValue
                 if newValue {
                     state.pending16k.removeAll(keepingCapacity: true)
+                    state.micLevel = 0
                     state.waveEnergy = 0
                     state.waveCount = 0
                     state.waveLevels = 0
@@ -82,8 +86,9 @@ final class OpalAudioEngine: @unchecked Sendable {
         lock.withLock { state in
             state.hasSignal = false
             state.lastStatus = 0
+            state.micLevel = 0
             state.pending16k.removeAll(keepingCapacity: true)
-            state.pending16k.reserveCapacity(1024)
+            state.pending16k.reserveCapacity(640)
         }
         do {
             if !engineConfigured {
@@ -102,7 +107,7 @@ final class OpalAudioEngine: @unchecked Sendable {
                 lock.withLock { $0.lastStatus = -50 }
                 return false
             }
-            inputNode.installTap(onBus: 0, bufferSize: 1024, format: hwFormat) { [weak self] buffer, _ in
+            inputNode.installTap(onBus: 0, bufferSize: 512, format: hwFormat) { [weak self] buffer, _ in
                 self?.processInputBuffer(buffer)
             }
             tapInstalled = true
@@ -125,6 +130,7 @@ final class OpalAudioEngine: @unchecked Sendable {
             state.running = false
             state.activePlaybackBuffers = 0
             state.playbackRMS = 0
+            state.micLevel = 0
             state.pending16k.removeAll(keepingCapacity: true)
             state.waveEnergy = 0
             state.waveCount = 0
@@ -232,6 +238,7 @@ final class OpalAudioEngine: @unchecked Sendable {
             guard state.running else { return (nil, []) }
             state.inputFrames &+= UInt(count)
             if state.muted {
+                state.micLevel = 0
                 return (nil, [])
             }
             for s in samples {
@@ -244,6 +251,9 @@ final class OpalAudioEngine: @unchecked Sendable {
                 // 320 samples = 20 ms at 16 kHz
                 if state.waveCount == 320 {
                     let power = state.waveEnergy / 320
+                    let rms = sqrt(Double(power))
+                    let norm = min(1.0, max(0.0, (rms - 70.0) / 2200.0))
+                    state.micLevel = state.micLevel * 0.55 + norm * 0.45
                     var level: UInt32 = 0
                     while level < 8 && power >= thresholds[Int(level)] * thresholds[Int(level)] {
                         level &+= 1
@@ -256,12 +266,12 @@ final class OpalAudioEngine: @unchecked Sendable {
                 }
                 state.pending16k.append(s)
             }
-            // Emit crisp 40 ms chunks (640 samples @ 16 kHz) for smooth low-latency streaming
+            // Emit ultra-responsive 20 ms chunks (320 samples @ 16 kHz) for instant voice & barge-in
             var chunks: [[Int16]] = []
-            while state.pending16k.count >= 640 {
-                let chunk = Array(state.pending16k.prefix(640))
-                state.pending16k.removeFirst(640)
-                state.deliveredFrames &+= 640
+            while state.pending16k.count >= 320 {
+                let chunk = Array(state.pending16k.prefix(320))
+                state.pending16k.removeFirst(320)
+                state.deliveredFrames &+= 320
                 chunks.append(chunk)
             }
             return (state.onMicPCM, chunks)

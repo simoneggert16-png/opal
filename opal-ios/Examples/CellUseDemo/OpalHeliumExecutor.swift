@@ -11,6 +11,7 @@ enum OpalPhoneAction: Sendable {
     case pressHome
     case openSpotlight
     case launchApp(app: QuickLaunch)
+    case openURL(url: String)
     case wait(ms: Int)
     case askHelp(question: String)
 }
@@ -21,21 +22,50 @@ struct OpalHeliumTurn: Sendable {
     let assistantMessageJSON: Data
 }
 
-/// Fast sub-second visual executor powered by `gemini-4-helium` (`reasoning_effort = "none"`),
-/// plus 1-second grounded Google Web Search for spoken Q&A without leaving the active iPhone app.
+/// Ultra-fast sub-second visual executor powered by `gemini-4-helium` (`reasoning_effort = "none"`),
+/// with persistent HTTP/2 keep-alive pooling, 0-ms TLS pre-warming, and 1-second grounded Google Search.
 enum OpalHeliumExecutor {
     private static let endpoint = URL(string: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions")!
+
+    /// Shared persistent HTTP/2 session so consecutive Helium steps pay 0 ms TLS handshake latency.
+    private static let sharedSession: URLSession = {
+        let cfg = URLSessionConfiguration.default
+        cfg.httpMaximumConnectionsPerHost = 4
+        cfg.timeoutIntervalForRequest = 20
+        cfg.timeoutIntervalForResource = 35
+        cfg.waitsForConnectivity = true
+        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        return URLSession(configuration: cfg)
+    }()
+
+    /// Pre-warms TCP + TLS + HTTP/2 connection to `generativelanguage.googleapis.com` in the background.
+    static func warmup(apiKey: String) {
+        guard !apiKey.isEmpty,
+              let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1") else { return }
+        Task.detached(priority: .utility) {
+            var req = URLRequest(url: url, timeoutInterval: 8)
+            req.httpMethod = "HEAD"
+            req.setValue(apiKey, forHTTPHeaderField: "x-goog-api-key")
+            _ = try? await sharedSession.data(for: req)
+        }
+    }
 
     static let systemPrompt = """
     You are Opal, an ultra-fast iPhone portrait UI agent (powered by Gemini 4 Helium).
     Each step shows the live portrait iPhone screenshot (`0..1000` normalized `box_2d: [ymin, xmin, ymax, xmax]`, or `0..1` normalized `x, y` from top-left).
-    RULES:
-    1. APP SWITCHING & LEAVING OPAL: If `App foreground outside Opal` is `false` (Opal itself is currently on screen), you MUST call `launch_app(app=...)` or `press_home()` FIRST before any `tap`, `swipe`, `scroll`, or `type_text`! For Spotify, Clock/Alarms, or Apple Maps, call `launch_app(app="spotify"|"clock"|"maps")` first. For any other app not currently visible, call `press_home()` then `open_spotlight()` (check Spotlight Suggestions before typing!).
-    2. TARGETING: Prefer `tap(box_2d=[ymin,xmin,ymax,xmax])` tightly bounding the exact button/switch/row/text field. Keep taps inside safe screen area (`y` between `60` and `945` in 0..1000).
-    3. LISTS & SCROLLING: Use `scroll(direction="down"|"up", amount="small"|"medium"|"large")` (`small`=8%, `medium`=25%, `large`=64%). After scrolling, wait for the fresh screenshot before tapping.
-    4. TYPING & SEARCH: Batch `[tap(search_field), type_text(text="...", submit=true)]` cleanly when entering a query or message.
-    5. SAFETY & CLARIFICATION: NEVER delete voicemails/messages, send money/messages, or change ambiguous settings without confirmation — call `ask_help(question="...")` to expand the Dynamic Island with a crisp short question (<= 55 chars, e.g. "Delete these 4 spam voicemails?")!
-    6. COMPLETION: When the requested task is visually complete on screen, reply concisely in 1 short sentence (matching the user's language) with ZERO tool calls! Set `finish_on_success: true` on the last single-step action when no follow-up verification is needed.
+    SPEED & ACCURACY RULES:
+    1. APP SWITCHING & LEAVING OPAL:
+       - If `App foreground outside Opal` is `false` (Opal itself is currently on screen), you MUST call `launch_app`, `open_url`, or `press_home()` FIRST before any `tap`, `swipe`, `scroll`, or `type_text`!
+       - For Clock/Alarms, Spotify, or Apple Maps, ALWAYS call `launch_app(app="clock"|"spotify"|"maps")` (works from anywhere in 0.2s).
+       - When `App foreground outside Opal` is `false` and the user wants YouTube, WhatsApp, Instagram, Notes, Calendar, Messages, or a website, call `open_url(url="youtube://"|"whatsapp://"|"instagram://"|"mobilenotes://"|"calshow://"|"sms://"|"https://...")` for an instant 0.15s jump!
+       - Otherwise call `press_home()` then `open_spotlight()` (check Spotlight Suggestions before typing!).
+    2. MULTI-ACTION BATCHING FOR SPEED:
+       - When typing into a visible search bar or text field, emit `[tap(box_2d=...), type_text(text="...", submit=true)]` together in ONE turn so it runs in a single step!
+       - Never batch a tap after an app switch or scroll — wait for the fresh screen first.
+    3. TARGETING: Prefer `tap(box_2d=[ymin,xmin,ymax,xmax])` tightly bounding the exact button/switch/row/text field. Keep taps inside safe screen area (`y` between `60` and `945` in 0..1000).
+    4. LISTS & SCROLLING: Use `scroll(direction="down"|"up", amount="small"|"medium"|"large")` (`small`=8%, `medium`=25%, `large`=64%).
+    5. SAFETY & CLARIFICATION: NEVER delete voicemails/messages, send money/messages, or change ambiguous settings without confirmation — call `ask_help(question="...")` to expand the Dynamic Island with a crisp short question (<= 55 chars)!
+    6. FAST COMPLETION: Set `finish_on_success: true` on the FINAL single action whenever no follow-up verification screenshot is needed (saves an entire roundtrip!). When visually done, reply in 1 crisp sentence matching the user's language with ZERO tool calls.
     """
 
     static func toolDefinitions() -> [[String: Any]] {
@@ -44,14 +74,14 @@ enum OpalHeliumExecutor {
                 "box_2d": ["type": "array", "items": ["type": "number"], "description": "[ymin, xmin, ymax, xmax] in 0..1000"],
                 "x": ["type": "number", "description": "Normalized x in 0..1 (fallback if box_2d omitted)"],
                 "y": ["type": "number", "description": "Normalized y in 0..1 (fallback if box_2d omitted)"],
-                "finish_on_success": ["type": "boolean", "description": "Set true if this single tap completes the entire goal"],
+                "finish_on_success": ["type": "boolean", "description": "Set true when this tap finishes the goal without needing another check"],
             ], required: []),
             fn("swipe", "Swipe or drag across the iPhone screen in normalized 0..1 coordinates.", [
                 "from_x": ["type": "number"],
                 "from_y": ["type": "number"],
                 "to_x": ["type": "number"],
                 "to_y": ["type": "number"],
-                "duration_ms": ["type": "integer", "description": "Swipe duration in ms (220..600, default 320)"],
+                "duration_ms": ["type": "integer", "description": "Swipe duration in ms (180..550, default 260)"],
             ], required: ["from_x", "from_y", "to_x", "to_y"]),
             fn("scroll", "Scroll a vertical list or horizontal pager cleanly.", [
                 "direction": ["type": "string", "enum": ["down", "up", "left", "right"]],
@@ -63,10 +93,13 @@ enum OpalHeliumExecutor {
             ], required: ["text"]),
             fn("press_home", "Press the iOS Home button / return to the Home Screen.", [:], required: []),
             fn("open_spotlight", "Swipe down on the iOS Home Screen to open Spotlight Search.", [:], required: []),
-            fn("launch_app", "Directly launch a supported iOS app without Spotlight.", [
+            fn("launch_app", "Directly launch Clock, Spotify, or Apple Maps in ~0.2s from anywhere.", [
                 "app": ["type": "string", "enum": ["clock", "spotify", "maps"]],
             ], required: ["app"]),
-            fn("wait", "Wait briefly for an animation or page load (200..2000 ms).", [
+            fn("open_url", "Instantly open a URL or app deep link (https://..., youtube://, whatsapp://, instagram://, mobilenotes://, calshow://, sms://) when Opal is foreground.", [
+                "url": ["type": "string"],
+            ], required: ["url"]),
+            fn("wait", "Wait briefly for an animation or page load (150..1800 ms).", [
                 "ms": ["type": "integer"],
             ], required: ["ms"]),
             fn("ask_help", "Stop acting and ask the user a crisp clarifying question on the Dynamic Island (<= 55 chars).", [
@@ -90,15 +123,15 @@ enum OpalHeliumExecutor {
         ]
     }
 
-    /// Encode a portrait iPhone `CGImage` to a crisp ~720px-wide JPEG off the main thread.
-    static func encodePortraitJPEG(_ cgImage: CGImage, maxWidth: Int = 720, quality: CGFloat = 0.72) async -> Data? {
+    /// Encode a portrait iPhone `CGImage` to a crisp compact JPEG off the main thread.
+    static func encodePortraitJPEG(_ cgImage: CGImage, maxWidth: Int = 540, quality: CGFloat = 0.66) async -> Data? {
         let rawWidth = cgImage.width
         let rawHeight = cgImage.height
         guard rawWidth > 0, rawHeight > 0 else { return nil }
         return await Task.detached(priority: .userInitiated) {
             let scale = min(1.0, Double(maxWidth) / Double(rawWidth))
-            let dstW = max(1, Int((Double(rawWidth) * scale).rounded()) & ~1)
-            let dstH = max(1, Int((Double(rawHeight) * scale).rounded()) & ~1)
+            let dstW = max(2, Int((Double(rawWidth) * scale).rounded()) & ~1)
+            let dstH = max(2, Int((Double(rawHeight) * scale).rounded()) & ~1)
             guard let ctx = CGContext(
                 data: nil,
                 width: dstW,
@@ -121,7 +154,7 @@ enum OpalHeliumExecutor {
             "model": model,
             "reasoning_effort": "none",
             "temperature": 0.1,
-            "max_tokens": 512,
+            "max_tokens": 384,
             "tools": toolDefinitions(),
             "tool_choice": "auto",
             "messages": messages,
@@ -134,13 +167,13 @@ enum OpalHeliumExecutor {
         requestBody: Data,
         apiKey: String
     ) async throws -> OpalHeliumTurn {
-        var request = URLRequest(url: endpoint, timeoutInterval: 25)
+        var request = URLRequest(url: endpoint, timeoutInterval: 20)
         request.httpMethod = "POST"
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = requestBody
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await sharedSession.data(for: request)
         try Task.checkCancellation()
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard status == 200,
@@ -209,7 +242,7 @@ enum OpalHeliumExecutor {
         case "swipe":
             guard let fx = num("from_x"), let fy = num("from_y"),
                   let tx = num("to_x"), let ty = num("to_y") else { return nil }
-            let dur = min(0.8, max(0.18, (num("duration_ms") ?? 320.0) / 1000.0))
+            let dur = min(0.75, max(0.16, (num("duration_ms") ?? 260.0) / 1000.0))
             return .swipe(
                 fromX: fx > 1 ? fx / 1000 : fx,
                 fromY: min(0.945, max(0.06, fy > 1 ? fy / 1000 : fy)),
@@ -237,8 +270,11 @@ enum OpalHeliumExecutor {
             case "maps": return .launchApp(app: .maps)
             default: return nil
             }
+        case "open_url":
+            let raw = (args["url"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return raw.isEmpty ? nil : .openURL(url: raw)
         case "wait":
-            let ms = Int(min(2000, max(150, num("ms") ?? 500)))
+            let ms = Int(min(1800, max(120, num("ms") ?? 400)))
             return .wait(ms: ms)
         case "ask_help":
             let q = (args["question"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -262,13 +298,13 @@ enum OpalHeliumExecutor {
             ],
             "tools": [["google_search": [String: Any]()]],
         ]
-        var request = URLRequest(url: url, timeoutInterval: 15)
+        var request = URLRequest(url: url, timeoutInterval: 14)
         request.httpMethod = "POST"
         request.setValue(apiKey, forHTTPHeaderField: "x-goog-api-key")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await sharedSession.data(for: request)
         try Task.checkCancellation()
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard status == 200,

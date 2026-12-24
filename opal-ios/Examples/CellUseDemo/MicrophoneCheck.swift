@@ -27,7 +27,7 @@ struct MicrophoneCheck: View {
     @State private var peak: Float = 0
     var body: some View {
         VStack(spacing:24) {
-            Image(systemName:running ? "waveform" : "mic").font(.system(size:52)).foregroundStyle(.blue)
+            Image(systemName:running ? "waveform" : "mic").font(.system(size:52)).foregroundStyle(Color(red: 0.78, green: 0.90, blue: 1.0))
             Text(result).font(.title3.weight(.medium)).multilineTextAlignment(.center)
             ProgressView(value:min(1,peak * 8)).accessibilityLabel("Peak microphone level")
             Button(muted ? "Unmute and test" : running ? "Stop test" : "Test microphone") {
@@ -49,11 +49,11 @@ struct MicrophoneCheck: View {
         defer { running = false }
         peak = 0
         guard await AVAudioApplication.requestRecordPermission() else {
-            result = "Allow microphone access for Skydive in Settings."; return
+            result = "Allow microphone access for Opal in Settings."; return
         }
         guard !Task.isCancelled, phase == .active else { return }
         muted = AVAudioApplication.shared.isInputMuted
-        guard !muted else { result = "Skydive’s microphone is muted."; return }
+        guard !muted else { result = "Opal’s microphone is muted."; return }
         let engine = AVAudioEngine()
         let session = AVAudioSession.sharedInstance()
         defer {
