@@ -52,7 +52,7 @@ struct GlideHome: View {
         if reconnect != nil { return "Keep your iPhone upright while Opal connects." }
         if let issue = live.issue { return issue.hint }
         if live.active { return live.quietInput || live.paused ? live.message : live.note?.text ?? live.message }
-        if !account.signedIn { return "Control your iPhone by voice with your own Gemini API key — \$0 subscription." }
+        if !account.signedIn { return "Control your iPhone by voice with your own Gemini API key — $0 subscription." }
         return canStart
             ? "Starts Gemini 4 Live voice + Helium visual control in the Dynamic Island."
             : (ProbeModel.hasEmbeddedTunnel
@@ -432,7 +432,7 @@ private struct GeminiKeySheet: View {
                 } header: {
                     Text("Google Gemini API Key")
                 } footer: {
-                    Text("Stored exclusively in your iPhone Keychain. Opal connects directly to Google Gemini 4 Live + Helium with zero middleman servers and zero \$100 subscription.")
+                    Text("Stored exclusively in your iPhone Keychain. Opal connects directly to Google Gemini 4 Live + Helium with zero middleman servers and zero $100 subscription.")
                 }
 
                 if !errorText.isEmpty {
