@@ -223,21 +223,18 @@ final class OpalAudioEngine: @unchecked Sendable {
               let ch = outBuffer.int16ChannelData?[0] else { return }
 
         let count = Int(outBuffer.frameLength)
-        var chunksToSend: [[Int16]] = []
-        var handler: (@Sendable ([Int16]) -> Void)?
+        let samples = Array(UnsafeBufferPointer(start: ch, count: count))
 
         // Thresholds matching Waveform.h (~ -55 dBFS to -20 dBFS in 5 dB steps)
         let thresholds: [UInt64] = [58, 104, 184, 328, 583, 1036, 1843, 3277]
 
-        lock.withLock { state in
-            guard state.running else { return }
+        let (handler, chunksToSend): ((@Sendable ([Int16]) -> Void)?, [[Int16]]) = lock.withLock { state in
+            guard state.running else { return (nil, []) }
             state.inputFrames &+= UInt(count)
             if state.muted {
-                return
+                return (nil, [])
             }
-            handler = state.onMicPCM
-            for i in 0..<count {
-                let s = ch[i]
+            for s in samples {
                 if !state.hasSignal && (s > 3 || s < -3) {
                     state.hasSignal = true
                 }
@@ -260,12 +257,14 @@ final class OpalAudioEngine: @unchecked Sendable {
                 state.pending16k.append(s)
             }
             // Emit crisp 40 ms chunks (640 samples @ 16 kHz) for smooth low-latency streaming
+            var chunks: [[Int16]] = []
             while state.pending16k.count >= 640 {
                 let chunk = Array(state.pending16k.prefix(640))
                 state.pending16k.removeFirst(640)
                 state.deliveredFrames &+= 640
-                chunksToSend.append(chunk)
+                chunks.append(chunk)
             }
+            return (state.onMicPCM, chunks)
         }
 
         if let handler {

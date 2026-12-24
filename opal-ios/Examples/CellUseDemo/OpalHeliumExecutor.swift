@@ -249,7 +249,7 @@ enum OpalHeliumExecutor {
     }
 
     /// Fast ~1s live Google Search grounding via Gemini 4 Helium for spoken Q&A.
-    static func webSearch(query: String, apiKey: String, model: String = GlideAccount.defaultExecutorModel) async throws -> String {
+    static func webSearch(query: String, apiKey: String, model: String = "gemini-4-helium") async throws -> String {
         guard let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(model):generateContent") else {
             throw GlideError("Invalid Gemini search endpoint.")
         }
