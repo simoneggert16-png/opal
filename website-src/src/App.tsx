@@ -807,10 +807,10 @@ export function App() {
 
                     <ul className="mt-8 divide-y divide-[#f0f0f2] border-t border-b border-[#f0f0f2] text-[14px] font-medium text-[#1d1d1f]">
                       <li className="py-3.5">24 kHz natural duplex voice & barge-in</li>
-                      <li className="py-3.5">Rear mouse button (XBUTTON1) 1-tap talk</li>
-                      <li className="py-3.5">Speaker anti-echo & Ambient Room Shield</li>
-                      <li className="py-3.5">0.0 px mixed-DPI multi-monitor control</li>
-                      <li className="py-3.5">Key stored strictly locally on your PC</li>
+                      <li className="py-3.5">Built-in Flow Dictation into any app (Ctrl+Shift+D)</li>
+                      <li className="py-3.5">Customizable Dynamic Island (Minimal · Blank · Battery · Clock · Hide)</li>
+                      <li className="py-3.5">37 ms dual-clipboard region capture (PNG + DIB)</li>
+                      <li className="py-3.5">102 FPS zero-shader Liquid Glass · key stays local</li>
                     </ul>
                   </div>
 
@@ -996,7 +996,7 @@ export function App() {
             <div className="flex items-center justify-between mb-5">
               <div className="flex items-center gap-2.5">
                 <OpalMark size={28} />
-                <span className="text-[18px] font-semibold tracking-tight">opal v1.3</span>
+                <span className="text-[18px] font-semibold tracking-tight">opal v1.7.0</span>
               </div>
               <button
                 type="button"
@@ -1062,7 +1062,7 @@ export function App() {
             <div className="mt-3 rounded-[13px] bg-[#f5f5f7] px-3.5 py-2.5 text-[12px] text-[#1d1d1f]">
               {modalMode === 'free'
                 ? 'Popup Step: Select “100% Free Local Mode ($0.00 Forever)” → Click Finish & Start Opal.'
-                : 'Popup Step: Click “Get free key in 10s”, paste your key → Tap rear mouse button to talk.'}
+                : 'Popup Step: Paste your free AI Studio key → Rear mouse button for Live Voice, Ctrl+Shift+D for Flow Dictation anywhere.'}
             </div>
 
             <div className="mt-5 grid grid-cols-2 gap-2.5">
@@ -1079,6 +1079,10 @@ export function App() {
                 Portable .zip (No MOTW) ↓
               </a>
             </div>
+            <p className="mt-3 text-[11.5px] leading-relaxed text-[#6e6e73]">
+              Direct .exe download: if Windows SmartScreen appears before SignPath Foundation OSS signing completes, click{' '}
+              <span className="text-[#1d1d1f] font-medium">More info → Run anyway</span> or run the verified PowerShell installer above.
+            </p>
           </div>
         </div>
       )}

@@ -14,7 +14,7 @@ Write-Host ""
 $repo = "simoneggert16-png/opal"
 $apiUrl = "https://api.github.com/repos/$repo/releases/latest"
 Write-Host "  [1/4] Fetching latest verified release metadata from GitHub..." -ForegroundColor Gray
-$rel = Invoke-RestMethod -Uri $apiUrl -Headers @{ "User-Agent" = "Opal-Windows-Installer/1.3" }
+$rel = Invoke-RestMethod -Uri $apiUrl -Headers @{ "User-Agent" = "Opal-Windows-Installer/1.7.0" }
 
 $exeAsset = $rel.assets | Where-Object { $_.name -eq "Opal-Setup.exe" } | Select-Object -First 1
 if (-not $exeAsset) {

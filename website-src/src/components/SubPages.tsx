@@ -581,7 +581,7 @@ export const SetupAndCreditsPage: React.FC<{ onOpenDownload: () => void }> = ({
             </div>
 
             <p className="text-[12px] text-[#8e8e93] leading-relaxed">
-              SHA-256 (v1.3.0): <code className="text-[11px]">49f632ec9b1c9f070729ba13752fcd3ebd120f16d146331ff431d01d1311efe4</code> · Automated Authenticode pipeline configured via SignPath Foundation OSS.
+              SHA-256 (v1.7.0): <code className="text-[11px]">be212c05dca766d3609406d21c0c4fddfba8ca92077018daf5e54452b5bb65a1</code> · Self-contained .NET 10 win-x64 + Dec 29 DeskDive Rust core.
             </p>
           </div>
 
@@ -629,7 +629,7 @@ export const SetupAndCreditsPage: React.FC<{ onOpenDownload: () => void }> = ({
                 Core Rust engine created by @lymvista
               </h3>
               <p className="text-[14px] leading-[1.55] text-white/80 mb-6">
-                Opal builds directly upon DeskDive — the pure-Rust computer-use engine, scene-fenced MCP server, and Win32 / Linux / macOS input substrate authored by @lymvista. Opal adds the .NET 10 Smoked-Obsidian Liquid Glass Dynamic Island, live software-coach callout workflows, 30-second consumer setup wizard, PerMonitorV2 mixed-DPI pipeline, Gemini 4 Live duplex voice with Ambient Room Shield, and CREATE_NO_WINDOW CLI delegation.
+                Opal builds directly upon DeskDive — the pure-Rust computer-use engine, scene-fenced MCP server, and Win32 / Linux / macOS input substrate authored by @lymvista. Opal v1.7.0 adds the 102 FPS zero-shader .NET 10 Liquid Glass Dynamic Island (customizable Minimal · Blank · Battery · Clock · Hide idle styles), built-in Flow Dictation into any Windows app (Ctrl+Shift+D / mouse side button), 37 ms dual-clipboard PNG+DIB region capture, hardened Gemini 4 Live duplex voice, and CREATE_NO_WINDOW CLI delegation.
               </p>
               <ul className="divide-y divide-white/10 border-t border-b border-white/10 text-[13.5px] text-white/85">
                 <li className="py-3 flex justify-between">
