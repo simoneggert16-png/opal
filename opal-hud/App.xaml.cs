@@ -63,6 +63,23 @@ public partial class App : System.Windows.Application
             return;
         }
 
+        // Render 2x Retina screenshots of the real FlowSettingsWindow ("Opal Flow Studio") (--render-flow-studio <dir>)
+        if (e.Args.Length >= 2 && string.Equals(e.Args[0], "--render-flow-studio", StringComparison.OrdinalIgnoreCase))
+        {
+            try
+            {
+                Directory.CreateDirectory(e.Args[1]);
+                FlowSettingsWindow.RenderStudioSnapshots(e.Args[1]);
+                Shutdown(0);
+            }
+            catch (Exception ex)
+            {
+                File.WriteAllText(Path.Combine(e.Args[1], "error.txt"), ex.ToString());
+                Shutdown(1);
+            }
+            return;
+        }
+
         // Render 2x Retina screenshots of the real SetupWizardWindow popup (--render-wizard-shots <dir>)
         if (e.Args.Length >= 2 && string.Equals(e.Args[0], "--render-wizard-shots", StringComparison.OrdinalIgnoreCase))
         {
@@ -201,10 +218,19 @@ public partial class App : System.Windows.Application
         flowItem.Click += (_, _) => Dispatcher.Invoke(() => _mainWindow?.ToggleFlowDictation());
         menu.Items.Add(flowItem);
 
+        var flowStudioItem = new Forms.ToolStripMenuItem("Opal Flow Studio (Dictionary, Snippets, Voice Edit & History)…");
+        flowStudioItem.Click += (_, _) => Dispatcher.Invoke(() => _mainWindow?.OpenFlowStudio());
+        menu.Items.Add(flowStudioItem);
+
         // Full Local Whisper + Cloud Flow Settings Submenu
-        var flowMenu = new Forms.ToolStripMenuItem("Flow Dictation Engine & Local Whisper");
+        var flowMenu = new Forms.ToolStripMenuItem("Flow Quick Settings");
         var flowSvc = _mainWindow?.Flow;
-        var curSettings = flowSvc?.Settings ?? FlowDictationService.LoadSettings();
+        var curSettings = flowSvc?.Settings ?? FlowSettings.Load();
+
+        var voiceEditMi = new Forms.ToolStripMenuItem("Voice Text Editing (Opt-In · Rewrite Selected Text)") { Checked = curSettings.VoiceEditEnabled, CheckOnClick = true };
+        voiceEditMi.CheckedChanged += (_, _) => Dispatcher.Invoke(() => _mainWindow?.SetFlowVoiceEditEnabled(voiceEditMi.Checked));
+        flowMenu.DropDownItems.Add(voiceEditMi);
+        flowMenu.DropDownItems.Add(new Forms.ToolStripSeparator());
 
         var engEntries = new (string label, string key)[]
         {
@@ -242,30 +268,52 @@ public partial class App : System.Windows.Application
         }
         flowMenu.DropDownItems.Add(modelSub);
 
-        var smartCleanMi = new Forms.ToolStripMenuItem("Smart Cleanup (Filler Words & Self-Corrections)") { Checked = curSettings.SmartAiCleanup, CheckOnClick = true };
-        smartCleanMi.CheckedChanged += (_, _) => Dispatcher.Invoke(() => _mainWindow?.Flow.UpdateSettings(s => s.SmartAiCleanup = smartCleanMi.Checked));
+        var smartCleanMi = new Forms.ToolStripMenuItem("Smart Cleanup (Filler Words & Self-Corrections)") { Checked = curSettings.SmartCleanup, CheckOnClick = true };
+        smartCleanMi.CheckedChanged += (_, _) => Dispatcher.Invoke(() => _mainWindow?.Flow.UpdateSettings(s => s.SmartCleanup = smartCleanMi.Checked));
         flowMenu.DropDownItems.Add(smartCleanMi);
 
-        var toneMi = new Forms.ToolStripMenuItem("App Context-Aware Tone (Chat / Docs / Code)") { Checked = curSettings.ContextAwareTone, CheckOnClick = true };
-        toneMi.CheckedChanged += (_, _) => Dispatcher.Invoke(() => _mainWindow?.Flow.UpdateSettings(s => s.ContextAwareTone = toneMi.Checked));
+        var toneMi = new Forms.ToolStripMenuItem("App Context-Aware Tone (Chat / Docs / Code)") { Checked = string.Equals(curSettings.ToneMode, "Auto", StringComparison.OrdinalIgnoreCase), CheckOnClick = true };
+        toneMi.CheckedChanged += (_, _) => Dispatcher.Invoke(() => _mainWindow?.Flow.UpdateSettings(s => s.ToneMode = toneMi.Checked ? "Auto" : "Verbatim"));
         flowMenu.DropDownItems.Add(toneMi);
 
         var swissMi = new Forms.ToolStripMenuItem("Swiss Orthography (ss instead of ß)") { Checked = curSettings.SwissOrthographySs, CheckOnClick = true };
         swissMi.CheckedChanged += (_, _) => Dispatcher.Invoke(() => _mainWindow?.Flow.UpdateSettings(s => s.SwissOrthographySs = swissMi.Checked));
         flowMenu.DropDownItems.Add(swissMi);
 
-        var openVocabMi = new Forms.ToolStripMenuItem("Edit Custom Vocabulary & Keys (flow_settings.json)...");
+        var whisperBoostMi = new Forms.ToolStripMenuItem("Whisper Mode (+8 dB Quiet Speaking Boost)") { Checked = curSettings.WhisperQuietBoost, CheckOnClick = true };
+        whisperBoostMi.CheckedChanged += (_, _) => Dispatcher.Invoke(() => _mainWindow?.Flow.UpdateSettings(s => s.WhisperQuietBoost = whisperBoostMi.Checked));
+        flowMenu.DropDownItems.Add(whisperBoostMi);
+
+        flowMenu.DropDownItems.Add(new Forms.ToolStripSeparator());
+        var openStudioSubMi = new Forms.ToolStripMenuItem("Open Opal Flow Studio…");
+        openStudioSubMi.Click += (_, _) => Dispatcher.Invoke(() => _mainWindow?.OpenFlowStudio());
+        flowMenu.DropDownItems.Add(openStudioSubMi);
+
+        var openVocabMi = new Forms.ToolStripMenuItem("Open Raw JSON (flow_settings.json)…");
         openVocabMi.Click += (_, _) =>
         {
             try
             {
-                FlowDictationService.SaveSettings(_mainWindow?.Flow.Settings ?? FlowDictationService.LoadSettings());
-                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("notepad.exe", $"\"{FlowDictationService.SettingsPath}\"") { UseShellExecute = true });
+                FlowSettings.Load().Save();
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("notepad.exe", $"\"{FlowSettings.SettingsPath}\"") { UseShellExecute = true });
             }
             catch { }
         };
         flowMenu.DropDownItems.Add(openVocabMi);
         menu.Items.Add(flowMenu);
+
+        // Keep quick tray checkboxes synced whenever the user edits settings in Opal Flow Studio!
+        flowMenu.DropDownOpening += (_, _) =>
+        {
+            var latest = _mainWindow?.Flow.Settings ?? FlowSettings.Load();
+            voiceEditMi.Checked = latest.VoiceEditEnabled;
+            smartCleanMi.Checked = latest.SmartCleanup;
+            toneMi.Checked = string.Equals(latest.ToneMode, "Auto", StringComparison.OrdinalIgnoreCase);
+            swissMi.Checked = latest.SwissOrthographySs;
+            whisperBoostMi.Checked = latest.WhisperQuietBoost;
+            foreach (var (o, ok) in engItems) o.Checked = string.Equals(ok, latest.Provider, StringComparison.OrdinalIgnoreCase);
+            foreach (var (o, om) in modelItems) o.Checked = string.Equals(om, latest.LocalWhisperModel, StringComparison.OrdinalIgnoreCase);
+        };
 
         var setupItem = new Forms.ToolStripMenuItem("Opal Setup & Preferences...");
         setupItem.Click += (_, _) => Dispatcher.Invoke(ShowSetupWizard);

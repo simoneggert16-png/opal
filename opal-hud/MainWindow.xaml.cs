@@ -41,6 +41,7 @@ public partial class MainWindow : Window
     private readonly WebcamService _webcam = new();
     private readonly VirtualScreenService _virtualScreen = new();
     private VirtualScreenWindow? _virtualScreenWin;
+    private FlowSettingsWindow? _flowStudioWin;
     private readonly LiquidBackdropSampler _backdropSampler = new();
     private MouseButtonHook? _mouseHook;
 
@@ -142,6 +143,10 @@ public partial class MainWindow : Window
     }
 
     private static readonly SolidColorBrush BrushGreen = Freeze(Color.FromRgb(48, 209, 88));
+    private static readonly SolidColorBrush BrushCyan = Freeze(Color.FromRgb(56, 189, 248));
+    private static readonly SolidColorBrush BrushCyanSoft = Freeze(Color.FromRgb(125, 211, 252));
+    private static readonly SolidColorBrush BrushPurple = Freeze(Color.FromRgb(167, 139, 250));
+    private static readonly SolidColorBrush BrushPurpleSoft = Freeze(Color.FromRgb(196, 181, 253));
     private static readonly SolidColorBrush BrushAmber = Freeze(Color.FromArgb(230, 255, 159, 10));
     private static readonly SolidColorBrush BrushRed = Freeze(Color.FromArgb(224, 255, 69, 58));
     private static readonly SolidColorBrush BrushWhite = Freeze(Color.FromArgb(238, 255, 255, 255));
@@ -617,6 +622,27 @@ public partial class MainWindow : Window
 
     public FlowDictationService Flow => _flow;
 
+    public bool IsFlowVoiceEditEnabled => _flow.Settings.VoiceEditEnabled;
+
+    public void SetFlowVoiceEditEnabled(bool enabled)
+    {
+        _flow.SetVoiceEditEnabled(enabled);
+    }
+
+    public void OpenFlowStudio()
+    {
+        if (_flowStudioWin is not null && _flowStudioWin.IsLoaded)
+        {
+            _flowStudioWin.Show();
+            _flowStudioWin.Activate();
+            return;
+        }
+        _flowStudioWin = new FlowSettingsWindow(_flow);
+        _flowStudioWin.Closed += (_, _) => _flowStudioWin = null;
+        _flowStudioWin.Show();
+        _flowStudioWin.Activate();
+    }
+
     public void ToggleFlowDictation()
     {
         if (_showcaseMode) return;
@@ -651,6 +677,7 @@ public partial class MainWindow : Window
         _webcam.Dispose();
         _flow.Dispose();
         _voice.Dispose();
+        _flowStudioWin?.Close();
         _virtualScreenWin?.Close();
         _virtualScreen.Dispose();
         _backdropSampler.Dispose();
@@ -949,14 +976,25 @@ public partial class MainWindow : Window
 
         if (showFlowCompact)
         {
+            bool isEdit = _flowSnap.Phase == FlowPhase.EditingListening || _flowSnap.IsEditMode;
             CompactFlowText.Text = _flowSnap.StatusText;
             CompactFlowDot.Fill = _flowSnap.Phase switch
             {
                 FlowPhase.Pasted => BrushGreen,
                 FlowPhase.Error => BrushRed,
-                FlowPhase.Processing => BrushAmber,
-                _ => Freeze(Color.FromRgb(56, 189, 248))
+                FlowPhase.Processing => isEdit ? BrushPurple : BrushAmber,
+                FlowPhase.EditingListening => BrushPurple,
+                _ => isEdit ? BrushPurple : BrushCyan
             };
+            var outerBar = isEdit ? BrushPurpleSoft : BrushCyanSoft;
+            var midBar = isEdit ? BrushPurple : BrushCyan;
+            FV0.Background = FV4.Background = outerBar;
+            FV1.Background = FV3.Background = midBar;
+            if (CompactFlowActionBtn is not null)
+            {
+                CompactFlowActionBtn.Background = isEdit ? Freeze(Color.FromArgb(52, 139, 92, 246)) : Freeze(Color.FromArgb(40, 56, 189, 248));
+                CompactFlowActionBtn.BorderBrush = isEdit ? Freeze(Color.FromArgb(130, 196, 181, 253)) : Freeze(Color.FromArgb(102, 125, 211, 252));
+            }
         }
 
         // Configure zero-self-glaze idle capsule content according to user's selected IdlePillStyle
@@ -990,7 +1028,7 @@ public partial class MainWindow : Window
         }
 
         HeaderModeText.Text = HasActiveFlow
-            ? $"Flow · {_flowSnap.Phase}"
+            ? (_flowSnap.IsEditMode || _flowSnap.Phase == FlowPhase.EditingListening ? "Flow Edit" : $"Flow · {_flowSnap.Phase}")
             : _voiceSnap.IsRunning
             ? (_voice.IsMuted ? "Muted" : _voiceSnap.Phase.ToString())
             : HasActiveAntigravity
@@ -1104,7 +1142,9 @@ public partial class MainWindow : Window
         MediaAgDivider.Visibility = (HasAnyMedia && showExpandedAg) ? Visibility.Visible : Visibility.Collapsed;
         ExpandedVoiceSection.Visibility = Visibility.Visible;
 
-        HeaderStatusDot.Fill = _webcam.IsRunning ? BrushRed
+        HeaderStatusDot.Fill = HasActiveFlow
+            ? ((_flowSnap.IsEditMode || _flowSnap.Phase == FlowPhase.EditingListening) ? BrushPurple : BrushCyan)
+            : _webcam.IsRunning ? BrushRed
             : (_voiceSnap.IsRunning && _voice.IsMuted) ? BrushAmber
             : (_voice.IsLiveScreenEnabled && _voiceSnap.IsRunning) ? BrushGreen
             : _voiceSnap.IsRunning ? BrushPureWhite
@@ -1371,7 +1411,7 @@ public partial class MainWindow : Window
     {
         if (HasActiveFlow)
         {
-            if (_flowSnap.Phase == FlowPhase.Listening)
+            if (_flowSnap.Phase is FlowPhase.Listening or FlowPhase.EditingListening)
             {
                 var bars = _flow.GetLiveBarsCopy();
                 FV0.Height = 4.0 + Math.Max(bars[1] * 14.0, 2.0 + 3.0 * (0.5 + 0.5 * Math.Sin(t * 9.0)));
@@ -1562,15 +1602,22 @@ public partial class MainWindow : Window
         if (BtnFlowDictation is not null)
         {
             bool flowOn = HasActiveFlow;
-            BtnFlowDictation.Background = flowOn ? Freeze(Color.FromArgb(52, 56, 189, 248)) : Freeze(Color.FromArgb(24, 255, 255, 255));
-            BtnFlowDictation.BorderBrush = flowOn ? Freeze(Color.FromArgb(145, 125, 211, 252)) : Freeze(Color.FromArgb(46, 255, 255, 255));
+            bool isEdit = _flowSnap.IsEditMode || _flowSnap.Phase == FlowPhase.EditingListening;
+            BtnFlowDictation.Background = flowOn
+                ? (isEdit ? Freeze(Color.FromArgb(56, 139, 92, 246)) : Freeze(Color.FromArgb(52, 56, 189, 248)))
+                : Freeze(Color.FromArgb(24, 255, 255, 255));
+            BtnFlowDictation.BorderBrush = flowOn
+                ? (isEdit ? Freeze(Color.FromArgb(150, 196, 181, 253)) : Freeze(Color.FromArgb(145, 125, 211, 252)))
+                : Freeze(Color.FromArgb(46, 255, 255, 255));
             BtnFlowDictation.Foreground = flowOn ? BrushPureWhite : BrushMutedLight;
             FlowDictationDot.Visibility = flowOn ? Visibility.Visible : Visibility.Collapsed;
+            FlowDictationDot.Fill = isEdit ? BrushPurple : BrushCyan;
             FlowDictationLabel.Text = _flowSnap.Phase switch
             {
+                FlowPhase.EditingListening => "Flow Edit",
                 FlowPhase.Listening => "Listening",
-                FlowPhase.Processing => "Polishing",
-                FlowPhase.Pasted => "Pasted ✓",
+                FlowPhase.Processing => isEdit ? "Rewriting" : "Polishing",
+                FlowPhase.Pasted => isEdit ? "Edited ✓" : "Pasted ✓",
                 _ => "Flow"
             };
         }
@@ -1635,6 +1682,14 @@ public partial class MainWindow : Window
         e.Handled = true;
         if (_showcaseMode) return;
         ToggleFlowDictation();
+    }
+
+    private void OnOpenFlowStudioClick(object sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        if (_showcaseMode) return;
+        SetExpanded(false);
+        OpenFlowStudio();
     }
 
     private void OnLiveScreenStreamToggleClick(object sender, RoutedEventArgs e)

@@ -16,32 +16,15 @@ public enum FlowPhase
 {
     Idle,
     Listening,
+    EditingListening,
     Processing,
     Pasted,
     Error
 }
 
-public enum FlowProviderMode
+public sealed record FlowMicDevice(int DeviceId, string Name)
 {
-    Auto,
-    LocalWhisper,
-    Gemini,
-    Groq
-}
-
-public sealed class FlowSettings
-{
-    public string Provider { get; set; } = "Auto"; // Auto | LocalWhisper | Gemini | Groq
-    public string LocalWhisperModel { get; set; } = "small"; // base | small | medium | large-v3-turbo
-    public bool SmartAiCleanup { get; set; } = true;
-    public bool ContextAwareTone { get; set; } = true;
-    public bool SwissGermanToHighGerman { get; set; } =
-        System.Globalization.CultureInfo.CurrentCulture.Name.Equals("de-CH", StringComparison.OrdinalIgnoreCase);
-    public bool SwissOrthographySs { get; set; } =
-        System.Globalization.CultureInfo.CurrentCulture.Name.Equals("de-CH", StringComparison.OrdinalIgnoreCase);
-    public bool PreserveClipboard { get; set; } = true;
-    public string CustomVocabulary { get; set; } = "Opal, DeskDive, Antigravity, Claude Code, Codex, Windows 11, Whisper";
-    public string GroqApiKey { get; set; } = "";
+    public override string ToString() => Name;
 }
 
 public sealed record FlowSnapshot(
@@ -49,15 +32,19 @@ public sealed record FlowSnapshot(
     string StatusText,
     string DetailText,
     string LastTranscript,
-    string EngineBadge);
+    string EngineBadge,
+    bool IsEditMode = false);
 
 /// <summary>
-/// Built-in Opal Flow Dictation (full feature parity with Simon's MX Voice Flow):
-/// - 100% Local Offline Whisper (`faster-whisper` warm persistent worker, $0.00, zero API key!)
-/// - Google Gemini Transcribe 1 Smart Mode (`gemini-transcribe-1`, disfluency + self-correction cleanup)
-/// - Groq Free Cloud (`whisper-large-v3-turbo` + `llama-3.3-70b-versatile` context-aware tone polish)
-/// - Context-aware app formatting (Coding / Chat / Document), custom vocabulary, Swiss-German &amp; `ss`
-///   orthography, voice paragraph commands, and atomic cursor paste with clipboard preservation.
+/// Built-in Opal Flow Pro (Wispr Flow-grade speech-to-text &amp; opt-in voice editing for Windows 11):
+/// - Custom Dictionary (Wörterbibliothek) + exact Wrong-&gt;Right auto-corrections
+/// - Voice Snippets (short spoken triggers -&gt; full reusable text blocks)
+/// - Opt-in Speech Text Editing: when VoiceEditEnabled is ON and text is highlighted in any app,
+///   spoken instructions rewrite/translate/shorten/polish the selection directly in place!
+/// - Smart AI Cleanup vs. exact Verbatim mode, App-Aware Tone, Swiss-German -&gt; High German,
+///   Swiss 'ss', Auto-Translate to English, Whisper quiet-voice boost, and Local History log.
+/// - Primary: Gemini Transcribe 1 + Gemini Flash (uses existing GEMINI_API_KEY out of the box),
+///   Optional: Groq Cloud (Whisper v3 Turbo + Llama 3.3 70B).
 /// </summary>
 public sealed class FlowDictationService : IDisposable
 {
@@ -72,6 +59,7 @@ public sealed class FlowDictationService : IDisposable
     private const uint KEYEVENTF_KEYUP = 0x0002;
     private const uint KEYEVENTF_UNICODE = 0x0004;
     private const ushort VK_CONTROL = 0x11;
+    private const ushort VK_C = 0x43;
     private const ushort VK_V = 0x56;
 
     private static readonly float[] BellWeights = { 0.45f, 0.72f, 0.94f, 1.00f, 0.94f, 0.72f, 0.45f };
@@ -87,11 +75,6 @@ public sealed class FlowDictationService : IDisposable
         "amara.org"
     };
 
-    private static readonly JsonSerializerOptions JsonOpts = new() { WriteIndented = true, PropertyNameCaseInsensitive = true };
-
-    public static string SettingsPath => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Opal", "flow_settings.json");
-
     private readonly object _lifecycleLock = new();
     private readonly object _streamLock = new();
     private readonly SemaphoreSlim _localWorkerLock = new(1, 1);
@@ -99,7 +82,7 @@ public sealed class FlowDictationService : IDisposable
     private readonly HttpClient _http;
     private readonly float[] _liveBars = new float[7];
 
-    private FlowSettings _settings;
+    private FlowSettings _settings = FlowSettings.Load();
     private Process? _localWorker;
     private string _localWorkerModel = "";
     private IntPtr _hWaveIn = IntPtr.Zero;
@@ -112,15 +95,20 @@ public sealed class FlowDictationService : IDisposable
     private volatile bool _isProcessing;
     private float _maxPeak;
     private IntPtr _targetHwnd = IntPtr.Zero;
+    private string _targetProcess = "";
+    private string _targetTitle = "";
     private string _targetAppName = "Desktop";
     private string _targetStyleCategory = "general";
+    private string? _capturedSelection;
+    private bool _activeSessionIsEdit;
     private long _recordStartTick;
     private CancellationTokenSource? _activeCts;
     private CancellationTokenSource? _toastClearCts;
 
-    private FlowSnapshot _snapshot = new(FlowPhase.Idle, "Flow ready", "Ctrl+Shift+D · Local Whisper + Cloud", "", "");
+    private FlowSnapshot _snapshot = new(FlowPhase.Idle, "Flow ready", "Ctrl+Shift+D · Speak into any Windows app", "", "");
 
     public event Action<FlowSnapshot>? StateChanged;
+    public event Action? HistoryUpdated;
 
     public FlowSnapshot Snapshot => _snapshot;
     public FlowSettings Settings => _settings;
@@ -129,7 +117,6 @@ public sealed class FlowDictationService : IDisposable
 
     public FlowDictationService()
     {
-        _settings = LoadSettings();
         _callbackDelegate = OnWaveInCallback;
         var handler = new SocketsHttpHandler
         {
@@ -139,98 +126,62 @@ public sealed class FlowDictationService : IDisposable
         };
         _http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(22) };
 
-        // Pre-warm cloud TLS or local faster-whisper worker cleanly in background
         _ = Task.Run(async () =>
         {
             try
             {
-                var mode = ParseProvider(_settings.Provider);
-                var (geminiKey, groqKey) = LoadCloudKeys(_settings);
-                if (mode == FlowProviderMode.LocalWhisper ||
-                    (mode == FlowProviderMode.Auto && string.IsNullOrWhiteSpace(geminiKey) && string.IsNullOrWhiteSpace(groqKey)))
-                {
-                    await PrewarmLocalWorkerAsync().ConfigureAwait(false);
-                }
-                else if (!string.IsNullOrWhiteSpace(geminiKey))
-                {
-                    using var req = new HttpRequestMessage(HttpMethod.Head, "https://generativelanguage.googleapis.com/");
-                    await _http.SendAsync(req).ConfigureAwait(false);
-                }
+                using var req = new HttpRequestMessage(HttpMethod.Head, "https://generativelanguage.googleapis.com/");
+                await _http.SendAsync(req).ConfigureAwait(false);
             }
             catch { }
         });
     }
 
-    public static FlowProviderMode ParseProvider(string? raw) => (raw ?? "Auto").Trim().ToLowerInvariant() switch
-    {
-        "local" or "localwhisper" or "whisper" or "offline" => FlowProviderMode.LocalWhisper,
-        "gemini" => FlowProviderMode.Gemini,
-        "groq" => FlowProviderMode.Groq,
-        _ => FlowProviderMode.Auto
-    };
+    public static string SettingsPath => FlowSettings.SettingsPath;
+    public static FlowSettings LoadSettings() => FlowSettings.Load();
+    public static void SaveSettings(FlowSettings settings) => settings.Save();
 
-    public FlowProviderMode ActiveProviderMode => ParseProvider(_settings.Provider);
+    public void ReloadSettings()
+    {
+        _settings = FlowSettings.Load();
+    }
+
+    public void UpdateSettings(FlowSettings updated)
+    {
+        _settings = updated;
+        _settings.Save();
+        if (string.Equals(_settings.Provider, "LocalWhisper", StringComparison.OrdinalIgnoreCase))
+            _ = Task.Run(PrewarmLocalWorkerAsync);
+    }
 
     public void UpdateSettings(Action<FlowSettings> mutate)
     {
-        bool restartLocal = false;
-        string prevModel = _settings.LocalWhisperModel;
         mutate(_settings);
-        if (!string.Equals(prevModel, _settings.LocalWhisperModel, StringComparison.OrdinalIgnoreCase))
-            restartLocal = true;
-        SaveSettings(_settings);
-
-        if (restartLocal) StopLocalWorker();
-        if (ParseProvider(_settings.Provider) == FlowProviderMode.LocalWhisper)
-        {
+        _settings.Save();
+        if (string.Equals(_settings.Provider, "LocalWhisper", StringComparison.OrdinalIgnoreCase))
             _ = Task.Run(PrewarmLocalWorkerAsync);
-        }
     }
 
-    public static FlowSettings LoadSettings()
+    public void SetVoiceEditEnabled(bool enabled)
     {
-        try
-        {
-            if (File.Exists(SettingsPath))
-            {
-                var loaded = JsonSerializer.Deserialize<FlowSettings>(File.ReadAllText(SettingsPath), JsonOpts);
-                if (loaded is not null) return loaded;
-            }
-        }
-        catch { }
-
-        var fresh = new FlowSettings();
-        // Gracefully import non-secret vocabulary & orthography prefs from MXVoiceFlow if present on this PC
-        try
-        {
-            string mxPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "MXVoiceFlow", "settings.json");
-            if (File.Exists(mxPath))
-            {
-                using var doc = JsonDocument.Parse(File.ReadAllText(mxPath));
-                var r = doc.RootElement;
-                if (r.TryGetProperty("CustomVocabulary", out var cv) && !string.IsNullOrWhiteSpace(cv.GetString()))
-                    fresh.CustomVocabulary = cv.GetString()!;
-                if (r.TryGetProperty("SwissOrthographySs", out var sw) && sw.ValueKind is JsonValueKind.True or JsonValueKind.False)
-                    fresh.SwissOrthographySs = sw.GetBoolean();
-                if (r.TryGetProperty("LocalWhisperModel", out var lm) && !string.IsNullOrWhiteSpace(lm.GetString()))
-                    fresh.LocalWhisperModel = lm.GetString()!;
-            }
-        }
-        catch { }
-
-        SaveSettings(fresh);
-        return fresh;
+        _settings.VoiceEditEnabled = enabled;
+        _settings.Save();
     }
 
-    public static void SaveSettings(FlowSettings settings)
+    public static List<FlowMicDevice> GetInputDevices()
     {
-        try
+        var list = new List<FlowMicDevice> { new(-1, "Auto (Best Physical Microphone)") };
+        int count = waveInGetNumDevs();
+        for (int i = 0; i < count; i++)
         {
-            string? dir = Path.GetDirectoryName(SettingsPath);
-            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-            File.WriteAllText(SettingsPath, JsonSerializer.Serialize(settings, JsonOpts));
+            var caps = new WAVEINCAPS();
+            if (waveInGetDevCaps((IntPtr)i, ref caps, (uint)Marshal.SizeOf<WAVEINCAPS>()) == 0)
+            {
+                string name = string.IsNullOrWhiteSpace(caps.szPname) ? $"Microphone {i + 1}" : caps.szPname.Trim();
+                list.Add(new FlowMicDevice(i, name));
+            }
         }
-        catch { }
+        return list;
     }
 
     public float[] GetLiveBarsCopy()
@@ -242,22 +193,21 @@ public sealed class FlowDictationService : IDisposable
 
     public void ToggleDictation()
     {
-        if (_isRecording) _ = StopAndTranscribeAsync();
+        if (_isRecording) _ = StopAndProcessAsync();
         else if (!_isProcessing) StartRecording();
     }
 
     public void OnHybridButtonDown()
     {
         if (_isProcessing) return;
-        if (_isRecording) { _ = StopAndTranscribeAsync(); return; }
+        if (_isRecording) { _ = StopAndProcessAsync(); return; }
         StartRecording();
     }
 
     public void OnHybridButtonUp()
     {
         if (!_isRecording) return;
-        if (Environment.TickCount64 - _recordStartTick >= 320)
-            _ = StopAndTranscribeAsync();
+        if (Environment.TickCount64 - _recordStartTick >= 320) _ = StopAndProcessAsync();
     }
 
     public void Cancel()
@@ -278,16 +228,34 @@ public sealed class FlowDictationService : IDisposable
             }
         }
         _isProcessing = false;
+        _capturedSelection = null;
+        _activeSessionIsEdit = false;
         Publish(new FlowSnapshot(FlowPhase.Idle, "Flow ready", "Dictation cancelled", "", ""));
     }
 
     public bool StartRecording()
     {
         _toastClearCts?.Cancel();
+        _settings = FlowSettings.Load();
+
         lock (_lifecycleLock)
         {
             if (_isRecording || _isProcessing) return false;
+
             CaptureForegroundTarget();
+
+            // Opt-in Speech Text Editing: ONLY probe selected text if the user explicitly enabled VoiceEditEnabled!
+            _capturedSelection = null;
+            _activeSessionIsEdit = false;
+            if (_settings.VoiceEditEnabled && _targetHwnd != IntPtr.Zero)
+            {
+                string? sel = TryCaptureSelectedTextFromTarget(_targetHwnd);
+                if (!string.IsNullOrWhiteSpace(sel))
+                {
+                    _capturedSelection = sel;
+                    _activeSessionIsEdit = true;
+                }
+            }
 
             lock (_streamLock)
             {
@@ -309,7 +277,7 @@ public sealed class FlowDictationService : IDisposable
                 cbSize = 0
             };
 
-            int micId = ResolveBestPhysicalMicId();
+            int micId = ResolveMicId(_settings.MicDeviceId);
             int res = waveInOpen(out _hWaveIn, micId, ref fmt, _callbackDelegate, IntPtr.Zero, CALLBACK_FUNCTION);
             if (res != 0 && micId != -1)
                 res = waveInOpen(out _hWaveIn, -1, ref fmt, _callbackDelegate, IntPtr.Zero, CALLBACK_FUNCTION);
@@ -353,16 +321,38 @@ public sealed class FlowDictationService : IDisposable
             }
         }
 
-        string engineHint = ActiveProviderMode == FlowProviderMode.LocalWhisper ? "Offline Whisper" : _targetAppName;
-        Publish(new FlowSnapshot(FlowPhase.Listening, $"Flow · {engineHint}", "Speak now — press Ctrl+Shift+D or release to paste", "", ""));
+        if (_activeSessionIsEdit)
+        {
+            int selChars = _capturedSelection?.Length ?? 0;
+            Publish(new FlowSnapshot(
+                FlowPhase.EditingListening,
+                $"Flow Edit · {_targetAppName}",
+                $"Speak how to rewrite {selChars} selected chars (Esc to cancel)",
+                "",
+                "",
+                IsEditMode: true));
+        }
+        else
+        {
+            Publish(new FlowSnapshot(
+                FlowPhase.Listening,
+                $"Flow · {_targetAppName}",
+                "Speak now — press Ctrl+Shift+D or release to paste",
+                "",
+                "",
+                IsEditMode: false));
+        }
         return true;
     }
 
-    public async Task StopAndTranscribeAsync()
+    public async Task StopAndProcessAsync()
     {
         byte[] wavBytes;
         double durationSec;
         float peak;
+        bool isEdit = _activeSessionIsEdit;
+        string? selectedText = _capturedSelection;
+        var settings = _settings;
 
         lock (_lifecycleLock)
         {
@@ -381,82 +371,115 @@ public sealed class FlowDictationService : IDisposable
             }
 
             durationSec = pcm.Length / (double)(SampleRate * 2);
+            if (settings.WhisperQuietBoost && pcm.Length > 0)
+            {
+                pcm = ApplyWhisperBoost(pcm, gain: 2.5f);
+                peak = Math.Min(1.0f, peak * 2.5f);
+            }
             wavBytes = BuildWav(pcm);
         }
 
-        if (durationSec < 0.22 || peak < 0.004f)
+        if (durationSec < 0.22 || peak < 0.003f)
         {
-            Publish(new FlowSnapshot(FlowPhase.Idle, "Flow ready", "Ctrl+Shift+D · Local Whisper + Cloud", "", ""));
+            _capturedSelection = null;
+            _activeSessionIsEdit = false;
+            Publish(new FlowSnapshot(FlowPhase.Idle, "Flow ready", "Ctrl+Shift+D · Speak into any Windows app", "", ""));
             return;
         }
 
         _isProcessing = true;
         _activeCts?.Cancel();
-        _activeCts = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        _activeCts = new CancellationTokenSource(TimeSpan.FromSeconds(22));
         var ct = _activeCts.Token;
 
-        var mode = ParseProvider(_settings.Provider);
-        string procLabel = mode == FlowProviderMode.LocalWhisper ? "Flow · Local Whisper…" : "Flow · Polishing…";
-        Publish(new FlowSnapshot(FlowPhase.Processing, procLabel, $"Transcribing {durationSec:0.0}s for {_targetAppName}", "", ""));
+        Publish(new FlowSnapshot(
+            FlowPhase.Processing,
+            isEdit ? "Flow Edit · Rewriting…" : "Flow · Polishing…",
+            isEdit ? $"Applying spoken edit to selection in {_targetAppName}" : $"Transcribing {durationSec:0.0}s for {_targetAppName}",
+            "",
+            "",
+            IsEditMode: isEdit));
 
         try
         {
-            var (geminiKey, groqKey) = LoadCloudKeys(_settings);
-            var vocab = ParseCustomVocabulary(_settings.CustomVocabulary);
+            var (geminiKey, groqKey) = LoadApiKeys(settings);
 
-            string? text = null;
-            string badge = "";
-            string? error = null;
-
-            // 1. Explicit 100% Local Offline Whisper ($0.00, zero cloud!)
-            if (mode == FlowProviderMode.LocalWhisper)
+            // 1. Transcribe spoken audio first (respecting Custom Dictionary + Local Whisper offline option!)
+            var (ok, spokenText, badge, err) = await TranscribeAudioAsync(wavBytes, settings, geminiKey, groqKey, ct).ConfigureAwait(false);
+            if (!ok)
             {
-                var (ok, res, err) = await TryLocalFasterWhisperAsync(wavBytes, _settings, ct).ConfigureAwait(false);
-                if (ok) { text = res; badge = $"Local Whisper ({_settings.LocalWhisperModel})"; }
-                else error = err;
-            }
-            else
-            {
-                // 2. Primary Cloud: Gemini Transcribe 1 Smart Mode
-                if ((mode is FlowProviderMode.Auto or FlowProviderMode.Gemini) && !string.IsNullOrWhiteSpace(geminiKey))
-                {
-                    var (ok, res, err) = await TryGeminiTranscribe1Async(wavBytes, geminiKey, vocab, _settings, ct).ConfigureAwait(false);
-                    if (ok) { text = res; badge = "Gemini Transcribe 1"; }
-                    else error = err;
-                }
-
-                // 3. Fast Cloud Alternative: Groq Whisper Turbo + Llama 3.3 70B Tone Cleanup
-                if (text is null && (mode is FlowProviderMode.Auto or FlowProviderMode.Groq) && !string.IsNullOrWhiteSpace(groqKey))
-                {
-                    var (ok, res, err) = await TryGroqPipelineAsync(wavBytes, groqKey, vocab, _settings, _targetAppName, _targetStyleCategory, ct).ConfigureAwait(false);
-                    if (ok) { text = res; badge = "Groq Whisper Turbo"; }
-                    else error ??= err;
-                }
-
-                // 4. Automatic Offline Fallback to Local Whisper in Auto mode!
-                if (text is null && mode == FlowProviderMode.Auto)
-                {
-                    var (ok, res, err) = await TryLocalFasterWhisperAsync(wavBytes, _settings, ct).ConfigureAwait(false);
-                    if (ok) { text = res; badge = $"Local Whisper ({_settings.LocalWhisperModel})"; }
-                    else error ??= err;
-                }
-            }
-
-            if (text is null)
-            {
-                PublishTransient(new FlowSnapshot(FlowPhase.Error, "Flow error", error ?? "No cloud key or faster-whisper installed", "", ""), 3200);
+                PublishTransient(new FlowSnapshot(FlowPhase.Error, "Flow error", err ?? "Add Gemini/Groq key or install faster-whisper", "", ""), 3200);
                 return;
             }
 
-            if (string.IsNullOrWhiteSpace(text))
+            if (string.IsNullOrWhiteSpace(spokenText))
             {
                 Publish(new FlowSnapshot(FlowPhase.Idle, "Flow ready", "No speech detected", "", badge));
                 return;
             }
 
-            PasteTextIntoTarget(text, _targetHwnd, _settings.PreserveClipboard);
-            string preview = text.Length > 48 ? text[..48].TrimEnd() + "…" : text;
-            PublishTransient(new FlowSnapshot(FlowPhase.Pasted, $"Pasted · {badge}", preview, text, badge), 2100);
+            string finalText;
+            string modeLabel;
+            string instructionLog = "";
+
+            if (isEdit && !string.IsNullOrWhiteSpace(selectedText))
+            {
+                // 2A. Opt-in Speech Text Editing: rewrite selected text according to spoken instruction!
+                instructionLog = spokenText;
+                var (editOk, editedText, editBadge, editErr) = await RewriteSelectedTextAsync(
+                    selectedText, spokenText, settings, geminiKey, groqKey, ct).ConfigureAwait(false);
+                if (!editOk || string.IsNullOrWhiteSpace(editedText))
+                {
+                    PublishTransient(new FlowSnapshot(FlowPhase.Error, "Edit error", editErr ?? "Could not rewrite selection", "", ""), 3000);
+                    return;
+                }
+                finalText = ApplyPostRules(editedText, settings);
+                badge = editBadge;
+                modeLabel = "Edit";
+            }
+            else
+            {
+                // 2B. Check Voice Snippets (exact or near-exact trigger phrase match!)
+                string? snippetHit = TryMatchSnippet(spokenText, settings.Snippets);
+                if (snippetHit is not null)
+                {
+                    finalText = snippetHit;
+                    modeLabel = "Snippet";
+                }
+                else
+                {
+                    // 2C. Optional LLM Tone / Translation / Swiss-German polish when needed beyond raw STT
+                    bool needsLlmPass = NeedsLlmPostPass(settings, badge);
+                    string polished = spokenText;
+                    if (needsLlmPass)
+                    {
+                        var llmOut = await PolishDictationAsync(spokenText, settings, geminiKey, groqKey, ct).ConfigureAwait(false);
+                        if (!string.IsNullOrWhiteSpace(llmOut)) polished = llmOut;
+                    }
+                    finalText = ApplyPostRules(polished, settings);
+                    modeLabel = "Dictate";
+                }
+            }
+
+            PasteTextIntoTarget(finalText, _targetHwnd, settings.PreserveClipboard);
+
+            // Log to local Flow history (100% local JSON, zero telemetry)
+            int words = finalText.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Length;
+            FlowSettings.AppendHistory(new FlowHistoryItem
+            {
+                Timestamp = DateTime.Now,
+                App = _targetAppName,
+                Mode = modeLabel,
+                Instruction = instructionLog,
+                Text = finalText,
+                Engine = badge,
+                Words = words
+            });
+            HistoryUpdated?.Invoke();
+
+            string preview = finalText.Length > 48 ? finalText[..48].TrimEnd() + "…" : finalText;
+            string verb = modeLabel == "Edit" ? "Rewritten" : (modeLabel == "Snippet" ? "Snippet" : "Pasted");
+            PublishTransient(new FlowSnapshot(FlowPhase.Pasted, $"{verb} · {_targetAppName}", preview, finalText, badge, isEdit), 2100);
         }
         catch (OperationCanceledException)
         {
@@ -469,37 +492,91 @@ public sealed class FlowDictationService : IDisposable
         finally
         {
             _isProcessing = false;
+            _capturedSelection = null;
+            _activeSessionIsEdit = false;
         }
+    }
+
+    private static bool NeedsLlmPostPass(FlowSettings s, string sttBadge)
+    {
+        if (s.TranslateToEnglish) return true;
+        if (!s.SmartCleanup) return false;
+        if (sttBadge.StartsWith("Local Whisper", StringComparison.OrdinalIgnoreCase))
+            return false; // Keep Local Whisper 100% offline & $0 unless user explicitly turns on TranslateToEnglish
+        if (!string.Equals(s.ToneMode, "Auto", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(s.ToneMode, "Verbatim", StringComparison.OrdinalIgnoreCase))
+            return true;
+        // Groq Whisper is raw STT -> always run Llama cleanup when SmartCleanup is on
+        if (sttBadge.Contains("Groq", StringComparison.OrdinalIgnoreCase)) return true;
+        // Gemini Transcribe 1 smart mode already handles disfluencies & punctuation natively;
+        // only add a fast LLM polish pass if Swiss-German dialect conversion or custom tone is requested
+        return s.SwissGermanToHighGerman;
+    }
+
+    private async Task<(bool Ok, string Text, string Badge, string? Error)> TranscribeAudioAsync(
+        byte[] wavBytes, FlowSettings s, string geminiKey, string groqKey, CancellationToken ct)
+    {
+        string pref = (s.Provider ?? "Auto").ToLowerInvariant();
+        string[] vocab = BuildVocabularyArray(s);
+        string? lastErr = null;
+
+        if (pref == "localwhisper")
+        {
+            var loc = await TryLocalFasterWhisperAsync(wavBytes, s, vocab, ct).ConfigureAwait(false);
+            if (loc.Ok) return (true, loc.Text, $"Local Whisper ({s.LocalWhisperModel})", null);
+            return (false, "", "", loc.Error);
+        }
+
+        if ((pref is "auto" or "gemini") && !string.IsNullOrWhiteSpace(geminiKey))
+        {
+            var r = await TryGeminiTranscribe1Async(wavBytes, geminiKey, vocab, s.SmartCleanup, ct).ConfigureAwait(false);
+            if (r.Ok) return (true, r.Text, "Gemini Transcribe 1", null);
+            lastErr = r.Error;
+            if (pref == "gemini") return (false, "", "", lastErr);
+        }
+
+        if ((pref is "auto" or "groq") && !string.IsNullOrWhiteSpace(groqKey))
+        {
+            var r = await TryGroqWhisperAsync(wavBytes, groqKey, vocab, s.Language, ct).ConfigureAwait(false);
+            if (r.Ok) return (true, r.Text, "Groq Whisper v3", null);
+            lastErr = r.Error;
+            if (pref == "groq") return (false, "", "", lastErr);
+        }
+
+        // Automatic 100% offline fallback to Local Whisper in Auto mode!
+        if (pref == "auto")
+        {
+            var loc = await TryLocalFasterWhisperAsync(wavBytes, s, vocab, ct).ConfigureAwait(false);
+            if (loc.Ok) return (true, loc.Text, $"Local Whisper ({s.LocalWhisperModel})", null);
+            lastErr ??= loc.Error;
+        }
+
+        return (false, "", "", lastErr ?? "Add Gemini/Groq key in Flow Studio or install faster-whisper");
     }
 
     private async Task PrewarmLocalWorkerAsync()
     {
         await _localWorkerLock.WaitAsync().ConfigureAwait(false);
-        try
-        {
-            await EnsureLocalWorkerStartedAsync(_settings.LocalWhisperModel, CancellationToken.None).ConfigureAwait(false);
-        }
+        try { await EnsureLocalWorkerStartedAsync(_settings.LocalWhisperModel, CancellationToken.None).ConfigureAwait(false); }
         catch { }
         finally { _localWorkerLock.Release(); }
     }
 
     private async Task<(bool Ok, string Text, string? Error)> TryLocalFasterWhisperAsync(
-        byte[] wavBytes, FlowSettings settings, CancellationToken ct)
+        byte[] wavBytes, FlowSettings s, string[] vocab, CancellationToken ct)
     {
         await _localWorkerLock.WaitAsync(ct).ConfigureAwait(false);
         string tempWav = Path.Combine(Path.GetTempPath(), $"opalflow_{Guid.NewGuid():N}.wav");
         try
         {
             await File.WriteAllBytesAsync(tempWav, wavBytes, ct).ConfigureAwait(false);
-            if (!await EnsureLocalWorkerStartedAsync(settings.LocalWhisperModel, ct).ConfigureAwait(false))
-            {
-                return (false, "", "Install Python faster-whisper (`pip install faster-whisper`) for offline mode");
-            }
+            if (!await EnsureLocalWorkerStartedAsync(s.LocalWhisperModel, ct).ConfigureAwait(false))
+                return (false, "", "Install faster-whisper (`pip install faster-whisper`) for offline mode");
 
             var reqJson = JsonSerializer.Serialize(new
             {
                 wav_path = tempWav,
-                vocab = settings.CustomVocabulary
+                vocab = string.Join(", ", vocab.Take(80))
             });
             await _localWorker!.StandardInput.WriteLineAsync(reqJson).ConfigureAwait(false);
             await _localWorker.StandardInput.FlushAsync(ct).ConfigureAwait(false);
@@ -514,15 +591,10 @@ public sealed class FlowDictationService : IDisposable
 
             string raw = doc.RootElement.TryGetProperty("text", out var tProp) ? (tProp.GetString() ?? "").Trim() : "";
             if (IsEmptyOrHallucination(raw)) return (true, "", null);
-
-            string cleaned = settings.SmartAiCleanup ? ApplyLocalSmartCleanup(raw) : raw;
-            cleaned = ApplyFinalRules(cleaned, settings);
+            string cleaned = s.SmartCleanup ? ApplyLocalSmartCleanup(raw) : raw;
             return (true, cleaned, null);
         }
-        catch (Exception ex)
-        {
-            return (false, "", $"Local Whisper: {ex.Message}");
-        }
+        catch (Exception ex) { return (false, "", $"Local Whisper: {ex.Message}"); }
         finally
         {
             try { if (File.Exists(tempWav)) File.Delete(tempWav); } catch { }
@@ -534,21 +606,17 @@ public sealed class FlowDictationService : IDisposable
     {
         if (_localWorker is not null && !_localWorker.HasExited &&
             string.Equals(_localWorkerModel, modelSize, StringComparison.OrdinalIgnoreCase))
-        {
             return true;
-        }
 
         StopLocalWorker();
-
         string? scriptPath = FindLocalWorkerScript();
         if (scriptPath is null) return false;
 
-        string pyExe = ResolvePythonExe();
         try
         {
             _localWorker = Process.Start(new ProcessStartInfo
             {
-                FileName = pyExe,
+                FileName = ResolvePythonExe(),
                 Arguments = $"\"{scriptPath}\" --model {modelSize}",
                 UseShellExecute = false,
                 RedirectStandardInput = true,
@@ -560,13 +628,9 @@ public sealed class FlowDictationService : IDisposable
             });
             if (_localWorker is null || _localWorker.HasExited) return false;
 
-            // Wait for warm-up ready signal from faster-whisper
             string? readyLine = await _localWorker.StandardOutput.ReadLineAsync(ct).ConfigureAwait(false);
-            if (string.IsNullOrWhiteSpace(readyLine))
-            {
-                StopLocalWorker();
-                return false;
-            }
+            if (string.IsNullOrWhiteSpace(readyLine)) { StopLocalWorker(); return false; }
+
             using var doc = JsonDocument.Parse(readyLine);
             if (doc.RootElement.TryGetProperty("status", out var st) && st.GetString() == "ready")
             {
@@ -576,11 +640,7 @@ public sealed class FlowDictationService : IDisposable
             StopLocalWorker();
             return false;
         }
-        catch
-        {
-            StopLocalWorker();
-            return false;
-        }
+        catch { StopLocalWorker(); return false; }
     }
 
     private void StopLocalWorker()
@@ -620,12 +680,23 @@ public sealed class FlowDictationService : IDisposable
         return "python";
     }
 
+    private static string ApplyLocalSmartCleanup(string raw)
+    {
+        string s = Regex.Replace(raw, @"\b(ähm|äh|ühm|hm|uhm|um+|uh+)\b[,\s]*", "", RegexOptions.IgnoreCase);
+        s = Regex.Replace(s, @"\s*(neuer absatz|new paragraph)\s*", "\n\n", RegexOptions.IgnoreCase);
+        s = Regex.Replace(s, @"\s*(neue zeile|new line)\s*", "\n", RegexOptions.IgnoreCase);
+        s = Regex.Replace(s, @"[ \t]{2,}", " ").Trim();
+        if (s.Length > 0 && char.IsLower(s[0]))
+            s = char.ToUpper(s[0]) + s[1..];
+        return s;
+    }
+
     private async Task<(bool Ok, string Text, string? Error)> TryGeminiTranscribe1Async(
-        byte[] wavBytes, string apiKey, string[] vocab, FlowSettings settings, CancellationToken ct)
+        byte[] wavBytes, string apiKey, string[] vocab, bool smartMode, CancellationToken ct)
     {
         try
         {
-            object modeField = settings.SmartAiCleanup ? (object)"smart" : new { type = "verbatim" };
+            object modeField = smartMode ? (object)"smart" : new { type = "verbatim" };
             var payload = new
             {
                 model = "gemini-transcribe-1",
@@ -636,7 +707,11 @@ public sealed class FlowDictationService : IDisposable
                 },
                 generation_config = new
                 {
-                    transcription_config = new { mode = modeField, custom_vocabulary = vocab }
+                    transcription_config = new
+                    {
+                        mode = modeField,
+                        custom_vocabulary = vocab
+                    }
                 }
             };
 
@@ -653,14 +728,16 @@ public sealed class FlowDictationService : IDisposable
 
             string raw = ExtractInteractionsText(body);
             if (IsEmptyOrHallucination(raw)) return (true, "", null);
-            return (true, ApplyFinalRules(raw, settings), null);
+            return (true, raw, null);
         }
-        catch (Exception ex) { return (false, "", ex.Message); }
+        catch (Exception ex)
+        {
+            return (false, "", ex.Message);
+        }
     }
 
-    private async Task<(bool Ok, string Text, string? Error)> TryGroqPipelineAsync(
-        byte[] wavBytes, string groqKey, string[] vocab, FlowSettings settings,
-        string appName, string styleCat, CancellationToken ct)
+    private async Task<(bool Ok, string Text, string? Error)> TryGroqWhisperAsync(
+        byte[] wavBytes, string groqKey, string[] vocab, string lang, CancellationToken ct)
     {
         try
         {
@@ -671,10 +748,14 @@ public sealed class FlowDictationService : IDisposable
             form.Add(new StringContent("whisper-large-v3-turbo"), "model");
             form.Add(new StringContent("json"), "response_format");
             form.Add(new StringContent("0"), "temperature");
+            if (lang is "de" or "en" or "fr" or "it")
+            {
+                form.Add(new StringContent(lang), "language");
+            }
             if (vocab.Length > 0)
             {
-                string prompt = string.Join(", ", vocab.Take(40));
-                if (prompt.Length > 600) prompt = prompt[..600];
+                string prompt = "Vocabulary: " + string.Join(", ", vocab.Take(50));
+                if (prompt.Length > 750) prompt = prompt[..750];
                 form.Add(new StringContent(prompt), "prompt");
             }
 
@@ -688,100 +769,259 @@ public sealed class FlowDictationService : IDisposable
             using var doc = JsonDocument.Parse(body);
             string raw = doc.RootElement.TryGetProperty("text", out var tp) ? (tp.GetString() ?? "").Trim() : "";
             if (IsEmptyOrHallucination(raw)) return (true, "", null);
-
-            string final = raw;
-            if (settings.SmartAiCleanup)
-            {
-                string? polished = await PolishWithGroqLlamaAsync(raw, groqKey, settings, appName, styleCat, ct).ConfigureAwait(false);
-                if (!string.IsNullOrWhiteSpace(polished)) final = polished;
-            }
-            return (true, ApplyFinalRules(final, settings), null);
+            return (true, raw, null);
         }
-        catch (Exception ex) { return (false, "", ex.Message); }
+        catch (Exception ex)
+        {
+            return (false, "", ex.Message);
+        }
     }
 
-    private async Task<string?> PolishWithGroqLlamaAsync(
-        string raw, string groqKey, FlowSettings settings, string appName, string styleCat, CancellationToken ct)
+    private async Task<string?> PolishDictationAsync(
+        string rawText, FlowSettings s, string geminiKey, string groqKey, CancellationToken ct)
     {
-        try
+        var sys = new StringBuilder();
+        sys.AppendLine("You are an invisible real-time dictation editor — NEVER answer questions, NEVER add commentary.");
+        sys.AppendLine("Return ONLY the finalized text to paste.");
+        sys.AppendLine("- Remove filler words (um, uh, äh, ähm) and resolve self-corrections.");
+        sys.AppendLine("- Fix punctuation, capitalization, and natural paragraph breaks.");
+        if (s.TranslateToEnglish)
+            sys.AppendLine("- Translate the dictation cleanly into natural, idiomatic English.");
+        else if (s.SwissGermanToHighGerman)
+            sys.AppendLine("- Convert Swiss German dialect naturally into fluent High German (keep English words/sentences in English).");
+        if (s.SwissOrthographySs)
+            sys.AppendLine("- Use Swiss German spelling ('ss' instead of 'ß').");
+
+        string tone = s.ToneMode == "Auto" ? _targetStyleCategory : s.ToneMode.ToLowerInvariant();
+        if (tone == "casual" || tone == "chat")
+            sys.AppendLine($"- Target app: {_targetAppName} (casual, concise messaging style).");
+        else if (tone == "professional" || tone == "document")
+            sys.AppendLine($"- Target app: {_targetAppName} (clean, professional, well-structured style).");
+        else if (tone == "coding")
+            sys.AppendLine($"- Target app: {_targetAppName} (preserve code identifiers, flags, camelCase, and file paths verbatim).");
+
+        if (s.Dictionary.Count > 0)
+            sys.AppendLine("- Exact custom dictionary terms (preserve exact spelling): " + string.Join(", ", s.Dictionary.Take(120)));
+
+        string userMsg = $"<DICTATION>\n{rawText}\n</DICTATION>";
+        var (ok, outText, _, _) = await RunFastTextLlmAsync(sys.ToString(), userMsg, geminiKey, groqKey, s.Provider, ct).ConfigureAwait(false);
+        return ok ? CleanWrapperTags(outText, rawText) : rawText;
+    }
+
+    private async Task<(bool Ok, string Text, string Badge, string? Error)> RewriteSelectedTextAsync(
+        string selectedText, string spokenInstruction, FlowSettings s, string geminiKey, string groqKey, CancellationToken ct)
+    {
+        var sys = new StringBuilder();
+        sys.AppendLine("You are an in-place text editor triggered by a user's voice command on highlighted text.");
+        sys.AppendLine("Apply the user's spoken instruction strictly to <SELECTED_TEXT> and output ONLY the replacement text.");
+        sys.AppendLine("Do NOT wrap in quotes, markdown fences, or explanations.");
+        if (s.SwissOrthographySs)
+            sys.AppendLine("- For German output, always use Swiss 'ss' instead of 'ß'.");
+        if (s.Dictionary.Count > 0)
+            sys.AppendLine("- Exact custom dictionary spelling: " + string.Join(", ", s.Dictionary.Take(120)));
+
+        string userMsg = $"<SELECTED_TEXT>\n{selectedText}\n</SELECTED_TEXT>\n\n<VOICE_INSTRUCTION>\n{spokenInstruction}\n</VOICE_INSTRUCTION>";
+        var (ok, outText, badge, err) = await RunFastTextLlmAsync(sys.ToString(), userMsg, geminiKey, groqKey, s.Provider, ct).ConfigureAwait(false);
+        if (!ok) return (false, "", badge, err);
+        return (true, CleanWrapperTags(outText, selectedText), badge, null);
+    }
+
+    private async Task<(bool Ok, string Text, string Badge, string? Error)> RunFastTextLlmAsync(
+        string systemPrompt, string userPrompt, string geminiKey, string groqKey, string providerPref, CancellationToken ct)
+    {
+        string pref = (providerPref ?? "Auto").ToLowerInvariant();
+        string? lastErr = null;
+
+        if ((pref is "auto" or "gemini") && !string.IsNullOrWhiteSpace(geminiKey))
+        {
+            try
+            {
+                var payload = new
+                {
+                    system_instruction = new { parts = new[] { new { text = systemPrompt } } },
+                    contents = new[] { new { role = "user", parts = new[] { new { text = userPrompt } } } },
+                    generationConfig = new { temperature = 0.15, maxOutputTokens = 2048 }
+                };
+                using var req = new HttpRequestMessage(
+                    HttpMethod.Post,
+                    "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent")
+                {
+                    Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json")
+                };
+                req.Headers.Add("x-goog-api-key", geminiKey.Trim());
+                using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
+                string body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                if (resp.IsSuccessStatusCode)
+                {
+                    using var doc = JsonDocument.Parse(body);
+                    string text = doc.RootElement
+                        .GetProperty("candidates")[0]
+                        .GetProperty("content")
+                        .GetProperty("parts")[0]
+                        .GetProperty("text")
+                        .GetString() ?? "";
+                    if (!string.IsNullOrWhiteSpace(text)) return (true, text.Trim(), "Gemini Flash", null);
+                }
+                else lastErr = $"Gemini Flash HTTP {(int)resp.StatusCode}";
+            }
+            catch (Exception ex) { lastErr = ex.Message; }
+            if (pref == "gemini") return (false, "", "Gemini Flash", lastErr);
+        }
+
+        if (!string.IsNullOrWhiteSpace(groqKey))
+        {
+            try
+            {
+                var payload = new
+                {
+                    model = "llama-3.3-70b-versatile",
+                    temperature = 0.15,
+                    max_tokens = 2048,
+                    messages = new object[]
+                    {
+                        new { role = "system", content = systemPrompt },
+                        new { role = "user", content = userPrompt }
+                    }
+                };
+                using var req = new HttpRequestMessage(HttpMethod.Post, "https://api.groq.com/openai/v1/chat/completions")
+                {
+                    Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json")
+                };
+                req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", groqKey.Trim());
+                using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
+                string body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                if (resp.IsSuccessStatusCode)
+                {
+                    using var doc = JsonDocument.Parse(body);
+                    string text = doc.RootElement.GetProperty("choices")[0].GetProperty("message").GetProperty("content").GetString() ?? "";
+                    if (!string.IsNullOrWhiteSpace(text)) return (true, text.Trim(), "Groq Llama 70B", null);
+                }
+                else lastErr = $"Groq LLM HTTP {(int)resp.StatusCode}";
+            }
+            catch (Exception ex) { lastErr = ex.Message; }
+        }
+
+        return (false, "", "", lastErr ?? "No LLM available");
+    }
+
+    private static string[] BuildVocabularyArray(FlowSettings s)
+    {
+        var list = new List<string>(s.Dictionary);
+        foreach (var c in s.Corrections)
+        {
+            if (!string.IsNullOrWhiteSpace(c.Right)) list.Add(c.Right.Trim());
+        }
+        return list
+            .Select(x => x.Trim())
+            .Where(x => x.Length > 0 && x.Length <= 80)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Take(1000)
+            .ToArray();
+    }
+
+    private static string? TryMatchSnippet(string spoken, List<FlowSnippet> snippets)
+    {
+        if (snippets.Count == 0 || string.IsNullOrWhiteSpace(spoken)) return null;
+        string normSpoken = NormalizeTrigger(spoken);
+        foreach (var sn in snippets)
+        {
+            if (string.IsNullOrWhiteSpace(sn.Trigger) || string.IsNullOrWhiteSpace(sn.Expansion)) continue;
+            if (normSpoken.Equals(NormalizeTrigger(sn.Trigger), StringComparison.OrdinalIgnoreCase))
+                return sn.Expansion;
+        }
+        return null;
+    }
+
+    private static string NormalizeTrigger(string s) =>
+        Regex.Replace(s.Trim().ToLowerInvariant(), @"[\p{P}\s]+", " ").Trim();
+
+    private static string ApplyPostRules(string text, FlowSettings s)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return "";
+        string res = text.Trim();
+
+        // Apply user's explicit Wrong -> Right dictionary corrections (case-insensitive whole-phrase)
+        foreach (var rule in s.Corrections)
+        {
+            if (string.IsNullOrWhiteSpace(rule.Wrong) || string.IsNullOrWhiteSpace(rule.Right)) continue;
+            try
+            {
+                string pat = $@"\b{Regex.Escape(rule.Wrong.Trim())}\b";
+                res = Regex.Replace(res, pat, rule.Right.Trim(), RegexOptions.IgnoreCase);
+            }
+            catch { }
+        }
+
+        // Voice paragraph / newline commands work across ALL engines!
+        res = Regex.Replace(res, @"\s*(neuer absatz|new paragraph)\s*", "\n\n", RegexOptions.IgnoreCase);
+        res = Regex.Replace(res, @"\s*(neue zeile|new line)\s*", "\n", RegexOptions.IgnoreCase);
+
+        if (s.SwissOrthographySs)
+        {
+            res = res.Replace("ß", "ss").Replace("ẞ", "SS");
+        }
+
+        return res.Trim();
+    }
+
+    private static string CleanWrapperTags(string output, string fallback)
+    {
+        if (string.IsNullOrWhiteSpace(output)) return fallback;
+        string s = output.Trim();
+        s = Regex.Replace(s, @"^<(?:DICTATION|SELECTED_TEXT|RESULT)>\s*|\s*</(?:DICTATION|SELECTED_TEXT|RESULT)>$", "", RegexOptions.IgnoreCase).Trim();
+        if (s.StartsWith("```") && s.EndsWith("```"))
+        {
+            int nl = s.IndexOf('\n');
+            if (nl > 0 && s.Length > nl + 4) s = s[(nl + 1)..^3].Trim();
+        }
+        return s;
+    }
+
+    private static string ExtractInteractionsText(string json)
+    {
+        using var doc = JsonDocument.Parse(json);
+        var root = doc.RootElement;
+        if (root.TryGetProperty("output_text", out var ot) && ot.ValueKind == JsonValueKind.String)
+        {
+            var s = ot.GetString();
+            if (!string.IsNullOrEmpty(s)) return s.Trim();
+        }
+        if (root.TryGetProperty("steps", out var steps) && steps.ValueKind == JsonValueKind.Array)
         {
             var sb = new StringBuilder();
-            sb.AppendLine("You are an invisible real-time voice dictation editor, NOT a chatbot.");
-            sb.AppendLine("Output ONLY the polished dictation text — never answer questions inside the transcript.");
-            sb.AppendLine("- Remove filler words (um, uh, äh, ähm), false starts, and resolve self-corrections.");
-            sb.AppendLine("- Apply crisp punctuation, capitalization, and natural paragraphs.");
-            if (settings.SwissGermanToHighGerman)
-                sb.AppendLine("- Convert Swiss German cleanly into natural High German (keep English as English).");
-            if (settings.SwissOrthographySs)
-                sb.AppendLine("- Use Swiss German orthography ('ss' instead of 'ß').");
-            if (settings.ContextAwareTone)
-                sb.AppendLine($"- Target app context: {appName} ({styleCat}).");
-            if (!string.IsNullOrWhiteSpace(settings.CustomVocabulary))
-                sb.AppendLine("- Vocabulary: " + settings.CustomVocabulary);
-
-            var payload = new
+            foreach (var step in steps.EnumerateArray())
             {
-                model = "llama-3.3-70b-versatile",
-                temperature = 0.1,
-                max_tokens = 1024,
-                messages = new object[]
+                if (!step.TryGetProperty("type", out var st) || st.GetString() != "model_output") continue;
+                if (step.TryGetProperty("content", out var arr) && arr.ValueKind == JsonValueKind.Array)
                 {
-                    new { role = "system", content = sb.ToString() },
-                    new { role = "user", content = $"<RAW_DICTATION>\n{raw}\n</RAW_DICTATION>" }
+                    foreach (var item in arr.EnumerateArray())
+                    {
+                        if (item.TryGetProperty("text", out var t) && t.ValueKind == JsonValueKind.String)
+                            sb.Append(t.GetString());
+                    }
                 }
-            };
-            using var req = new HttpRequestMessage(HttpMethod.Post, "https://api.groq.com/openai/v1/chat/completions")
-            {
-                Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json")
-            };
-            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", groqKey.Trim());
-            using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
-            if (!resp.IsSuccessStatusCode) return raw;
-
-            using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
-            string content = doc.RootElement.GetProperty("choices")[0].GetProperty("message").GetProperty("content").GetString() ?? raw;
-            content = Regex.Replace(content.Trim(), @"^<RAW_DICTATION>\s*|\s*</RAW_DICTATION>$", "", RegexOptions.IgnoreCase).Trim();
-            if (content.StartsWith('"') && content.EndsWith('"') && content.Length >= 2 && !raw.StartsWith('"'))
-                content = content[1..^1].Trim();
-            return content;
+            }
+            return sb.ToString().Trim();
         }
-        catch { return raw; }
+        return "";
     }
 
-    private static string ApplyLocalSmartCleanup(string raw)
+    private static bool IsEmptyOrHallucination(string text)
     {
-        string s = Regex.Replace(raw, @"\b(ähm|äh|ühm|hm|uhm|um+|uh+)\b[,\s]*", "", RegexOptions.IgnoreCase);
-        s = Regex.Replace(s, @"\s*(neuer absatz|new paragraph)\s*", "\n\n", RegexOptions.IgnoreCase);
-        s = Regex.Replace(s, @"\s*(neue zeile|new line)\s*", "\n", RegexOptions.IgnoreCase);
-        s = Regex.Replace(s, @"[ \t]{2,}", " ").Trim();
-        if (s.Length > 0 && char.IsLower(s[0]))
-            s = char.ToUpper(s[0]) + s[1..];
-        return s;
+        if (string.IsNullOrWhiteSpace(text)) return true;
+        string lower = text.Trim().ToLowerInvariant();
+        if (lower.Length <= 1) return true;
+        foreach (var h in KnownHallucinations)
+        {
+            if (lower.Contains(h)) return true;
+        }
+        return false;
     }
 
-    private static string ApplyFinalRules(string text, FlowSettings settings)
-    {
-        if (string.IsNullOrEmpty(text)) return text;
-        string s = text.Trim();
-        if (settings.SwissOrthographySs)
-            s = s.Replace("ß", "ss").Replace("ẞ", "SS");
-        return s;
-    }
-
-    private static string[] ParseCustomVocabulary(string raw)
-    {
-        if (string.IsNullOrWhiteSpace(raw)) return Array.Empty<string>();
-        return raw.Split(new[] { ',', ';', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
-            .Select(x => x.Trim()).Where(x => x.Length > 0 && x.Length <= 80)
-            .Distinct(StringComparer.OrdinalIgnoreCase).Take(250).ToArray();
-    }
-
-    private static (string GeminiKey, string GroqKey) LoadCloudKeys(FlowSettings settings)
+    private static (string GeminiKey, string GroqKey) LoadApiKeys(FlowSettings s)
     {
         string gemini = Environment.GetEnvironmentVariable("GEMINI_API_KEY") ?? "";
-        string groq = !string.IsNullOrWhiteSpace(settings.GroqApiKey)
-            ? settings.GroqApiKey
-            : (Environment.GetEnvironmentVariable("GROQ_API_KEY") ?? "");
+        string groq = !string.IsNullOrWhiteSpace(s.GroqApiKey) ? s.GroqApiKey.Trim() : (Environment.GetEnvironmentVariable("GROQ_API_KEY") ?? "");
 
         try
         {
@@ -806,78 +1046,127 @@ public sealed class FlowDictationService : IDisposable
         return (gemini, groq);
     }
 
-    private static string ExtractInteractionsText(string json)
-    {
-        using var doc = JsonDocument.Parse(json);
-        var root = doc.RootElement;
-        if (root.TryGetProperty("output_text", out var ot) && ot.ValueKind == JsonValueKind.String)
-        {
-            var s = ot.GetString();
-            if (!string.IsNullOrEmpty(s)) return s.Trim();
-        }
-        if (root.TryGetProperty("steps", out var steps) && steps.ValueKind == JsonValueKind.Array)
-        {
-            var sb = new StringBuilder();
-            foreach (var step in steps.EnumerateArray())
-            {
-                if (!step.TryGetProperty("type", out var st) || st.GetString() != "model_output") continue;
-                if (step.TryGetProperty("content", out var arr) && arr.ValueKind == JsonValueKind.Array)
-                {
-                    foreach (var item in arr.EnumerateArray())
-                        if (item.TryGetProperty("text", out var t) && t.ValueKind == JsonValueKind.String)
-                            sb.Append(t.GetString());
-                }
-            }
-            return sb.ToString().Trim();
-        }
-        return "";
-    }
-
-    private static bool IsEmptyOrHallucination(string text)
-    {
-        if (string.IsNullOrWhiteSpace(text)) return true;
-        string lower = text.Trim().ToLowerInvariant();
-        if (lower.Length <= 1) return true;
-        foreach (var h in KnownHallucinations)
-            if (lower.Contains(h)) return true;
-        return false;
-    }
-
     private void CaptureForegroundTarget()
     {
         _targetHwnd = NativeMethods.GetForegroundWindow();
+        _targetProcess = "";
+        _targetTitle = "";
         _targetAppName = "Desktop";
         _targetStyleCategory = "general";
         if (_targetHwnd == IntPtr.Zero) return;
+
         NativeMethods.GetWindowThreadProcessId(_targetHwnd, out uint pid);
-        if (pid == 0) return;
+        if (pid != 0)
+        {
+            try
+            {
+                using var p = Process.GetProcessById((int)pid);
+                _targetProcess = (p.ProcessName ?? "").ToLowerInvariant();
+            }
+            catch { }
+        }
+
+        int len = GetWindowTextLength(_targetHwnd);
+        if (len > 0)
+        {
+            var sb = new StringBuilder(len + 1);
+            GetWindowText(_targetHwnd, sb, sb.Capacity);
+            _targetTitle = sb.ToString();
+        }
+
+        _targetAppName = _targetProcess switch
+        {
+            "chrome" => "Chrome",
+            "msedge" => "Edge",
+            "brave" => "Brave",
+            "firefox" => "Firefox",
+            "code" => "VS Code",
+            "antigravity" => "Antigravity",
+            "cursor" => "Cursor",
+            "whatsapp" => "WhatsApp",
+            "discord" => "Discord",
+            "slack" => "Slack",
+            "teams" => "Teams",
+            "onenote" => "OneNote",
+            "winword" => "Word",
+            "excel" => "Excel",
+            "outlook" => "Outlook",
+            "notion" => "Notion",
+            "obsidian" => "Obsidian",
+            "notepad" => "Notepad",
+            "windowsterminal" => "Terminal",
+            _ => string.IsNullOrWhiteSpace(_targetProcess) ? "App" : _targetProcess
+        };
+
+        string tl = _targetTitle.ToLowerInvariant();
+        if (_targetProcess is "code" or "antigravity" or "cursor" or "windowsterminal" or "pwsh" or "powershell" or "devenv")
+            _targetStyleCategory = "coding";
+        else if (_targetProcess is "whatsapp" or "discord" or "telegram" or "slack" or "teams" ||
+                 tl.Contains("whatsapp") || tl.Contains("discord") || tl.Contains("instagram"))
+            _targetStyleCategory = "chat";
+        else if (_targetProcess is "winword" or "onenote" or "outlook" or "notion" or "obsidian" ||
+                 tl.Contains("gmail") || tl.Contains("docs") || tl.Contains("mail"))
+            _targetStyleCategory = "document";
+    }
+
+    /// <summary>
+    /// Safely probes whether text is highlighted in the active window using a sentinel clipboard check,
+    /// ALWAYS restoring the user's previous clipboard text afterward.
+    /// </summary>
+    private static string? TryCaptureSelectedTextFromTarget(IntPtr targetHwnd)
+    {
+        string? prevText = null;
+        bool hadPrev = false;
+        string sentinel = $"__OPAL_SEL_{Guid.NewGuid():N}__";
+
         try
         {
-            using var p = Process.GetProcessById((int)pid);
-            string n = (p.ProcessName ?? "").ToLowerInvariant();
-            _targetAppName = n switch
+            Application.Current?.Dispatcher.Invoke(() =>
             {
-                "chrome" => "Chrome", "msedge" => "Edge", "brave" => "Brave", "firefox" => "Firefox",
-                "code" => "VS Code", "antigravity" => "Antigravity", "whatsapp" => "WhatsApp",
-                "discord" => "Discord", "slack" => "Slack", "onenote" => "OneNote", "winword" => "Word",
-                "excel" => "Excel", "outlook" => "Outlook", "notion" => "Notion", "obsidian" => "Obsidian",
-                "notepad" => "Notepad", "windowsterminal" => "Terminal",
-                _ => string.IsNullOrWhiteSpace(p.ProcessName) ? "App" : p.ProcessName
-            };
-            _targetStyleCategory = n switch
+                if (Clipboard.ContainsText())
+                {
+                    prevText = Clipboard.GetText();
+                    hadPrev = true;
+                }
+                Clipboard.SetDataObject(sentinel, copy: true);
+            });
+
+            if (NativeMethods.GetForegroundWindow() != targetHwnd)
             {
-                "antigravity" or "code" or "cursor" or "windowsterminal" or "pwsh" or "powershell" or "cmd" or "devenv" => "coding",
-                "whatsapp" or "discord" or "telegram" or "slack" or "teams" => "chat",
-                "winword" or "onenote" or "outlook" or "obsidian" or "notion" => "document",
-                _ => "general"
-            };
+                SetForegroundWindow(targetHwnd);
+                Thread.Sleep(20);
+            }
+
+            SendCtrlKey(VK_C);
+            Thread.Sleep(75);
+
+            string? copied = null;
+            Application.Current?.Dispatcher.Invoke(() =>
+            {
+                if (Clipboard.ContainsText()) copied = Clipboard.GetText();
+                if (hadPrev && prevText is not null) Clipboard.SetDataObject(prevText, copy: true);
+                else Clipboard.Clear();
+            });
+
+            if (string.IsNullOrWhiteSpace(copied) || copied == sentinel) return null;
+            return copied.Length > 8000 ? copied[..8000] : copied;
         }
-        catch { }
+        catch
+        {
+            try
+            {
+                if (hadPrev && prevText is not null)
+                    Application.Current?.Dispatcher.Invoke(() => Clipboard.SetDataObject(prevText, copy: true));
+            }
+            catch { }
+            return null;
+        }
     }
 
     private static void PasteTextIntoTarget(string text, IntPtr targetHwnd, bool preserveClipboard)
     {
         if (string.IsNullOrEmpty(text)) return;
+
         if (targetHwnd != IntPtr.Zero && NativeMethods.GetForegroundWindow() != targetHwnd)
         {
             SetForegroundWindow(targetHwnd);
@@ -906,7 +1195,7 @@ public sealed class FlowDictationService : IDisposable
         if (clipOk)
         {
             Thread.Sleep(25);
-            SendCtrlV();
+            SendCtrlKey(VK_V);
             if (preserveClipboard && hadPrev && prevText is not null)
             {
                 string saved = prevText;
@@ -920,15 +1209,18 @@ public sealed class FlowDictationService : IDisposable
                 });
             }
         }
-        else SendUnicodeText(text);
+        else
+        {
+            SendUnicodeText(text);
+        }
     }
 
-    private static void SendCtrlV()
+    private static void SendCtrlKey(ushort vk)
     {
-        var down = new[] { MakeKey(VK_CONTROL, false), MakeKey(VK_V, false) };
+        var down = new[] { MakeKey(VK_CONTROL, false), MakeKey(vk, false) };
         SendInput((uint)down.Length, down, Marshal.SizeOf<INPUT>());
-        Thread.Sleep(15);
-        var up = new[] { MakeKey(VK_V, true), MakeKey(VK_CONTROL, true) };
+        Thread.Sleep(16);
+        var up = new[] { MakeKey(vk, true), MakeKey(VK_CONTROL, true) };
         SendInput((uint)up.Length, up, Marshal.SizeOf<INPUT>());
     }
 
@@ -949,6 +1241,20 @@ public sealed class FlowDictationService : IDisposable
         u = new INPUTUNION { ki = new KEYBDINPUT { wVk = vk, dwFlags = keyUp ? KEYEVENTF_KEYUP : 0 } }
     };
 
+    private static byte[] ApplyWhisperBoost(byte[] pcm, float gain)
+    {
+        var boosted = new byte[pcm.Length];
+        for (int i = 0; i + 1 < pcm.Length; i += 2)
+        {
+            float s = BitConverter.ToInt16(pcm, i) / 32768f;
+            float y = MathF.Tanh(s * gain);
+            short outSample = (short)Math.Clamp((int)MathF.Round(y * 32767f), -32768, 32767);
+            boosted[i] = (byte)(outSample & 0xFF);
+            boosted[i + 1] = (byte)((outSample >> 8) & 0xFF);
+        }
+        return boosted;
+    }
+
     private void OnWaveInCallback(IntPtr hwi, uint uMsg, IntPtr dwInstance, IntPtr dwParam1, IntPtr dwParam2)
     {
         if (uMsg != MM_WIM_DATA || dwParam1 == IntPtr.Zero || !_isRecording) return;
@@ -964,6 +1270,7 @@ public sealed class FlowDictationService : IDisposable
             int totalSamples = recorded / 2;
             int perBar = Math.Max(1, totalSamples / 7);
             var bars = new float[7];
+            float sens = _settings.WhisperQuietBoost ? 19.0f : 11.5f;
             for (int b = 0; b < 7; b++)
             {
                 int s0 = b * perBar;
@@ -976,7 +1283,7 @@ public sealed class FlowDictationService : IDisposable
                     sq += norm * norm;
                 }
                 float rms = (float)Math.Sqrt(sq / Math.Max(1, s1 - s0));
-                bars[b] = Math.Clamp((float)Math.Pow(Math.Min(1f, rms * 11.5f), 0.62) * BellWeights[b], 0f, 1f);
+                bars[b] = Math.Clamp((float)Math.Pow(Math.Min(1f, rms * sens), 0.62) * BellWeights[b], 0f, 1f);
             }
 
             lock (_streamLock)
@@ -996,9 +1303,10 @@ public sealed class FlowDictationService : IDisposable
         }
     }
 
-    private static int ResolveBestPhysicalMicId()
+    private static int ResolveMicId(int requestedId)
     {
         int count = waveInGetNumDevs();
+        if (requestedId >= 0 && requestedId < count) return requestedId;
         for (int i = 0; i < count; i++)
         {
             var caps = new WAVEINCAPS();
@@ -1043,18 +1351,29 @@ public sealed class FlowDictationService : IDisposable
             try { waveInStop(handle); } catch { }
             try { waveInReset(handle); } catch { }
             if (_headerPins is not null)
+            {
                 for (int i = 0; i < _headerPins.Length; i++)
+                {
                     if (_headerPins[i].IsAllocated)
                     {
                         try { waveInUnprepareHeader(handle, _headerPins[i].AddrOfPinnedObject(), (uint)Marshal.SizeOf<WAVEHDR>()); } catch { }
                         _headerPins[i].Free();
                     }
+                }
+            }
             if (_bufferPins is not null)
+            {
                 for (int i = 0; i < _bufferPins.Length; i++)
+                {
                     if (_bufferPins[i].IsAllocated) _bufferPins[i].Free();
+                }
+            }
             try { waveInClose(handle); } catch { }
         }
-        _headerPins = null; _bufferPins = null; _headers = null; _buffers = null;
+        _headerPins = null;
+        _bufferPins = null;
+        _headers = null;
+        _buffers = null;
     }
 
     private void Publish(FlowSnapshot snap)
@@ -1075,7 +1394,9 @@ public sealed class FlowDictationService : IDisposable
             {
                 await Task.Delay(clearAfterMs, cts.Token).ConfigureAwait(false);
                 if (!cts.IsCancellationRequested && !_isRecording && !_isProcessing)
-                    Publish(new FlowSnapshot(FlowPhase.Idle, "Flow ready", "Ctrl+Shift+D · Local Whisper + Cloud", snap.LastTranscript, snap.EngineBadge));
+                {
+                    Publish(new FlowSnapshot(FlowPhase.Idle, "Flow ready", "Ctrl+Shift+D · Speak into any Windows app", snap.LastTranscript, snap.EngineBadge));
+                }
             }
             catch (OperationCanceledException) { }
         });
@@ -1093,20 +1414,13 @@ public sealed class FlowDictationService : IDisposable
 
     private delegate void WaveInProc(IntPtr hwi, uint uMsg, IntPtr dwInstance, IntPtr dwParam1, IntPtr dwParam2);
 
-    [StructLayout(LayoutKind.Sequential)]
-    private struct WAVEFORMATEX { public ushort wFormatTag; public short nChannels; public int nSamplesPerSec; public int nAvgBytesPerSec; public short nBlockAlign; public short wBitsPerSample; public short cbSize; }
-    [StructLayout(LayoutKind.Sequential)]
-    private struct WAVEHDR { public IntPtr lpData; public uint dwBufferLength; public uint dwBytesRecorded; public IntPtr dwUser; public uint dwFlags; public uint dwLoops; public IntPtr lpNext; public IntPtr reserved; }
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    private struct WAVEINCAPS { public ushort wMid; public ushort wPid; public uint vDriverVersion; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string szPname; public uint dwFormats; public ushort wChannels; public ushort wReserved1; }
-    [StructLayout(LayoutKind.Sequential)]
-    private struct INPUT { public uint type; public INPUTUNION u; }
-    [StructLayout(LayoutKind.Explicit)]
-    private struct INPUTUNION { [FieldOffset(0)] public KEYBDINPUT ki; [FieldOffset(0)] public MOUSEINPUT mi; }
-    [StructLayout(LayoutKind.Sequential)]
-    private struct MOUSEINPUT { public int dx; public int dy; public uint mouseData; public uint dwFlags; public uint time; public IntPtr dwExtraInfo; }
-    [StructLayout(LayoutKind.Sequential)]
-    private struct KEYBDINPUT { public ushort wVk; public ushort wScan; public uint dwFlags; public uint time; public IntPtr dwExtraInfo; }
+    [StructLayout(LayoutKind.Sequential)] private struct WAVEFORMATEX { public ushort wFormatTag; public short nChannels; public int nSamplesPerSec; public int nAvgBytesPerSec; public short nBlockAlign; public short wBitsPerSample; public short cbSize; }
+    [StructLayout(LayoutKind.Sequential)] private struct WAVEHDR { public IntPtr lpData; public uint dwBufferLength; public uint dwBytesRecorded; public IntPtr dwUser; public uint dwFlags; public uint dwLoops; public IntPtr lpNext; public IntPtr reserved; }
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] private struct WAVEINCAPS { public ushort wMid; public ushort wPid; public uint vDriverVersion; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string szPname; public uint dwFormats; public ushort wChannels; public ushort wReserved1; }
+    [StructLayout(LayoutKind.Sequential)] private struct INPUT { public uint type; public INPUTUNION u; }
+    [StructLayout(LayoutKind.Explicit)] private struct INPUTUNION { [FieldOffset(0)] public KEYBDINPUT ki; [FieldOffset(0)] public MOUSEINPUT mi; }
+    [StructLayout(LayoutKind.Sequential)] private struct MOUSEINPUT { public int dx; public int dy; public uint mouseData; public uint dwFlags; public uint time; public IntPtr dwExtraInfo; }
+    [StructLayout(LayoutKind.Sequential)] private struct KEYBDINPUT { public ushort wVk; public ushort wScan; public uint dwFlags; public uint time; public IntPtr dwExtraInfo; }
 
     [DllImport("winmm.dll")] private static extern int waveInGetNumDevs();
     [DllImport("winmm.dll", CharSet = CharSet.Unicode)] private static extern int waveInGetDevCaps(IntPtr uDeviceID, ref WAVEINCAPS pwic, uint cbwic);
@@ -1120,4 +1434,6 @@ public sealed class FlowDictationService : IDisposable
     [DllImport("winmm.dll")] private static extern int waveInClose(IntPtr hwi);
     [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool SetForegroundWindow(IntPtr hWnd);
     [DllImport("user32.dll")] private static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowTextLength(IntPtr hWnd);
 }
