@@ -2,7 +2,7 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Opal Flow Studio"
-        Width="712" Height="796"
+        Width="712" Height="854"
         WindowStartupLocation="CenterScreen"
         WindowStyle="None"
         AllowsTransparency="True"
@@ -16,7 +16,8 @@
         TextOptions.TextHintingMode="Fixed"
         RenderOptions.BitmapScalingMode="HighQuality">
 
-    <Window.Resources>
+    <Grid Margin="16">
+    <Grid.Resources>
         <!-- Crisp Apple-style iOS/macOS Liquid Glass Toggle Switch -->
         <Style x:Key="AppleToggle" TargetType="CheckBox">
             <Setter Property="Cursor" Value="Hand"/>
@@ -46,7 +47,7 @@
             </Setter>
         </Style>
 
-        <!-- Purple/Indigo Variant for Opt-In Voice Text Editing -->
+        <!-- Unified Soft Sky-Blue Toggle for Opt-In Voice Text Editing -->
         <Style x:Key="EditToggle" TargetType="CheckBox" BasedOn="{StaticResource AppleToggle}">
             <Setter Property="Template">
                 <Setter.Value>
@@ -58,8 +59,8 @@
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsChecked" Value="True">
-                                <Setter TargetName="Track" Property="Background" Value="#FF8B5CF6"/>
-                                <Setter TargetName="Track" Property="BorderBrush" Value="#88C4B5FD"/>
+                                <Setter TargetName="Track" Property="Background" Value="#FF38BDF8"/>
+                                <Setter TargetName="Track" Property="BorderBrush" Value="#88BAE6FD"/>
                                 <Setter TargetName="Knob" Property="HorizontalAlignment" Value="Right"/>
                                 <Setter TargetName="Knob" Property="Margin" Value="0,0,2,0"/>
                             </Trigger>
@@ -187,7 +188,7 @@
                                 <Setter TargetName="Placeholder" Property="Visibility" Value="Visible"/>
                             </Trigger>
                             <Trigger Property="IsFocused" Value="True">
-                                <Setter TargetName="Bd" Property="BorderBrush" Value="#8838BDF8"/>
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="#88FFFFFF"/>
                                 <Setter TargetName="Bd" Property="Background" Value="#1EFFFFFF"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
@@ -211,10 +212,10 @@
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsHighlighted" Value="True">
-                                <Setter TargetName="Bd" Property="Background" Value="#2438BDF8"/>
+                                <Setter TargetName="Bd" Property="Background" Value="#20FFFFFF"/>
                             </Trigger>
                             <Trigger Property="IsSelected" Value="True">
-                                <Setter TargetName="Bd" Property="Background" Value="#3438BDF8"/>
+                                <Setter TargetName="Bd" Property="Background" Value="#30FFFFFF"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -294,9 +295,8 @@
                 </Setter.Value>
             </Setter>
         </Style>
-    </Window.Resources>
+    </Grid.Resources>
 
-    <Grid Margin="16">
         <Border IsHitTestVisible="False" Margin="1" CornerRadius="28" Background="#E8080A10">
             <Border.Effect>
                 <DropShadowEffect BlurRadius="32" ShadowDepth="10" Opacity="0.72" Color="#000000"/>
@@ -321,14 +321,16 @@
 
                     <StackPanel VerticalAlignment="Center">
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                            <Ellipse Width="8" Height="8" Fill="#FF38BDF8" Margin="0,0,10,0" VerticalAlignment="Center"/>
-                            <TextBlock Text="Opal Flow Studio" Foreground="#F5F5F7" FontSize="18" FontWeight="SemiBold"/>
-                            <Border Margin="10,0,0,0" Padding="8,2" CornerRadius="9" Background="#1A38BDF8" BorderBrush="#4438BDF8" BorderThickness="1">
-                                <TextBlock Text="Ctrl+Shift+D" Foreground="#BAE6FD" FontSize="10.5" FontWeight="SemiBold" FontFamily="Consolas"/>
+                            <Ellipse Width="7.5" Height="7.5" Fill="#FFFFFFFF" Margin="0,0,10,0" VerticalAlignment="Center"/>
+                            <TextBlock Text="Opal Flow Studio" Foreground="#F5F5F7" FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                            <Border Margin="10,1,0,0" Height="22" Padding="9,0" CornerRadius="11" VerticalAlignment="Center"
+                                    Background="#16FFFFFF" BorderBrush="#30FFFFFF" BorderThickness="1">
+                                <TextBlock Text="Ctrl+Shift+D" Foreground="#E5E7EB" FontSize="10.5" FontWeight="SemiBold"
+                                           FontFamily="Consolas" VerticalAlignment="Center" HorizontalAlignment="Center"/>
                             </Border>
                         </StackPanel>
                         <TextBlock Text="Dictation, custom dictionary, voice snippets &amp; opt-in speech text editing"
-                                   Foreground="#8E8E93" FontSize="12" Margin="18,3,0,0"/>
+                                   Foreground="#8E8E93" FontSize="12" Margin="18,4,0,0"/>
                     </StackPanel>
 
                     <Button Grid.Column="1" Width="30" Height="30" Click="OnCloseClick" Cursor="Hand"
@@ -344,7 +346,7 @@
                 </Grid>
 
                 <!-- FLAT TOP PILL NAVIGATION (ZERO SIDEBAR CLUTTER) -->
-                <Border Grid.Row="1" Margin="0,18,0,16" Padding="4" CornerRadius="20" Background="#10FFFFFF" BorderBrush="#1CFFFFFF" BorderThickness="1">
+                <Border Grid.Row="1" Margin="0,14,0,12" Padding="4" CornerRadius="20" Background="#10FFFFFF" BorderBrush="#1CFFFFFF" BorderThickness="1">
                     <UniformGrid Columns="4">
                         <Button x:Name="TabGeneralBtn" Content="General &amp; Edit" Style="{StaticResource FlowTabBtn}" Click="OnTabClick" Tag="General"/>
                         <Button x:Name="TabDictBtn" Content="Dictionary" Style="{StaticResource FlowTabBtn}" Click="OnTabClick" Tag="Dictionary"/>
@@ -357,21 +359,22 @@
                 <Grid Grid.Row="2">
 
                     <!-- ══════════════ TAB 1: GENERAL & VOICE EDIT ══════════════ -->
-                    <ScrollViewer x:Name="PanelGeneral" VerticalScrollBarVisibility="Auto" Padding="0,0,8,0">
+                    <ScrollViewer x:Name="PanelGeneral" VerticalScrollBarVisibility="Auto" Padding="0,0,4,0">
                         <StackPanel>
-                            <!-- Opt-in Voice Text Editing Card (Restrained smoked glass with crisp indigo badge) -->
-                            <Border CornerRadius="16" Padding="14,12" Margin="0,0,0,10"
-                                    Background="#12FFFFFF" BorderBrush="#408B5CF6" BorderThickness="1">
+                            <!-- Opt-in Voice Text Editing Card (Pure Monochrome Smoked Obsidian Glass) -->
+                            <Border CornerRadius="16" Padding="14,11" Margin="0,0,0,9"
+                                    Background="#12FFFFFF" BorderBrush="#28FFFFFF" BorderThickness="1">
                                 <Grid>
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*"/>
                                         <ColumnDefinition Width="Auto"/>
                                     </Grid.ColumnDefinitions>
                                     <StackPanel Margin="0,0,16,0">
-                                        <StackPanel Orientation="Horizontal">
-                                            <TextBlock Text="Voice Text Editing (Selected Text)" Foreground="#F5F5F7" FontSize="13" FontWeight="SemiBold"/>
-                                            <Border Margin="8,0,0,0" Padding="7,1" CornerRadius="8" Background="#288B5CF6" BorderBrush="#48A78BFA" BorderThickness="1">
-                                                <TextBlock Text="OPT-IN" Foreground="#DDD6FE" FontSize="9.5" FontWeight="Bold"/>
+                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                            <TextBlock Text="Voice Text Editing (Selected Text)" Foreground="#F5F5F7" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                            <Border Margin="8,0,0,0" Height="18" Padding="7,0" CornerRadius="9" VerticalAlignment="Center"
+                                                    Background="#1CFFFFFF" BorderBrush="#36FFFFFF" BorderThickness="1">
+                                                <TextBlock Text="OPT-IN" Foreground="#E5E7EB" FontSize="9.5" FontWeight="Bold" VerticalAlignment="Center"/>
                                             </Border>
                                         </StackPanel>
                                         <TextBlock Text="When ON and text is highlighted in any app, your voice rewrites it (&quot;make this shorter&quot;, &quot;translate to English&quot;). OFF = pure dictation only."
@@ -382,9 +385,9 @@
                             </Border>
 
                             <!-- Dictation Mode & AI Cleanup Card -->
-                            <Border CornerRadius="16" Padding="14,12" Margin="0,0,0,10" Background="#0EFFFFFF" BorderBrush="#1CFFFFFF" BorderThickness="1">
+                            <Border CornerRadius="16" Padding="14,11" Margin="0,0,0,9" Background="#0EFFFFFF" BorderBrush="#1CFFFFFF" BorderThickness="1">
                                 <StackPanel>
-                                    <Grid Margin="0,0,0,10">
+                                    <Grid Margin="0,0,0,9">
                                         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                                         <StackPanel Margin="0,0,14,0">
                                             <TextBlock Text="Smart AI Cleanup" Foreground="#F5F5F7" FontSize="13" FontWeight="SemiBold"/>
@@ -394,10 +397,10 @@
                                         <CheckBox x:Name="ChkSmartCleanup" Grid.Column="1" Style="{StaticResource AppleToggle}" Checked="OnSettingChanged" Unchecked="OnSettingChanged"/>
                                     </Grid>
 
-                                    <Border Height="1" Background="#14FFFFFF" Margin="0,0,0,10"/>
+                                    <Border Height="1" Background="#14FFFFFF" Margin="0,0,0,9"/>
 
                                     <TextBlock Text="Writing Tone" Foreground="#A1A1A6" FontSize="11" FontWeight="SemiBold" Margin="0,0,0,6"/>
-                                    <UniformGrid Columns="4" Height="30">
+                                    <UniformGrid Columns="4" Height="36">
                                         <Button x:Name="BtnToneAuto" Content="Auto (Per App)" Tag="Auto" Click="OnToneClick" Margin="0,0,6,0" Style="{StaticResource FlowTabBtn}"/>
                                         <Button x:Name="BtnToneCasual" Content="Casual" Tag="Casual" Click="OnToneClick" Margin="0,0,6,0" Style="{StaticResource FlowTabBtn}"/>
                                         <Button x:Name="BtnTonePro" Content="Professional" Tag="Professional" Click="OnToneClick" Margin="0,0,6,0" Style="{StaticResource FlowTabBtn}"/>
@@ -407,7 +410,7 @@
                             </Border>
 
                             <!-- Language, Swiss & Whisper Mode Card -->
-                            <Border CornerRadius="16" Padding="14,12" Margin="0,0,0,10" Background="#0EFFFFFF" BorderBrush="#1CFFFFFF" BorderThickness="1">
+                            <Border CornerRadius="16" Padding="14,11" Margin="0,0,0,9" Background="#0EFFFFFF" BorderBrush="#1CFFFFFF" BorderThickness="1">
                                 <StackPanel>
                                     <Grid Margin="0,0,0,8">
                                         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>

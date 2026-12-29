@@ -20,12 +20,12 @@
     <!-- Hotspot tip is anchored precisely at Canvas (32, 32) so click ripples expand symmetrically around the exact click pixel! -->
     <Canvas x:Name="RootCanvas" Width="240" Height="96" Background="Transparent" Opacity="0">
 
-        <!-- Expanding Liquid Glass Click Ripple (outer accent + crisp white inner ring) -->
+        <!-- Expanding Liquid Glass Click Ripple (pure monochrome obsidian & crisp white) -->
         <Ellipse x:Name="RippleOuter"
                  Width="10" Height="10"
                  Canvas.Left="27" Canvas.Top="27"
-                 Stroke="#FF38BDF8" StrokeThickness="2.0"
-                 Fill="#2438BDF8"
+                 Stroke="#FFFFFFFF" StrokeThickness="2.0"
+                 Fill="#24FFFFFF"
                  Opacity="0"
                  IsHitTestVisible="False"/>
         <Ellipse x:Name="RippleInner"
@@ -59,9 +59,9 @@
                 </Path.Fill>
                 <Path.Stroke>
                     <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
-                        <GradientStop Color="#F8FFFFFF" Offset="0.0"/>
-                        <GradientStop x:Name="RimAccentStop" Color="#CC38BDF8" Offset="0.58"/>
-                        <GradientStop Color="#A8FFFFFF" Offset="1.0"/>
+                        <GradientStop Color="#FCFFFFFF" Offset="0.0"/>
+                        <GradientStop x:Name="RimAccentStop" Color="#E6F5F5F7" Offset="0.58"/>
+                        <GradientStop Color="#B8FFFFFF" Offset="1.0"/>
                     </LinearGradientBrush>
                 </Path.Stroke>
             </Path>
@@ -77,12 +77,12 @@
                 </Path.Fill>
             </Path>
 
-            <!-- Signature colored accent jewel embedded cleanly in the inner bevel -->
+            <!-- Signature crisp white jewel embedded cleanly in the inner bevel -->
             <Ellipse x:Name="PointerJewel"
                      Width="4.2" Height="4.2"
                      HorizontalAlignment="Left" VerticalAlignment="Top"
                      Margin="9.2,11.6,0,0"
-                     Fill="#FF38BDF8"
+                     Fill="#FFF5F5F7"
                      IsHitTestVisible="False"/>
         </Grid>
 
@@ -104,7 +104,7 @@
             <Border.BorderBrush>
                 <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
                     <GradientStop Color="#72FFFFFF" Offset="0.0"/>
-                    <GradientStop x:Name="BadgeRimStop" Color="#5538BDF8" Offset="0.55"/>
+                    <GradientStop x:Name="BadgeRimStop" Color="#55FFFFFF" Offset="0.55"/>
                     <GradientStop Color="#28FFFFFF" Offset="1.0"/>
                 </LinearGradientBrush>
             </Border.BorderBrush>
@@ -112,7 +112,7 @@
                 <DropShadowEffect BlurRadius="14" ShadowDepth="4" Opacity="0.68" Color="#000000"/>
             </Border.Effect>
             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                <Ellipse x:Name="BadgeDot" Width="6" Height="6" Fill="#FF38BDF8" Margin="0,0,6,0" VerticalAlignment="Center"/>
+                <Ellipse x:Name="BadgeDot" Width="6" Height="6" Fill="#FFF5F5F7" Margin="0,0,6,0" VerticalAlignment="Center"/>
                 <TextBlock x:Name="BadgeText"
                            Text="Opal"
                            Foreground="#F5F5F7"

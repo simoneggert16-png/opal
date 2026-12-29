@@ -65,11 +65,11 @@
                         MouseEnter="OnIslandMouseEnter"
                         MouseLeave="OnIslandMouseLeave"
                         MouseLeftButtonDown="OnMainCapsuleMouseDown">
-                    <!-- Subtle Apple Dark Liquid Glass Specular Rim -->
+                    <!-- Pure Monochrome Apple Dark Liquid Glass Specular Rim -->
                     <Border.BorderBrush>
                         <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
                             <GradientStop Color="#98FFFFFF" Offset="0.00"/>
-                            <GradientStop Color="#44B8DCFF" Offset="0.24"/>
+                            <GradientStop Color="#48FFFFFF" Offset="0.24"/>
                             <GradientStop Color="#1CFFFFFF" Offset="0.55"/>
                             <GradientStop Color="#2CFFFFFF" Offset="0.82"/>
                             <GradientStop Color="#58FFFFFF" Offset="1.00"/>
@@ -123,7 +123,7 @@
                         <Border.Background>
                             <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
                                 <GradientStop Color="#00FFFFFF" Offset="0.0"/>
-                                <GradientStop Color="#16C4E0FF" Offset="1.0"/>
+                                <GradientStop Color="#16FFFFFF" Offset="1.0"/>
                             </LinearGradientBrush>
                         </Border.Background>
                     </Border>
@@ -375,12 +375,12 @@
                             </Grid.ColumnDefinitions>
 
                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                <Ellipse x:Name="CompactFlowDot" Width="6" Height="6" Fill="#FF38BDF8" Margin="0,0,7,0" VerticalAlignment="Center"/>
-                                <Border x:Name="FV0" Width="2.6" Height="5" CornerRadius="1.3" Background="#FF7DD3FC" Margin="0,0,2.5,0" VerticalAlignment="Center"/>
-                                <Border x:Name="FV1" Width="2.6" Height="11" CornerRadius="1.3" Background="#FF38BDF8" Margin="0,0,2.5,0" VerticalAlignment="Center"/>
+                                <Ellipse x:Name="CompactFlowDot" Width="6" Height="6" Fill="#FFFFFFFF" Margin="0,0,7,0" VerticalAlignment="Center"/>
+                                <Border x:Name="FV0" Width="2.6" Height="5" CornerRadius="1.3" Background="#A8FFFFFF" Margin="0,0,2.5,0" VerticalAlignment="Center"/>
+                                <Border x:Name="FV1" Width="2.6" Height="11" CornerRadius="1.3" Background="#D8FFFFFF" Margin="0,0,2.5,0" VerticalAlignment="Center"/>
                                 <Border x:Name="FV2" Width="2.6" Height="16" CornerRadius="1.3" Background="#FFFFFFFF" Margin="0,0,2.5,0" VerticalAlignment="Center"/>
-                                <Border x:Name="FV3" Width="2.6" Height="11" CornerRadius="1.3" Background="#FF38BDF8" Margin="0,0,2.5,0" VerticalAlignment="Center"/>
-                                <Border x:Name="FV4" Width="2.6" Height="5" CornerRadius="1.3" Background="#FF7DD3FC" VerticalAlignment="Center"/>
+                                <Border x:Name="FV3" Width="2.6" Height="11" CornerRadius="1.3" Background="#D8FFFFFF" Margin="0,0,2.5,0" VerticalAlignment="Center"/>
+                                <Border x:Name="FV4" Width="2.6" Height="5" CornerRadius="1.3" Background="#A8FFFFFF" VerticalAlignment="Center"/>
                             </StackPanel>
 
                             <TextBlock x:Name="CompactFlowText"
@@ -397,8 +397,8 @@
                                     Grid.Column="2"
                                     Width="26" Height="26"
                                     Style="{StaticResource GlassCircleButton}"
-                                    Background="#2838BDF8"
-                                    BorderBrush="#667DD3FC"
+                                    Background="#24FFFFFF"
+                                    BorderBrush="#58FFFFFF"
                                     ToolTip="Finish &amp; paste dictation (Ctrl+Shift+D · Esc to cancel)"
                                     Click="OnFlowDictationToggleClick">
                                 <Path Data="M2.5,6.5 L5.2,9.2 L10.5,3.5" Stroke="#FFFFFFFF" StrokeThickness="1.7" StrokeStartLineCap="Round" StrokeEndLineCap="Round"

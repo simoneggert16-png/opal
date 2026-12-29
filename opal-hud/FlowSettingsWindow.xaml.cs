@@ -143,7 +143,7 @@ public partial class FlowSettingsWindow : Window
         {
             bool active = string.Equals(t, tag, StringComparison.OrdinalIgnoreCase);
             b.Background = active ? BrushActiveTabBg : Freeze(Color.FromArgb(14, 255, 255, 255));
-            b.BorderBrush = active ? BrushCyan : Freeze(Color.FromArgb(24, 255, 255, 255));
+            b.BorderBrush = active ? Freeze(Color.FromArgb(168, 255, 255, 255)) : Freeze(Color.FromArgb(24, 255, 255, 255));
             b.Foreground = active ? BrushWhite : BrushMuted;
         }
     }
@@ -159,8 +159,8 @@ public partial class FlowSettingsWindow : Window
                 CornerRadius = new CornerRadius(14),
                 Padding = new Thickness(11, 5, 7, 5),
                 Margin = new Thickness(0, 0, 8, 8),
-                Background = Freeze(Color.FromArgb(24, 56, 189, 248)),
-                BorderBrush = Freeze(Color.FromArgb(68, 125, 211, 252)),
+                Background = Freeze(Color.FromArgb(24, 255, 255, 255)),
+                BorderBrush = Freeze(Color.FromArgb(62, 255, 255, 255)),
                 BorderThickness = new Thickness(1)
             };
 
@@ -233,7 +233,7 @@ public partial class FlowSettingsWindow : Window
 
             var sp = new StackPanel { Orientation = System.Windows.Controls.Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             sp.Children.Add(new TextBlock { Text = captured.Wrong, Foreground = BrushMuted, FontSize = 12.5 });
-            sp.Children.Add(new TextBlock { Text = "  →  ", Foreground = BrushCyan, FontSize = 12.5, FontWeight = FontWeights.SemiBold });
+            sp.Children.Add(new TextBlock { Text = "  →  ", Foreground = BrushWhite, FontSize = 12.5, FontWeight = FontWeights.SemiBold });
             sp.Children.Add(new TextBlock { Text = captured.Right, Foreground = BrushWhite, FontSize = 12.5, FontWeight = FontWeights.SemiBold });
             g.Children.Add(sp);
 

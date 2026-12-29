@@ -19,9 +19,9 @@ public sealed class OpalCursorSettings
     [JsonPropertyName("show_badge")]
     public bool ShowActionBadge { get; set; } = true;
 
-    /// <summary>Accent tint on rim &amp; jewel dot: "Ice" | "Pure" | "Emerald" | "Amber" | "Crimson".</summary>
+    /// <summary>Accent tint on rim &amp; jewel dot: "Pure" (Default B&amp;W) | "Ice" | "Emerald" | "Amber" | "Crimson".</summary>
     [JsonPropertyName("accent")]
-    public string Accent { get; set; } = "Ice";
+    public string Accent { get; set; } = "Pure";
 
     private static readonly JsonSerializerOptions JsonOpts = new()
     {
@@ -63,10 +63,10 @@ public sealed class OpalCursorSettings
 
     public Color GetAccentColor() => Accent?.ToLowerInvariant() switch
     {
-        "pure" => Color.FromRgb(229, 231, 235),
+        "ice" => Color.FromRgb(56, 189, 248),
         "emerald" => Color.FromRgb(52, 211, 153),
         "amber" => Color.FromRgb(251, 191, 36),
         "crimson" => Color.FromRgb(251, 113, 133),
-        _ => Color.FromRgb(56, 189, 248) // Obsidian Ice default
+        _ => Color.FromRgb(245, 245, 247) // Pure Stealth Monochrome Black & White default!
     };
 }

@@ -993,24 +993,20 @@ public partial class MainWindow : Window
 
         if (showFlowCompact)
         {
-            bool isEdit = _flowSnap.Phase == FlowPhase.EditingListening || _flowSnap.IsEditMode;
             CompactFlowText.Text = _flowSnap.StatusText;
+            // Pure Monochrome Black & White Opal Dynamic Island palette (zero blue/cyan in Flow pill!)
             CompactFlowDot.Fill = _flowSnap.Phase switch
             {
-                FlowPhase.Pasted => BrushGreen,
                 FlowPhase.Error => BrushRed,
-                FlowPhase.Processing => isEdit ? BrushPurple : BrushAmber,
-                FlowPhase.EditingListening => BrushPurple,
-                _ => isEdit ? BrushPurple : BrushCyan
+                _ => BrushPureWhite
             };
-            var outerBar = isEdit ? BrushPurpleSoft : BrushCyanSoft;
-            var midBar = isEdit ? BrushPurple : BrushCyan;
-            FV0.Background = FV4.Background = outerBar;
-            FV1.Background = FV3.Background = midBar;
+            FV0.Background = FV4.Background = BrushMutedMid;
+            FV1.Background = FV3.Background = BrushMutedLight;
+            FV2.Background = BrushPureWhite;
             if (CompactFlowActionBtn is not null)
             {
-                CompactFlowActionBtn.Background = isEdit ? Freeze(Color.FromArgb(52, 139, 92, 246)) : Freeze(Color.FromArgb(40, 56, 189, 248));
-                CompactFlowActionBtn.BorderBrush = isEdit ? Freeze(Color.FromArgb(130, 196, 181, 253)) : Freeze(Color.FromArgb(102, 125, 211, 252));
+                CompactFlowActionBtn.Background = Freeze(Color.FromArgb(36, 255, 255, 255));
+                CompactFlowActionBtn.BorderBrush = Freeze(Color.FromArgb(92, 255, 255, 255));
             }
         }
 
@@ -1621,14 +1617,14 @@ public partial class MainWindow : Window
             bool flowOn = HasActiveFlow;
             bool isEdit = _flowSnap.IsEditMode || _flowSnap.Phase == FlowPhase.EditingListening;
             BtnFlowDictation.Background = flowOn
-                ? (isEdit ? Freeze(Color.FromArgb(56, 139, 92, 246)) : Freeze(Color.FromArgb(52, 56, 189, 248)))
+                ? Freeze(Color.FromArgb(48, 255, 255, 255))
                 : Freeze(Color.FromArgb(24, 255, 255, 255));
             BtnFlowDictation.BorderBrush = flowOn
-                ? (isEdit ? Freeze(Color.FromArgb(150, 196, 181, 253)) : Freeze(Color.FromArgb(145, 125, 211, 252)))
+                ? Freeze(Color.FromArgb(145, 255, 255, 255))
                 : Freeze(Color.FromArgb(46, 255, 255, 255));
             BtnFlowDictation.Foreground = flowOn ? BrushPureWhite : BrushMutedLight;
             FlowDictationDot.Visibility = flowOn ? Visibility.Visible : Visibility.Collapsed;
-            FlowDictationDot.Fill = isEdit ? BrushPurple : BrushCyan;
+            FlowDictationDot.Fill = BrushPureWhite;
             FlowDictationLabel.Text = _flowSnap.Phase switch
             {
                 FlowPhase.EditingListening => "Flow Edit",
@@ -2151,7 +2147,7 @@ public partial class MainWindow : Window
         win.SplitBackdropImage.Source = glassBackdrop;
         win._media = idleOnly
             ? MediaMonitor.Empty
-            : new MediaSnapshot(true, true, "Midnight City", "M83 · Hurry Up, We're Dreaming", "Spotify", art, Color.FromRgb(120, 210, 255), TimeSpan.FromSeconds(84), TimeSpan.FromSeconds(243), true, true);
+            : new MediaSnapshot(true, true, "Midnight City", "M83 · Hurry Up, We're Dreaming", "Spotify", art, Color.FromRgb(236, 238, 242), TimeSpan.FromSeconds(84), TimeSpan.FromSeconds(243), true, true);
         win._ag = idleOnly
             ? AntigravityMonitor.Empty
             : new AntigravitySnapshot(AntigravityPhase.Working, "Liquid Glass Shader · 60 FPS", 3, 5,
@@ -2252,10 +2248,10 @@ public partial class MainWindow : Window
             new FlowSnapshot(FlowPhase.Idle, "Flow ready", "", "", ""),
             expanded: false);
 
-        // 7. Expanded Liquid Glass Control Deck (exact shipping HUD, sharp Midnight City vinyl, English Camera!)
+        // 7. Expanded Liquid Glass Control Deck (Pure Monochrome Black & White Opal aesthetic!)
         RenderTransparentOpalState(outputDir, "opal_expanded_real.png",
             new MediaSnapshot(true, true, "Midnight City", "M83 · Hurry Up, We're Dreaming", "Spotify", art,
-                Color.FromRgb(120, 210, 255), TimeSpan.FromSeconds(84), TimeSpan.FromSeconds(243), true, true),
+                Color.FromRgb(236, 238, 242), TimeSpan.FromSeconds(84), TimeSpan.FromSeconds(243), true, true),
             new AntigravitySnapshot(AntigravityPhase.Working, "Liquid Glass Shader · 60 FPS", 3, 5,
                 new[] { new AntigravityStep("Optical Refraction", "done"), new AntigravityStep("Dual-Island Split", "in_progress") },
                 "Gemini 4 Live", DateTime.UtcNow),
@@ -2264,24 +2260,24 @@ public partial class MainWindow : Window
             new FlowSnapshot(FlowPhase.Idle, "Flow ready", "", "", ""),
             expanded: true);
 
-        // 8. Real shipping Opal Flow Studio window (FlowSettingsWindow — full shadow margin, zero clipping!)
+        // 8. Real shipping Opal Flow Studio window (FlowSettingsWindow — full shadow margin, ZERO clipping!)
         try
         {
             using var dummyFlow = new FlowDictationService();
             var studio = new FlowSettingsWindow(dummyFlow);
             var root = (FrameworkElement)studio.Content;
             root.Width = 720;
-            root.Height = 804;
-            var padHost = new Grid { Width = 768, Height = 852, Background = Brushes.Transparent };
+            root.Height = 860;
+            var padHost = new Grid { Width = 768, Height = 908, Background = Brushes.Transparent };
             studio.Content = null;
             root.HorizontalAlignment = System.Windows.HorizontalAlignment.Center;
             root.VerticalAlignment = System.Windows.VerticalAlignment.Center;
             padHost.Children.Add(root);
-            padHost.Measure(new Size(768, 852));
-            padHost.Arrange(new Rect(0, 0, 768, 852));
+            padHost.Measure(new Size(768, 908));
+            padHost.Arrange(new Rect(0, 0, 768, 908));
             padHost.UpdateLayout();
             const double sdpi = 192.0;
-            var srtb = new RenderTargetBitmap((int)(768 * sdpi / 96.0), (int)(852 * sdpi / 96.0), sdpi, sdpi, PixelFormats.Pbgra32);
+            var srtb = new RenderTargetBitmap((int)(768 * sdpi / 96.0), (int)(908 * sdpi / 96.0), sdpi, sdpi, PixelFormats.Pbgra32);
             srtb.Render(padHost);
             var senc = new PngBitmapEncoder();
             senc.Frames.Add(BitmapFrame.Create(srtb));
@@ -2290,10 +2286,10 @@ public partial class MainWindow : Window
         }
         catch { }
 
-        // 9. Exact Real Opal Signature Obsidian Cursor (4x Retina transparent vector!)
-        OpalCursorWindow.RenderCursorAsset(Path.Combine(outputDir, "opal_cursor_obsidian.png"), accent: "Ice", badgeText: null);
-        OpalCursorWindow.RenderCursorAsset(Path.Combine(outputDir, "opal_cursor_obsidian_clicking.png"), accent: "Ice", badgeText: "Opal · Clicking");
-        OpalCursorWindow.RenderCursorAsset(Path.Combine(outputDir, "opal_cursor_obsidian_working.png"), accent: "Ice", badgeText: "Opal");
+        // 9. Exact Real Opal Signature Obsidian Cursor (Pure Monochrome Black & White 4x Retina vector!)
+        OpalCursorWindow.RenderCursorAsset(Path.Combine(outputDir, "opal_cursor_obsidian.png"), accent: "Pure", badgeText: null);
+        OpalCursorWindow.RenderCursorAsset(Path.Combine(outputDir, "opal_cursor_obsidian_clicking.png"), accent: "Pure", badgeText: "Opal · Clicking");
+        OpalCursorWindow.RenderCursorAsset(Path.Combine(outputDir, "opal_cursor_obsidian_working.png"), accent: "Pure", badgeText: "Opal");
     }
 
     private static void RenderTransparentOpalState(
@@ -2349,19 +2345,19 @@ public partial class MainWindow : Window
 
     private static BitmapSource CreateRichEditorialArtwork()
     {
-        // Razor-sharp studio vinyl + architectural prism artwork (ZERO blurry gradient blob!)
+        // Razor-sharp Monochrome Obsidian & Brushed Silver studio vinyl artwork (pure black & white!)
         var dv = new DrawingVisual();
         using (var dc = dv.RenderOpen())
         {
-            dc.DrawRectangle(new SolidColorBrush(Color.FromRgb(10, 12, 18)), null, new Rect(0, 0, 192, 192));
-            var discFill = new LinearGradientBrush(Color.FromRgb(26, 32, 48), Color.FromRgb(12, 15, 24), new Point(0, 0), new Point(1, 1));
-            dc.DrawEllipse(discFill, new System.Windows.Media.Pen(new SolidColorBrush(Color.FromArgb(180, 186, 230, 253)), 2.0), new Point(96, 96), 72, 72);
-            var groovePen = new System.Windows.Media.Pen(new SolidColorBrush(Color.FromArgb(48, 255, 255, 255)), 1.0);
+            dc.DrawRectangle(new SolidColorBrush(Color.FromRgb(8, 9, 12)), null, new Rect(0, 0, 192, 192));
+            var discFill = new LinearGradientBrush(Color.FromRgb(30, 32, 38), Color.FromRgb(10, 11, 15), new Point(0, 0), new Point(1, 1));
+            dc.DrawEllipse(discFill, new System.Windows.Media.Pen(new SolidColorBrush(Color.FromArgb(190, 240, 242, 245)), 2.0), new Point(96, 96), 72, 72);
+            var groovePen = new System.Windows.Media.Pen(new SolidColorBrush(Color.FromArgb(52, 255, 255, 255)), 1.0);
             foreach (double r in new[] { 60.0, 50.0, 40.0 })
                 dc.DrawEllipse(null, groovePen, new Point(96, 96), r, r);
-            var labelFill = new LinearGradientBrush(Color.FromRgb(56, 189, 248), Color.FromRgb(37, 99, 235), new Point(0, 0), new Point(1, 1));
-            dc.DrawEllipse(labelFill, new System.Windows.Media.Pen(new SolidColorBrush(Color.FromArgb(200, 255, 255, 255)), 1.5), new Point(96, 96), 24, 24);
-            dc.DrawEllipse(new SolidColorBrush(Color.FromRgb(10, 12, 18)), null, new Point(96, 96), 7, 7);
+            var labelFill = new LinearGradientBrush(Color.FromRgb(235, 237, 240), Color.FromRgb(152, 156, 166), new Point(0, 0), new Point(1, 1));
+            dc.DrawEllipse(labelFill, new System.Windows.Media.Pen(new SolidColorBrush(Color.FromArgb(220, 255, 255, 255)), 1.5), new Point(96, 96), 24, 24);
+            dc.DrawEllipse(new SolidColorBrush(Color.FromRgb(8, 9, 12)), null, new Point(96, 96), 7, 7);
         }
         var rtb = new RenderTargetBitmap(192, 192, 96, 96, PixelFormats.Pbgra32);
         rtb.Render(dv);

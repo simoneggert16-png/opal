@@ -420,8 +420,8 @@ public partial class App : System.Windows.Application
         var accentSub = new Forms.ToolStripMenuItem("Cursor Rim Accent Color");
         var accentEntries = new (string label, string key)[]
         {
-            ("Obsidian Ice (Default)", "Ice"),
-            ("Pure Stealth Obsidian", "Pure"),
+            ("Pure Stealth Black & White (Default)", "Pure"),
+            ("Obsidian Ice", "Ice"),
             ("Opal Emerald", "Emerald"),
             ("Amber Gold", "Amber"),
             ("Crimson Pulse", "Crimson")
