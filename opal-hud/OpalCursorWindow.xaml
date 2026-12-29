@@ -36,8 +36,8 @@
                  Opacity="0"
                  IsHitTestVisible="False"/>
 
-        <!-- Compact Sleek Obsidian Black Stealth Pointer (Sharper, taffer swept dart geometry than default Windows arrow!) -->
-        <Grid x:Name="PointerHost" Canvas.Left="30" Canvas.Top="30" Width="28" Height="30" RenderTransformOrigin="0.07,0.07">
+        <!-- Compact, Short, Rounded-Corner Obsidian Stealth Pointer (Tactile & stubby with smooth Bezier corners!) -->
+        <Grid x:Name="PointerHost" Canvas.Left="29" Canvas.Top="29" Width="26" Height="26" RenderTransformOrigin="0.12,0.12">
             <Grid.RenderTransform>
                 <ScaleTransform x:Name="PointerScale" ScaleX="1" ScaleY="1"/>
             </Grid.RenderTransform>
@@ -45,50 +45,52 @@
                 <DropShadowEffect BlurRadius="10" ShadowDepth="3" Direction="295" Opacity="0.72" Color="#000000"/>
             </Grid.Effect>
 
-            <!-- Pitch-black smoked obsidian fill + crisp white-silver specular rim -->
+            <!-- Compact stubby rounded obsidian body with smooth curved tip, wings & soft concave notch -->
             <Path x:Name="PointerPath"
-                  Data="M 2,2 L 22.8,14.2 L 13.4,15.8 L 10.6,25.2 Z"
-                  StrokeThickness="1.45"
-                  StrokeLineJoin="Round">
+                  Data="M 3.2,5.0 C 2.9,3.2 4.3,2.3 5.9,3.1 L 19.2,10.2 C 21.1,11.2 20.8,14.1 18.7,14.5 L 13.7,15.4 C 13.1,15.5 12.6,16.0 12.4,16.6 L 10.6,20.4 C 9.7,22.3 6.9,22.0 6.5,19.9 Z"
+                  StrokeThickness="1.55"
+                  StrokeLineJoin="Round"
+                  StrokeStartLineCap="Round"
+                  StrokeEndLineCap="Round">
                 <Path.Fill>
                     <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
-                        <GradientStop Color="#FF1E2433" Offset="0.0"/>
-                        <GradientStop Color="#FF0A0C12" Offset="0.52"/>
-                        <GradientStop Color="#FF040508" Offset="1.0"/>
+                        <GradientStop Color="#FF262934" Offset="0.0"/>
+                        <GradientStop Color="#FF0B0C11" Offset="0.50"/>
+                        <GradientStop Color="#FF030406" Offset="1.0"/>
                     </LinearGradientBrush>
                 </Path.Fill>
                 <Path.Stroke>
                     <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
-                        <GradientStop Color="#FCFFFFFF" Offset="0.0"/>
-                        <GradientStop x:Name="RimAccentStop" Color="#E6F5F5F7" Offset="0.58"/>
-                        <GradientStop Color="#B8FFFFFF" Offset="1.0"/>
+                        <GradientStop Color="#FFFFFFFF" Offset="0.0"/>
+                        <GradientStop x:Name="RimAccentStop" Color="#ECF5F5F7" Offset="0.55"/>
+                        <GradientStop Color="#C4FFFFFF" Offset="1.0"/>
                     </LinearGradientBrush>
                 </Path.Stroke>
             </Path>
 
-            <!-- Subtle diagonal liquid-glass highlight facet along top edge -->
-            <Path Data="M 3.6,3.8 L 18.6,13.0 L 12.6,13.9 Z"
+            <!-- Soft curved liquid-glass top facet highlight -->
+            <Path Data="M 4.6,5.3 C 4.5,4.4 5.2,4.0 6.0,4.5 L 16.4,10.2 C 17.2,10.7 17.0,11.8 16.1,12.0 L 11.4,12.8 Z"
                   IsHitTestVisible="False">
                 <Path.Fill>
                     <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
-                        <GradientStop Color="#36FFFFFF" Offset="0.0"/>
+                        <GradientStop Color="#38FFFFFF" Offset="0.0"/>
                         <GradientStop Color="#06FFFFFF" Offset="1.0"/>
                     </LinearGradientBrush>
                 </Path.Fill>
             </Path>
 
-            <!-- Signature crisp white jewel embedded cleanly in the inner bevel -->
+            <!-- Minimal subtle center highlight dot (crisp monochrome white) -->
             <Ellipse x:Name="PointerJewel"
-                     Width="4.2" Height="4.2"
+                     Width="3.6" Height="3.6"
                      HorizontalAlignment="Left" VerticalAlignment="Top"
-                     Margin="9.2,11.6,0,0"
+                     Margin="8.6,10.4,0,0"
                      Fill="#FFF5F5F7"
                      IsHitTestVisible="False"/>
         </Grid>
 
         <!-- Real-Time Floating Liquid Glass Status Pill ("Opal · Clicking") -->
         <Border x:Name="BadgePill"
-                Canvas.Left="54" Canvas.Top="48"
+                Canvas.Left="51" Canvas.Top="45"
                 Height="24"
                 CornerRadius="12"
                 Padding="9,0,10,0"
