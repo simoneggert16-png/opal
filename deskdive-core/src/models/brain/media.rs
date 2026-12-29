@@ -191,9 +191,45 @@ fn glyph_5x7(ch: char) -> [u8; 7] {
     }
 }
 
-fn prepend_os_banner(rgb: &RgbImage, banner: &str) -> RgbImage {
-    let w = rgb.width();
-    let h = rgb.height();
+/// Computes the exact downscaled dimensions matching `fast_downscale_rgb`.
+fn scaled_dimensions(sw: u32, sh: u32, limit: u32) -> (u32, u32) {
+    let max_dim = sw.max(sh);
+    if max_dim > limit && limit > 0 {
+        let scale = f64::from(limit) / f64::from(max_dim);
+        (
+            (f64::from(sw) * scale).round().max(1.0) as u32,
+            (f64::from(sh) * scale).round().max(1.0) as u32,
+        )
+    } else {
+        (sw, sh)
+    }
+}
+
+/// Computes exact `(scaled_screen_h, prepended_banner_h)` of the image encoded by `jpeg_for_live`,
+/// allowing `highlight_on_screen` to unmap Gemini Live's `[0..1000]` Y coordinates back to exact
+/// physical monitor pixels with 0.0 px vertical banner-offset drift.
+pub fn live_banner_metrics(
+    frame_w: u32,
+    frame_h: u32,
+    limit: u32,
+    os_banner: Option<&str>,
+) -> (u32, u32) {
+    if frame_w == 0 || frame_h == 0 {
+        return (1, 0);
+    }
+    let (dw, dh) = scaled_dimensions(frame_w, frame_h, limit);
+    let Some(banner) = os_banner.map(str::trim).filter(|s| !s.is_empty()) else {
+        return (dh, 0);
+    };
+    let (lines, scale) = wrap_banner_lines(dw, banner);
+    if lines.is_empty() {
+        return (dh, 0);
+    }
+    let bar_h = compute_banner_bar_height(lines.len() as u32, scale);
+    (dh, bar_h)
+}
+
+fn wrap_banner_lines(w: u32, banner: &str) -> (Vec<String>, u32) {
     let scale: u32 = if w >= 900 { 2 } else { 1 };
     let char_step = 6 * scale;
     let pad_x = 12 * scale / 2;
@@ -227,13 +263,29 @@ fn prepend_os_banner(rgb: &RgbImage, banner: &str) -> RgbImage {
     if !current.is_empty() && lines.len() < 2 {
         lines.push(current);
     }
-    if lines.is_empty() {
-        return rgb.clone();
-    }
+    (lines, scale)
+}
+
+fn compute_banner_bar_height(line_count: u32, scale: u32) -> u32 {
     let line_h = 7 * scale;
     let line_gap = 4 * scale;
     let pad_y = 6 * scale;
-    let bar_h = pad_y * 2 + (lines.len() as u32) * line_h + (lines.len().saturating_sub(1) as u32) * line_gap + 2;
+    pad_y * 2 + line_count * line_h + line_count.saturating_sub(1) * line_gap + 2
+}
+
+fn prepend_os_banner(rgb: &RgbImage, banner: &str) -> RgbImage {
+    let w = rgb.width();
+    let h = rgb.height();
+    let (lines, scale) = wrap_banner_lines(w, banner);
+    if lines.is_empty() {
+        return rgb.clone();
+    }
+    let char_step = 6 * scale;
+    let pad_x = 12 * scale / 2;
+    let line_h = 7 * scale;
+    let line_gap = 4 * scale;
+    let pad_y = 6 * scale;
+    let bar_h = compute_banner_bar_height(lines.len() as u32, scale);
 
     let mut dst = vec![0u8; (w as usize) * ((h + bar_h) as usize) * 3];
     // Fill banner background dark slate (#0D1117) and 2px cyan bottom separator (#38BDF8)
@@ -441,5 +493,12 @@ mod tests {
             .filter(|&(_, y, p)| y < (decoded.height() - 670) && p[0] > 200 && p[1] > 200)
             .count();
         assert!(bright_px > 200, "expected crisp rendered banner glyphs, got {bright_px}");
+        let (sh, bh) = live_banner_metrics(
+            1600,
+            670,
+            1600,
+            Some("OPEN TASKBAR APPS (LIVE OS): Roblox [ACTIVE] | Antigravity"),
+        );
+        assert_eq!(sh + bh, decoded.height(), "live_banner_metrics must match composed JPEG height exactly");
     }
 }

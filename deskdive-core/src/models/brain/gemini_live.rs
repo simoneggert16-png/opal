@@ -710,6 +710,7 @@ impl Live {
                                         session.scene.observation_id = Some(obs.observation_id);
                                         session.scene.revision = rev;
                                         session.last_banner_sent = banner;
+                                        session.last_frame_limit = Some(1600);
                                         session.last_frame_sent_at = Some(Instant::now());
                                         true
                                     }
@@ -757,6 +758,7 @@ impl Live {
                                 session.scene.observation_id = Some(obs.observation_id);
                                 session.scene.revision = rev;
                                 session.last_banner_sent = banner;
+                                session.last_frame_limit = Some(1600);
                                 session.last_frame_sent_at = Some(Instant::now());
                             }
                             let prompt = format!(
@@ -1271,6 +1273,7 @@ struct Session {
     transcript: String,
     last_user_request: String,
     last_banner_sent: String,
+    last_frame_limit: Option<u32>,
     last_frame_sent_at: Option<Instant>,
 }
 
@@ -1307,6 +1310,7 @@ impl Session {
             };
             if use_live_banner {
                 self.last_banner_sent = banner.clone();
+                self.last_frame_limit = Some(limit);
                 self.last_frame_sent_at = Some(Instant::now());
             }
             self.encoding.push(
@@ -1460,6 +1464,7 @@ impl Session {
                         self.scene.observation_id = Some(obs.observation_id);
                         self.scene.revision = rev;
                         self.last_banner_sent = banner;
+                        self.last_frame_limit = Some(1600);
                         self.last_frame_sent_at = Some(Instant::now());
                     }
                 }
@@ -1659,6 +1664,7 @@ impl Session {
                                 self.scene.observation_id = Some(obs.observation_id);
                                 self.scene.revision = rev;
                                 self.last_banner_sent = banner.clone();
+                                self.last_frame_limit = Some(1600);
                                 self.last_frame_sent_at = Some(Instant::now());
                                 eos_banner = banner;
                             }
@@ -1802,12 +1808,28 @@ impl Session {
             && calls.iter().all(|c| matches!(c["name"].as_str(), Some("highlight_on_screen" | "clear")))
         {
             let mut responses = Vec::new();
-            let (bx, by, bw, bh) = self
-                .latest
-                .as_ref()
-                .or(self.last_observation.as_ref())
-                .map(|(o, _)| (o.bounds.x, o.bounds.y, o.bounds.width as f64, o.bounds.height as f64))
-                .unwrap_or((0, 0, 1920.0, 1080.0));
+            let obs_ref = self.latest.as_ref().or(self.last_observation.as_ref());
+            let (bx, by, bw, bh, frame_w, frame_h) = obs_ref
+                .map(|(o, _)| {
+                    (
+                        o.bounds.x,
+                        o.bounds.y,
+                        o.bounds.width as f64,
+                        o.bounds.height as f64,
+                        o.frame.width(),
+                        o.frame.height(),
+                    )
+                })
+                .unwrap_or((0, 0, 1920.0, 1080.0, 1920, 1080));
+            let (screen_h, bar_h) = media::live_banner_metrics(
+                frame_w,
+                frame_h,
+                self.last_frame_limit.unwrap_or(1600),
+                (!self.last_banner_sent.is_empty()).then_some(self.last_banner_sent.as_str()),
+            );
+            let total_h = f64::from(screen_h.saturating_add(bar_h)).max(1.0);
+            let banner_frac = f64::from(bar_h) / total_h;
+            let screen_frac = (f64::from(screen_h) / total_h).max(0.01);
             for c in calls {
                 let id = c["id"].as_str().unwrap_or_default();
                 let name = c["name"].as_str().unwrap_or_default();
@@ -1845,9 +1867,10 @@ impl Session {
                     });
                 if let Some(vals) = box_vals {
                     let scale = if vals.iter().any(|&v| v > 1.0) { 1000.0 } else { 1.0 };
-                    let y0 = (vals[0] / scale).clamp(0.0, 1.0);
+                    // Unmap vertical coordinates out of jpeg_for_live's prepended OS banner bar -> 0.0 px Y drift!
+                    let y0 = (((vals[0] / scale) - banner_frac) / screen_frac).clamp(0.0, 1.0);
                     let x0 = (vals[1] / scale).clamp(0.0, 1.0);
-                    let y1 = (vals[2] / scale).clamp(0.0, 1.0);
+                    let y1 = (((vals[2] / scale) - banner_frac) / screen_frac).clamp(0.0, 1.0);
                     let x1 = (vals[3] / scale).clamp(0.0, 1.0);
                     let px = bx + (x0.min(x1) * bw).round() as i32;
                     let py = by + (y0.min(y1) * bh).round() as i32;
