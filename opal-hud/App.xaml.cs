@@ -197,6 +197,10 @@ public partial class App : System.Windows.Application
         voiceItem.Click += (_, _) => Dispatcher.Invoke(() => _mainWindow?.ToggleVoiceFromHotkey());
         menu.Items.Add(voiceItem);
 
+        var flowItem = new Forms.ToolStripMenuItem("Flow Dictation (Whisper Flow · Any App)  (Ctrl+Shift+D)");
+        flowItem.Click += (_, _) => Dispatcher.Invoke(() => _mainWindow?.ToggleFlowDictation());
+        menu.Items.Add(flowItem);
+
         var setupItem = new Forms.ToolStripMenuItem("Opal Setup & Preferences...");
         setupItem.Click += (_, _) => Dispatcher.Invoke(ShowSetupWizard);
         menu.Items.Add(setupItem);
@@ -248,6 +252,15 @@ public partial class App : System.Windows.Application
         mouseSideItem.CheckedChanged += (_, _) =>
             Dispatcher.Invoke(() => { if (_mainWindow is not null) _mainWindow.RearSideButtonForVoice = mouseSideItem.Checked; });
         menu.Items.Add(mouseSideItem);
+
+        var mouseFlowItem = new Forms.ToolStripMenuItem("Forward Mouse Button → Flow Dictation (Hold/Tap)")
+        {
+            Checked = _mainWindow?.ForwardSideButtonForFlow ?? true,
+            CheckOnClick = true
+        };
+        mouseFlowItem.CheckedChanged += (_, _) =>
+            Dispatcher.Invoke(() => { if (_mainWindow is not null) _mainWindow.ForwardSideButtonForFlow = mouseFlowItem.Checked; });
+        menu.Items.Add(mouseFlowItem);
 
         var fullscreenItem = new Forms.ToolStripMenuItem("Auto-hide in Fullscreen & Games")
         {

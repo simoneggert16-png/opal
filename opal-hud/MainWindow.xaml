@@ -365,6 +365,45 @@
                                 <Border Width="8" Height="8" CornerRadius="2" Background="#FFFFFFFF"/>
                             </Button>
                         </Grid>
+
+                        <!-- 5. COMPACT OPAL FLOW DICTATION (WHISPER FLOW · TYPE ANYWHERE) -->
+                        <Grid x:Name="CompactFlowView" Visibility="Collapsed" Margin="11,0,6,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <Ellipse x:Name="CompactFlowDot" Width="6" Height="6" Fill="#FF38BDF8" Margin="0,0,7,0" VerticalAlignment="Center"/>
+                                <Border x:Name="FV0" Width="2.6" Height="5" CornerRadius="1.3" Background="#FF7DD3FC" Margin="0,0,2.5,0" VerticalAlignment="Center"/>
+                                <Border x:Name="FV1" Width="2.6" Height="11" CornerRadius="1.3" Background="#FF38BDF8" Margin="0,0,2.5,0" VerticalAlignment="Center"/>
+                                <Border x:Name="FV2" Width="2.6" Height="16" CornerRadius="1.3" Background="#FFFFFFFF" Margin="0,0,2.5,0" VerticalAlignment="Center"/>
+                                <Border x:Name="FV3" Width="2.6" Height="11" CornerRadius="1.3" Background="#FF38BDF8" Margin="0,0,2.5,0" VerticalAlignment="Center"/>
+                                <Border x:Name="FV4" Width="2.6" Height="5" CornerRadius="1.3" Background="#FF7DD3FC" VerticalAlignment="Center"/>
+                            </StackPanel>
+
+                            <TextBlock x:Name="CompactFlowText"
+                                       Grid.Column="1"
+                                       Margin="10,0,8,0"
+                                       Text="Flow · Listening"
+                                       Foreground="#FFFFFFFF"
+                                       FontSize="12.5"
+                                       FontWeight="SemiBold"
+                                       TextTrimming="CharacterEllipsis"
+                                       VerticalAlignment="Center"/>
+
+                            <Button Grid.Column="2"
+                                    Width="26" Height="26"
+                                    Style="{StaticResource GlassCircleButton}"
+                                    Background="#2838BDF8"
+                                    BorderBrush="#667DD3FC"
+                                    ToolTip="Finish &amp; paste dictation (Ctrl+Shift+D · Esc to cancel)"
+                                    Click="OnFlowDictationToggleClick">
+                                <Path Data="M2.5,6.5 L5.2,9.2 L10.5,3.5" Stroke="#FFFFFFFF" StrokeThickness="1.7" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                      Width="11" Height="11" Stretch="Uniform"/>
+                            </Button>
+                        </Grid>
                     </Grid>
 
                     <!-- ==================== EXPANDED LIQUID GLASS CONTROL DECK (FIXED WIDTH: ZERO LAYOUT THRASHING) ==================== -->
@@ -641,18 +680,40 @@
                                     <TextBlock x:Name="LiveReplyText" Text="" Foreground="#F5FFFFFF" FontSize="11.5" LineHeight="16" TextWrapping="Wrap" MaxHeight="96" TextTrimming="CharacterEllipsis"/>
                                 </Border>
 
-                                <!-- Live Vision Controls: Gemini-App-style 1 FPS Live Screen + Webcam Share -->
+                                <!-- Live Controls: Flow Dictation (Whisper Flow) + Live Screen + Webcam -->
                                 <Grid Margin="0,8,0,0">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*"/>
-                                        <ColumnDefinition Width="8"/>
+                                        <ColumnDefinition Width="6"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="6"/>
                                         <ColumnDefinition Width="*"/>
                                     </Grid.ColumnDefinitions>
 
-                                    <Button x:Name="BtnLiveScreenStream"
+                                    <Button x:Name="BtnFlowDictation"
                                             Grid.Column="0"
                                             Height="28"
-                                            Padding="10,0"
+                                            Padding="8,0"
+                                            Style="{StaticResource GlassPillButton}"
+                                            Background="#18FFFFFF"
+                                            BorderBrush="#2EFFFFFF"
+                                            Foreground="#D8FFFFFF"
+                                            ToolTip="Opal Flow Dictation (Ctrl+Shift+D): Speak and type cleanly into any Windows app"
+                                            Click="OnFlowDictationToggleClick">
+                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                            <Ellipse x:Name="FlowDictationDot" Width="5.5" Height="5.5" Fill="#FF38BDF8" Margin="0,0,5,0" VerticalAlignment="Center" Visibility="Collapsed"/>
+                                            <Path Data="M2,7 V9 M5,4 V12 M8,2 V14 M11,5 V11 M14,7 V9"
+                                                  Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                                  StrokeThickness="1.45" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                                  Width="12" Height="11" Stretch="Uniform" Margin="0,0,5,0" VerticalAlignment="Center"/>
+                                            <TextBlock x:Name="FlowDictationLabel" Text="Flow" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                        </StackPanel>
+                                    </Button>
+
+                                    <Button x:Name="BtnLiveScreenStream"
+                                            Grid.Column="2"
+                                            Height="28"
+                                            Padding="8,0"
                                             Style="{StaticResource GlassPillButton}"
                                             Background="#18FFFFFF"
                                             BorderBrush="#2EFFFFFF"
@@ -660,19 +721,19 @@
                                             ToolTip="Echter 1-FPS-Bildschirm-Livestream an Gemini Live (Aus = Smart-Modus mit 0 Idle-Tokens)"
                                             Click="OnLiveScreenStreamToggleClick">
                                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                            <Ellipse x:Name="LiveScreenStreamDot" Width="5.5" Height="5.5" Fill="#FF30D158" Margin="0,0,6,0" VerticalAlignment="Center" Visibility="Collapsed"/>
+                                            <Ellipse x:Name="LiveScreenStreamDot" Width="5.5" Height="5.5" Fill="#FF30D158" Margin="0,0,5,0" VerticalAlignment="Center" Visibility="Collapsed"/>
                                             <Path Data="M1.5,2.5 H12.5 V9.5 H1.5 Z M5,11.5 H9 M7,9.5 V11.5"
                                                   Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
                                                   StrokeThickness="1.35" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
-                                                  Width="13" Height="11" Stretch="Uniform" Margin="0,0,6,0" VerticalAlignment="Center"/>
+                                                  Width="12" Height="10.5" Stretch="Uniform" Margin="0,0,5,0" VerticalAlignment="Center"/>
                                             <TextBlock x:Name="LiveScreenStreamLabel" Text="Live Screen" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center"/>
                                         </StackPanel>
                                     </Button>
 
                                     <Button x:Name="BtnLiveCameraStream"
-                                            Grid.Column="2"
+                                            Grid.Column="4"
                                             Height="28"
-                                            Padding="10,0"
+                                            Padding="8,0"
                                             Style="{StaticResource GlassPillButton}"
                                             Background="#18FFFFFF"
                                             BorderBrush="#2EFFFFFF"
@@ -680,11 +741,11 @@
                                             ToolTip="Windows-Webcam (1 FPS) live mit Gemini teilen (Kamera-LED geht beim Ausschalten sofort aus)"
                                             Click="OnLiveCameraStreamToggleClick">
                                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                            <Ellipse x:Name="LiveCameraStreamDot" Width="5.5" Height="5.5" Fill="#FFFF453A" Margin="0,0,6,0" VerticalAlignment="Center" Visibility="Collapsed"/>
+                                            <Ellipse x:Name="LiveCameraStreamDot" Width="5.5" Height="5.5" Fill="#FFFF453A" Margin="0,0,5,0" VerticalAlignment="Center" Visibility="Collapsed"/>
                                             <Path Data="M1.5,3.5 H9.5 V10.5 H1.5 Z M9.5,5.6 L13,3.8 V10.2 L9.5,8.4 Z"
                                                   Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
                                                   StrokeThickness="1.35" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
-                                                  Width="13" Height="10" Stretch="Uniform" Margin="0,0,6,0" VerticalAlignment="Center"/>
+                                                  Width="12" Height="9.5" Stretch="Uniform" Margin="0,0,5,0" VerticalAlignment="Center"/>
                                             <TextBlock x:Name="LiveCameraStreamLabel" Text="Kamera" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center"/>
                                         </StackPanel>
                                     </Button>

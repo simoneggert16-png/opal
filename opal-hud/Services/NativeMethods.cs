@@ -18,6 +18,7 @@ internal static class NativeMethods
     public const uint MOD_SHIFT = 0x0004;
     public const uint MOD_NOREPEAT = 0x4000;
     public const uint VK_SPACE = 0x20;
+    public const uint VK_D = 0x44;
 
     public const uint MONITOR_DEFAULTTONEAREST = 0x00000002;
     public const uint MONITORINFOF_PRIMARY = 0x00000001;

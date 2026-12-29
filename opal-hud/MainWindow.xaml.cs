@@ -31,11 +31,13 @@ public partial class MainWindow : Window
 {
     private const int HotkeyToggleIsland = 0x5201; // Ctrl + Shift + Space
     private const int HotkeyToggleVoice = 0x5202;  // Ctrl + Alt + Space
+    private const int HotkeyToggleFlow = 0x5203;   // Ctrl + Shift + D (Opal Flow Dictation)
 
     private readonly MediaMonitor _mediaMonitor = new();
     private readonly AntigravityMonitor _agMonitor = new();
     private readonly FullscreenWatcher _fullscreenWatcher = new();
     private readonly OpalBridge _voice = new();
+    private readonly FlowDictationService _flow = new();
     private readonly WebcamService _webcam = new();
     private readonly VirtualScreenService _virtualScreen = new();
     private VirtualScreenWindow? _virtualScreenWin;
@@ -70,6 +72,7 @@ public partial class MainWindow : Window
     private MediaSnapshot _media = MediaMonitor.Empty;
     private AntigravitySnapshot _ag = AntigravityMonitor.Empty;
     private VoiceSnapshot _voiceSnap = new(false, VoicePhase.Stopped, "Opal ready", "Gemini 4 Live · DeskDive Core (@lymvista)", "");
+    private FlowSnapshot _flowSnap = new(FlowPhase.Idle, "Flow ready", "Ctrl+Shift+D · Speak into any Windows app", "", "");
 
     private bool _isExpanded;
     private bool _manualHidden;
@@ -83,7 +86,14 @@ public partial class MainWindow : Window
     private int _backdropBusy;
     private volatile bool _autoHideOnFullscreen = true;
     private volatile bool _rearSideButtonForVoice = true;
+    private volatile bool _forwardSideButtonForFlow = !IsStandaloneVoiceFlowRunning();
     private IdlePillStyle _idleStyle = LoadPersistedIdleStyle();
+
+    private static bool IsStandaloneVoiceFlowRunning()
+    {
+        try { return Process.GetProcessesByName("MXVoiceFlow").Length > 0; }
+        catch { return false; }
+    }
     private bool _autoHideIdleHoverPeek;
     private string _lastIdleVitalsText = string.Empty;
 
@@ -154,6 +164,12 @@ public partial class MainWindow : Window
         set => _rearSideButtonForVoice = value;
     }
 
+    public bool ForwardSideButtonForFlow
+    {
+        get => _forwardSideButtonForFlow;
+        set => _forwardSideButtonForFlow = value;
+    }
+
     private SpringValue _widthSpring = new(100);
     private SpringValue _heightSpring = new(30);
     private SpringValue _radiusSpring = new(15);
@@ -178,6 +194,21 @@ public partial class MainWindow : Window
             });
         };
         _webcam.StreamJpegReady += b64 => _voice.SendCameraFrame(b64);
+
+        _flow.StateChanged += snap =>
+        {
+            Dispatcher.BeginInvoke(DispatcherPriority.Send, () =>
+            {
+                _flowSnap = snap;
+                if (snap.Phase != FlowPhase.Idle)
+                {
+                    _manualHidden = false;
+                    EnsureTopmostNoActivate();
+                }
+                ApplyStateToUi();
+                RecomputeTargets();
+            });
+        };
 
         _hoverExpandTimer = new DispatcherTimer(DispatcherPriority.Send) { Interval = TimeSpan.FromMilliseconds(12) };
         _hoverExpandTimer.Tick += (_, _) =>
@@ -248,11 +279,17 @@ public partial class MainWindow : Window
         {
             NativeMethods.RegisterHotKey(_hwnd, HotkeyToggleIsland, NativeMethods.MOD_CONTROL | NativeMethods.MOD_SHIFT | NativeMethods.MOD_NOREPEAT, NativeMethods.VK_SPACE);
             NativeMethods.RegisterHotKey(_hwnd, HotkeyToggleVoice, NativeMethods.MOD_CONTROL | NativeMethods.MOD_ALT | NativeMethods.MOD_NOREPEAT, NativeMethods.VK_SPACE);
+            NativeMethods.RegisterHotKey(_hwnd, HotkeyToggleFlow, NativeMethods.MOD_CONTROL | NativeMethods.MOD_SHIFT | NativeMethods.MOD_NOREPEAT, NativeMethods.VK_D);
 
             _mouseHook = new MouseButtonHook(
                 Dispatcher,
                 shouldIntercept: () => RearSideButtonForVoice && !(AutoHideOnFullscreen && _fullscreenHidden),
-                onRearSideButtonTap: ToggleVoiceFromHotkey);
+                onRearSideButtonTap: ToggleVoiceFromHotkey,
+                shouldInterceptForwardForFlow: () => ForwardSideButtonForFlow && !(AutoHideOnFullscreen && _fullscreenHidden) && !IsStandaloneVoiceFlowRunning(),
+                onForwardFlowDown: () => _flow.OnHybridButtonDown(),
+                onForwardFlowUp: () => _flow.OnHybridButtonUp(),
+                isFlowRecording: () => _flow.IsRecording,
+                onEscapeCancelFlow: () => _flow.Cancel());
             _mouseHook.Install();
         }
     }
@@ -534,6 +571,7 @@ public partial class MainWindow : Window
             int id = wParam.ToInt32();
             if (id == HotkeyToggleIsland) { ToggleManualVisibility(); handled = true; }
             else if (id == HotkeyToggleVoice) { ToggleVoiceFromHotkey(); handled = true; }
+            else if (id == HotkeyToggleFlow) { ToggleFlowDictation(); handled = true; }
         }
         return IntPtr.Zero;
     }
@@ -577,6 +615,14 @@ public partial class MainWindow : Window
         RecomputeTargets();
     }
 
+    public void ToggleFlowDictation()
+    {
+        if (_showcaseMode) return;
+        _manualHidden = false;
+        EnsureTopmostNoActivate();
+        _flow.ToggleDictation();
+    }
+
     public void ShutdownCleanly()
     {
         if (_renderLoopActive)
@@ -595,11 +641,13 @@ public partial class MainWindow : Window
         {
             NativeMethods.UnregisterHotKey(_hwnd, HotkeyToggleIsland);
             NativeMethods.UnregisterHotKey(_hwnd, HotkeyToggleVoice);
+            NativeMethods.UnregisterHotKey(_hwnd, HotkeyToggleFlow);
         }
         _hwndSource?.RemoveHook(WndProc);
         _mouseHook?.Dispose(); _mouseHook = null;
         _agMonitor.Dispose();
         _webcam.Dispose();
+        _flow.Dispose();
         _voice.Dispose();
         _virtualScreenWin?.Close();
         _virtualScreen.Dispose();
@@ -614,6 +662,7 @@ public partial class MainWindow : Window
             && !_isExpanded
             && !_autoHideIdleHoverPeek
             && !_voiceSnap.IsRunning
+            && _flowSnap.Phase == FlowPhase.Idle
             && !HasActiveAntigravity
             && !HasAnyMedia)
         {
@@ -639,6 +688,7 @@ public partial class MainWindow : Window
                 if (cmd.Length == 0) continue;
                 if (cmd.Equals("!start", StringComparison.OrdinalIgnoreCase)) { _voice.Start(); _manualHidden = false; }
                 else if (cmd.Equals("!stop", StringComparison.OrdinalIgnoreCase)) { _voice.Stop(); }
+                else if (cmd.Equals("!flow", StringComparison.OrdinalIgnoreCase)) { ToggleFlowDictation(); }
                 else if (cmd.Equals("!mute", StringComparison.OrdinalIgnoreCase)) { _voice.SetMuted(true); }
                 else if (cmd.Equals("!unmute", StringComparison.OrdinalIgnoreCase)) { _voice.SetMuted(false); }
                 else if (cmd.StartsWith("!expand", StringComparison.OrdinalIgnoreCase))
@@ -868,29 +918,44 @@ public partial class MainWindow : Window
         }
     }
 
+    private bool HasActiveFlow => _flowSnap.Phase != FlowPhase.Idle;
     private bool HasActiveAntigravity => _ag.Phase == AntigravityPhase.Working || _ag.Phase == AntigravityPhase.Done;
     private bool HasActiveMedia => _media.HasSession && _media.IsPlaying;
     private bool HasAnyMedia => _media.HasSession;
-    private bool ShowDualSplit => !_isExpanded && (_voiceSnap.IsRunning || HasActiveAntigravity) && HasActiveMedia;
+    private bool ShowDualSplit => !_isExpanded && (_voiceSnap.IsRunning || HasActiveFlow || HasActiveAntigravity) && HasActiveMedia;
 
     private void ApplyStateToUi()
     {
-        bool showVoiceCompact = _voiceSnap.IsRunning;
-        bool showAgCompact = !showVoiceCompact && HasActiveAntigravity;
-        bool showMediaCompact = !showVoiceCompact && !showAgCompact && HasAnyMedia;
-        bool showIdleCompact = !showVoiceCompact && !showAgCompact && !showMediaCompact;
+        bool showFlowCompact = HasActiveFlow;
+        bool showVoiceCompact = !showFlowCompact && _voiceSnap.IsRunning;
+        bool showAgCompact = !showFlowCompact && !showVoiceCompact && HasActiveAntigravity;
+        bool showMediaCompact = !showFlowCompact && !showVoiceCompact && !showAgCompact && HasAnyMedia;
+        bool showIdleCompact = !showFlowCompact && !showVoiceCompact && !showAgCompact && !showMediaCompact;
 
-        string morphKey = $"{_isExpanded}|{showVoiceCompact}|{showAgCompact}|{showMediaCompact}|{ShowDualSplit}";
+        string morphKey = $"{_isExpanded}|{showFlowCompact}|{showVoiceCompact}|{showAgCompact}|{showMediaCompact}|{ShowDualSplit}";
         if (morphKey != _lastMorphKey)
         {
             _lastMorphKey = morphKey;
             _sheenTriggerSec = _animClock.Elapsed.TotalSeconds;
         }
 
+        CompactFlowView.Visibility = showFlowCompact ? Visibility.Visible : Visibility.Collapsed;
         CompactVoiceView.Visibility = showVoiceCompact ? Visibility.Visible : Visibility.Collapsed;
         CompactAgView.Visibility = showAgCompact ? Visibility.Visible : Visibility.Collapsed;
         CompactMediaView.Visibility = showMediaCompact ? Visibility.Visible : Visibility.Collapsed;
         CompactIdleView.Visibility = showIdleCompact ? Visibility.Visible : Visibility.Collapsed;
+
+        if (showFlowCompact)
+        {
+            CompactFlowText.Text = _flowSnap.StatusText;
+            CompactFlowDot.Fill = _flowSnap.Phase switch
+            {
+                FlowPhase.Pasted => BrushGreen,
+                FlowPhase.Error => BrushRed,
+                FlowPhase.Processing => BrushAmber,
+                _ => Freeze(Color.FromRgb(56, 189, 248))
+            };
+        }
 
         // Configure zero-self-glaze idle capsule content according to user's selected IdlePillStyle
         if (showIdleCompact)
@@ -922,7 +987,9 @@ public partial class MainWindow : Window
             }
         }
 
-        HeaderModeText.Text = _voiceSnap.IsRunning
+        HeaderModeText.Text = HasActiveFlow
+            ? $"Flow · {_flowSnap.Phase}"
+            : _voiceSnap.IsRunning
             ? (_voice.IsMuted ? "Muted" : _voiceSnap.Phase.ToString())
             : HasActiveAntigravity
                 ? (_ag.Phase == AntigravityPhase.Done ? "Done" : "Working")
@@ -1078,7 +1145,8 @@ public partial class MainWindow : Window
         else
         {
             _expandBlendSpring.Target = 0.0;
-            if (_voiceSnap.IsRunning) { _widthSpring.Target = 364.0; _heightSpring.Target = 38.0; _radiusSpring.Target = 19.0; }
+            if (HasActiveFlow) { _widthSpring.Target = 352.0; _heightSpring.Target = 38.0; _radiusSpring.Target = 19.0; }
+            else if (_voiceSnap.IsRunning) { _widthSpring.Target = 364.0; _heightSpring.Target = 38.0; _radiusSpring.Target = 19.0; }
             else if (HasActiveAntigravity) { _widthSpring.Target = 316.0; _heightSpring.Target = 38.0; _radiusSpring.Target = 19.0; }
             else if (HasAnyMedia) { _widthSpring.Target = 294.0; _heightSpring.Target = 38.0; _radiusSpring.Target = 19.0; }
             else
@@ -1108,6 +1176,7 @@ public partial class MainWindow : Window
     private bool NeedsContinuousSubAnim() =>
         !IsCurrentlyHidden() &&
         ((HasAnyMedia && _media.IsPlaying) ||
+         HasActiveFlow ||
          (_voiceSnap.IsRunning && !(_voice.IsMuted && _voiceSnap.Phase is not (VoicePhase.Executing or VoicePhase.Agent or VoicePhase.Speaking))) ||
          _ag.Phase == AntigravityPhase.Working);
 
@@ -1298,6 +1367,30 @@ public partial class MainWindow : Window
 
     private void AnimateVoiceWave(double t)
     {
+        if (HasActiveFlow)
+        {
+            if (_flowSnap.Phase == FlowPhase.Listening)
+            {
+                var bars = _flow.GetLiveBarsCopy();
+                FV0.Height = 4.0 + Math.Max(bars[1] * 14.0, 2.0 + 3.0 * (0.5 + 0.5 * Math.Sin(t * 9.0)));
+                FV1.Height = 5.0 + Math.Max(bars[2] * 16.0, 3.0 + 4.0 * (0.5 + 0.5 * Math.Sin(t * 10.5 + 1.0)));
+                FV2.Height = 6.0 + Math.Max(bars[3] * 17.0, 4.0 + 5.0 * (0.5 + 0.5 * Math.Sin(t * 8.5 + 2.0)));
+                FV3.Height = 5.0 + Math.Max(bars[4] * 16.0, 3.0 + 4.0 * (0.5 + 0.5 * Math.Sin(t * 11.2 + 3.0)));
+                FV4.Height = 4.0 + Math.Max(bars[5] * 14.0, 2.0 + 3.0 * (0.5 + 0.5 * Math.Sin(t * 9.6 + 4.0)));
+            }
+            else if (_flowSnap.Phase == FlowPhase.Processing)
+            {
+                FV0.Height = 5.0 + 6.0 * (0.5 + 0.5 * Math.Sin(t * 12.0 + 0.0));
+                FV1.Height = 5.0 + 8.0 * (0.5 + 0.5 * Math.Sin(t * 12.0 + 0.9));
+                FV2.Height = 5.0 + 9.0 * (0.5 + 0.5 * Math.Sin(t * 12.0 + 1.8));
+                FV3.Height = 5.0 + 8.0 * (0.5 + 0.5 * Math.Sin(t * 12.0 + 2.7));
+                FV4.Height = 5.0 + 6.0 * (0.5 + 0.5 * Math.Sin(t * 12.0 + 3.6));
+            }
+            else
+            {
+                FV0.Height = FV1.Height = FV2.Height = FV3.Height = FV4.Height = 5.0;
+            }
+        }
         if (!_voiceSnap.IsRunning) { ESV0.Height = 5; ESV1.Height = 10; ESV2.Height = 13; ESV3.Height = 7; return; }
         bool busy = _voiceSnap.Phase is VoicePhase.Executing or VoicePhase.Agent or VoicePhase.Speaking;
         bool mutedIdle = _voice.IsMuted && !busy;
@@ -1464,6 +1557,22 @@ public partial class MainWindow : Window
             CompactLiveMediaDot.Fill = liveCam ? BrushRed : (muted ? BrushAmber : BrushGreen);
         }
 
+        if (BtnFlowDictation is not null)
+        {
+            bool flowOn = HasActiveFlow;
+            BtnFlowDictation.Background = flowOn ? Freeze(Color.FromArgb(52, 56, 189, 248)) : Freeze(Color.FromArgb(24, 255, 255, 255));
+            BtnFlowDictation.BorderBrush = flowOn ? Freeze(Color.FromArgb(145, 125, 211, 252)) : Freeze(Color.FromArgb(46, 255, 255, 255));
+            BtnFlowDictation.Foreground = flowOn ? BrushPureWhite : BrushMutedLight;
+            FlowDictationDot.Visibility = flowOn ? Visibility.Visible : Visibility.Collapsed;
+            FlowDictationLabel.Text = _flowSnap.Phase switch
+            {
+                FlowPhase.Listening => "Listening",
+                FlowPhase.Processing => "Polishing",
+                FlowPhase.Pasted => "Pasted ✓",
+                _ => "Flow"
+            };
+        }
+
         if (BtnLiveScreenStream is not null)
         {
             BtnLiveScreenStream.Background = liveScreen ? Freeze(Color.FromArgb(46, 48, 209, 88)) : Freeze(Color.FromArgb(24, 255, 255, 255));
@@ -1517,6 +1626,13 @@ public partial class MainWindow : Window
         _voiceSnap = _voice.Poll();
         ApplyStateToUi();
         RecomputeTargets();
+    }
+
+    private void OnFlowDictationToggleClick(object sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        if (_showcaseMode) return;
+        ToggleFlowDictation();
     }
 
     private void OnLiveScreenStreamToggleClick(object sender, RoutedEventArgs e)

@@ -20,12 +20,14 @@ public sealed class MouseButtonHook : IDisposable
     private const int WM_XBUTTONDOWN = 0x020B;
     private const int WM_XBUTTONUP = 0x020C;
     private const ushort XBUTTON1 = 0x0001;
+    private const ushort XBUTTON2 = 0x0002;
 
     private const int WM_KEYDOWN = 0x0100;
     private const int WM_KEYUP = 0x0101;
     private const int WM_SYSKEYDOWN = 0x0104;
     private const int WM_SYSKEYUP = 0x0105;
     private const uint VK_BROWSER_BACK = 0xA6;
+    private const uint VK_ESCAPE = 0x1B;
 
     private static readonly IntPtr DeskDiveMarker = new(0x4444_5645);
 
@@ -98,6 +100,11 @@ public sealed class MouseButtonHook : IDisposable
     private readonly Dispatcher _dispatcher;
     private readonly Func<bool> _shouldIntercept;
     private readonly Action _onRearSideButtonTap;
+    private readonly Func<bool>? _shouldInterceptForwardForFlow;
+    private readonly Action? _onForwardFlowDown;
+    private readonly Action? _onForwardFlowUp;
+    private readonly Func<bool>? _isFlowRecording;
+    private readonly Action? _onEscapeCancelFlow;
     private readonly LowLevelProc _mouseProc;
     private readonly LowLevelProc _kbdProc;
     private readonly Stopwatch _debounceClock = Stopwatch.StartNew();
@@ -108,14 +115,28 @@ public sealed class MouseButtonHook : IDisposable
     private IntPtr _kbdHookId = IntPtr.Zero;
     private long _lastTapMs = -1000;
     private bool _swallowNextMouseUp;
+    private bool _swallowNextForwardUp;
     private bool _swallowNextKeyUp;
     private int _disposed;
 
-    public MouseButtonHook(Dispatcher dispatcher, Func<bool> shouldIntercept, Action onRearSideButtonTap)
+    public MouseButtonHook(
+        Dispatcher dispatcher,
+        Func<bool> shouldIntercept,
+        Action onRearSideButtonTap,
+        Func<bool>? shouldInterceptForwardForFlow = null,
+        Action? onForwardFlowDown = null,
+        Action? onForwardFlowUp = null,
+        Func<bool>? isFlowRecording = null,
+        Action? onEscapeCancelFlow = null)
     {
         _dispatcher = dispatcher;
         _shouldIntercept = shouldIntercept;
         _onRearSideButtonTap = onRearSideButtonTap;
+        _shouldInterceptForwardForFlow = shouldInterceptForwardForFlow;
+        _onForwardFlowDown = onForwardFlowDown;
+        _onForwardFlowUp = onForwardFlowUp;
+        _isFlowRecording = isFlowRecording;
+        _onEscapeCancelFlow = onEscapeCancelFlow;
         _mouseProc = MouseHookCallback;
         _kbdProc = KeyboardHookCallback;
     }
@@ -216,6 +237,22 @@ public sealed class MouseButtonHook : IDisposable
                         return new IntPtr(1);
                     }
                 }
+                else if (info.dwExtraInfo != DeskDiveMarker && xButton == XBUTTON2 && _onForwardFlowDown is not null)
+                {
+                    if (msg == WM_XBUTTONDOWN && (_shouldInterceptForwardForFlow?.Invoke() ?? false))
+                    {
+                        _swallowNextForwardUp = true;
+                        _ = _dispatcher.BeginInvoke(_onForwardFlowDown, DispatcherPriority.Send);
+                        return new IntPtr(1);
+                    }
+                    if (msg == WM_XBUTTONUP && _swallowNextForwardUp)
+                    {
+                        _swallowNextForwardUp = false;
+                        if (_onForwardFlowUp is not null)
+                            _ = _dispatcher.BeginInvoke(_onForwardFlowUp, DispatcherPriority.Send);
+                        return new IntPtr(1);
+                    }
+                }
             }
         }
         return CallNextHookEx(_mouseHookId, nCode, wParam, lParam);
@@ -229,9 +266,14 @@ public sealed class MouseButtonHook : IDisposable
             if (msg == WM_KEYDOWN || msg == WM_KEYUP || msg == WM_SYSKEYDOWN || msg == WM_SYSKEYUP)
             {
                 var info = Marshal.PtrToStructure<KBDLLHOOKSTRUCT>(lParam);
+                bool isDown = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
+                if (isDown && info.vkCode == VK_ESCAPE && (_isFlowRecording?.Invoke() ?? false) && _onEscapeCancelFlow is not null)
+                {
+                    _ = _dispatcher.BeginInvoke(_onEscapeCancelFlow, DispatcherPriority.Send);
+                    return new IntPtr(1);
+                }
                 if (info.dwExtraInfo != DeskDiveMarker && info.vkCode == VK_BROWSER_BACK)
                 {
-                    bool isDown = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
                     if (isDown && _shouldIntercept())
                     {
                         _swallowNextKeyUp = true;
