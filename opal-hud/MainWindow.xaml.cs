@@ -18,6 +18,15 @@ using Size = System.Windows.Size;
 
 namespace Opal;
 
+public enum IdlePillStyle
+{
+    Minimal,
+    Blank,
+    Vitals,
+    Clock,
+    AutoHide
+}
+
 public partial class MainWindow : Window
 {
     private const int HotkeyToggleIsland = 0x5201; // Ctrl + Shift + Space
@@ -74,6 +83,53 @@ public partial class MainWindow : Window
     private int _backdropBusy;
     private volatile bool _autoHideOnFullscreen = true;
     private volatile bool _rearSideButtonForVoice = true;
+    private IdlePillStyle _idleStyle = LoadPersistedIdleStyle();
+    private bool _autoHideIdleHoverPeek;
+    private string _lastIdleVitalsText = string.Empty;
+
+    private static string HudPrefsPath => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Opal", "hud_prefs.json");
+
+    public static IdlePillStyle LoadPersistedIdleStyle()
+    {
+        try
+        {
+            if (File.Exists(HudPrefsPath))
+            {
+                string raw = File.ReadAllText(HudPrefsPath);
+                using var doc = System.Text.Json.JsonDocument.Parse(raw);
+                if (doc.RootElement.TryGetProperty("idle_style", out var el) &&
+                    Enum.TryParse<IdlePillStyle>(el.GetString(), ignoreCase: true, out var parsed))
+                {
+                    return parsed;
+                }
+            }
+        }
+        catch { }
+        return IdlePillStyle.Minimal;
+    }
+
+    private static void SavePersistedIdleStyle(IdlePillStyle style)
+    {
+        try
+        {
+            string? dir = Path.GetDirectoryName(HudPrefsPath);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            File.WriteAllText(HudPrefsPath, $"{{\"idle_style\":\"{style}\"}}");
+        }
+        catch { }
+    }
+
+    public IdlePillStyle IdleStyle => _idleStyle;
+
+    public void SetIdleStyle(IdlePillStyle style)
+    {
+        _idleStyle = style;
+        _autoHideIdleHoverPeek = false;
+        SavePersistedIdleStyle(style);
+        ApplyStateToUi();
+        RecomputeTargets();
+    }
 
     private static readonly SolidColorBrush BrushGreen = Freeze(Color.FromRgb(48, 209, 88));
     private static readonly SolidColorBrush BrushAmber = Freeze(Color.FromArgb(230, 255, 159, 10));
@@ -98,9 +154,9 @@ public partial class MainWindow : Window
         set => _rearSideButtonForVoice = value;
     }
 
-    private SpringValue _widthSpring = new(172);
-    private SpringValue _heightSpring = new(38);
-    private SpringValue _radiusSpring = new(19);
+    private SpringValue _widthSpring = new(100);
+    private SpringValue _heightSpring = new(30);
+    private SpringValue _radiusSpring = new(15);
     private SpringValue _slideYSpring = new(0);
     private SpringValue _opacitySpring = new(1);
     private SpringValue _splitSpring = new(0);
@@ -550,7 +606,21 @@ public partial class MainWindow : Window
         _backdropSampler.Dispose();
     }
 
-    private bool IsCurrentlyHidden() => _manualHidden || (AutoHideOnFullscreen && _fullscreenHidden && !_fullscreenOverridePeek);
+    private bool IsCurrentlyHidden()
+    {
+        if (_manualHidden) return true;
+        if (AutoHideOnFullscreen && _fullscreenHidden && !_fullscreenOverridePeek) return true;
+        if (_idleStyle == IdlePillStyle.AutoHide
+            && !_isExpanded
+            && !_autoHideIdleHoverPeek
+            && !_voiceSnap.IsRunning
+            && !HasActiveAntigravity
+            && !HasAnyMedia)
+        {
+            return true;
+        }
+        return false;
+    }
 
     // ==================== LOCAL COMMAND INBOX ====================
     // Lets local tools (Antigravity, scripts, CLI agents) prompt Opal without opening any window:
@@ -747,10 +817,37 @@ public partial class MainWindow : Window
     private void UpdateClockTexts()
     {
         string now = DateTime.Now.ToString("HH:mm");
-        if (now == _lastClockText) return;
-        _lastClockText = now;
-        IdleClockText.Text = now;
-        HeaderClockText.Text = now;
+        if (now != _lastClockText)
+        {
+            _lastClockText = now;
+            HeaderClockText.Text = now;
+            if (_idleStyle == IdlePillStyle.Clock) IdleInfoText.Text = now;
+        }
+        if (_idleStyle == IdlePillStyle.Vitals)
+        {
+            string vitals = ReadBatteryCompactText();
+            if (vitals != _lastIdleVitalsText)
+            {
+                _lastIdleVitalsText = vitals;
+                IdleInfoText.Text = vitals;
+            }
+        }
+    }
+
+    private static string ReadBatteryCompactText()
+    {
+        try
+        {
+            var ps = System.Windows.Forms.SystemInformation.PowerStatus;
+            int pct = (int)Math.Round(Math.Clamp(ps.BatteryLifePercent, 0f, 1f) * 100.0);
+            if (ps.BatteryChargeStatus != System.Windows.Forms.BatteryChargeStatus.NoSystemBattery && pct > 0)
+            {
+                bool charging = ps.PowerLineStatus == System.Windows.Forms.PowerLineStatus.Online;
+                return charging ? $"⚡ {pct}%" : $"{pct}%";
+            }
+        }
+        catch { }
+        return DateTime.Now.ToString("HH:mm");
     }
 
     private void SetExpanded(bool expanded)
@@ -794,6 +891,46 @@ public partial class MainWindow : Window
         CompactAgView.Visibility = showAgCompact ? Visibility.Visible : Visibility.Collapsed;
         CompactMediaView.Visibility = showMediaCompact ? Visibility.Visible : Visibility.Collapsed;
         CompactIdleView.Visibility = showIdleCompact ? Visibility.Visible : Visibility.Collapsed;
+
+        // Configure zero-self-glaze idle capsule content according to user's selected IdlePillStyle
+        if (showIdleCompact)
+        {
+            switch (_idleStyle)
+            {
+                case IdlePillStyle.Blank:
+                    IdlePulseDot.Visibility = Visibility.Collapsed;
+                    IdleInfoText.Visibility = Visibility.Collapsed;
+                    IdleMicBtn.Visibility = Visibility.Collapsed;
+                    break;
+                case IdlePillStyle.Vitals:
+                    IdlePulseDot.Visibility = Visibility.Visible;
+                    IdleInfoText.Text = ReadBatteryCompactText();
+                    IdleInfoText.Visibility = Visibility.Visible;
+                    IdleMicBtn.Visibility = Visibility.Visible;
+                    break;
+                case IdlePillStyle.Clock:
+                    IdlePulseDot.Visibility = Visibility.Collapsed;
+                    IdleInfoText.Text = DateTime.Now.ToString("HH:mm");
+                    IdleInfoText.Visibility = Visibility.Visible;
+                    IdleMicBtn.Visibility = Visibility.Visible;
+                    break;
+                default: // Minimal & AutoHide
+                    IdlePulseDot.Visibility = Visibility.Visible;
+                    IdleInfoText.Visibility = Visibility.Collapsed;
+                    IdleMicBtn.Visibility = Visibility.Visible;
+                    break;
+            }
+        }
+
+        HeaderModeText.Text = _voiceSnap.IsRunning
+            ? (_voice.IsMuted ? "Muted" : _voiceSnap.Phase.ToString())
+            : HasActiveAntigravity
+                ? (_ag.Phase == AntigravityPhase.Done ? "Done" : "Working")
+                : HasActiveMedia
+                    ? "Playing"
+                    : "Ready";
+
+        RefreshIdleStyleButtons();
 
         if (HasAnyMedia)
         {
@@ -944,7 +1081,16 @@ public partial class MainWindow : Window
             if (_voiceSnap.IsRunning) { _widthSpring.Target = 364.0; _heightSpring.Target = 38.0; _radiusSpring.Target = 19.0; }
             else if (HasActiveAntigravity) { _widthSpring.Target = 316.0; _heightSpring.Target = 38.0; _radiusSpring.Target = 19.0; }
             else if (HasAnyMedia) { _widthSpring.Target = 294.0; _heightSpring.Target = 38.0; _radiusSpring.Target = 19.0; }
-            else { _widthSpring.Target = 172.0; _heightSpring.Target = 38.0; _radiusSpring.Target = 19.0; }
+            else
+            {
+                (_widthSpring.Target, _heightSpring.Target, _radiusSpring.Target) = _idleStyle switch
+                {
+                    IdlePillStyle.Blank => (88.0, 26.0, 13.0),
+                    IdlePillStyle.Vitals => (124.0, 30.0, 15.0),
+                    IdlePillStyle.Clock => (108.0, 30.0, 15.0),
+                    _ => (96.0, 30.0, 15.0), // Minimal / AutoHide: sleek Apple sleeping notch!
+                };
+            }
             _splitSpring.Target = ShowDualSplit ? 1.0 : 0.0;
         }
         EnsureRenderLoopActive();
@@ -1211,6 +1357,37 @@ public partial class MainWindow : Window
     {
         if (ts < TimeSpan.Zero) ts = TimeSpan.Zero;
         return ts.TotalHours >= 1.0 ? $"{(int)ts.TotalHours}:{ts.Minutes:D2}:{ts.Seconds:D2}" : $"{(int)ts.TotalMinutes}:{ts.Seconds:D2}";
+    }
+
+    private void OnIdleStyleClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is System.Windows.Controls.Button btn && btn.Tag is string tag &&
+            Enum.TryParse<IdlePillStyle>(tag, ignoreCase: true, out var style))
+        {
+            SetIdleStyle(style);
+        }
+    }
+
+    private void RefreshIdleStyleButtons()
+    {
+        var activeBg = Freeze(Color.FromArgb(46, 255, 255, 255));
+        var activeBorder = Freeze(Color.FromArgb(88, 255, 255, 255));
+        var idleBorder = Freeze(Color.FromArgb(28, 255, 255, 255));
+        (System.Windows.Controls.Button btn, IdlePillStyle st)[] buttons =
+        {
+            (BtnIdleMinimal, IdlePillStyle.Minimal),
+            (BtnIdleBlank, IdlePillStyle.Blank),
+            (BtnIdleVitals, IdlePillStyle.Vitals),
+            (BtnIdleClock, IdlePillStyle.Clock),
+            (BtnIdleAutoHide, IdlePillStyle.AutoHide)
+        };
+        foreach (var (btn, st) in buttons)
+        {
+            bool active = _idleStyle == st;
+            btn.Background = active ? activeBg : Brushes.Transparent;
+            btn.BorderBrush = active ? activeBorder : idleBorder;
+            btn.Foreground = active ? BrushPureWhite : BrushMutedMid;
+        }
     }
 
     private void OnIslandMouseEnter(object sender, MouseEventArgs e)
@@ -1665,7 +1842,6 @@ public partial class MainWindow : Window
                 win._isExpanded = true;
             }
 
-            win.IdleClockText.Text = "22:30";
             win.HeaderClockText.Text = "22:30";
             win.ApplyStateToUi();
             win.RecomputeTargets();

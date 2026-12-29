@@ -214,6 +214,30 @@ public partial class App : System.Windows.Application
         peekVScreenItem.Click += (_, _) => Dispatcher.Invoke(() => _mainWindow?.ToggleVirtualScreenPreview());
         menu.Items.Add(peekVScreenItem);
 
+        var idleStyleMenu = new Forms.ToolStripMenuItem("Idle Pill Style");
+        var currentIdle = Opal.MainWindow.LoadPersistedIdleStyle();
+        var styleEntries = new (string label, IdlePillStyle style)[]
+        {
+            ("Minimal Pill (Default · Clean)", IdlePillStyle.Minimal),
+            ("Pure Blank Notch (Zero Icons)", IdlePillStyle.Blank),
+            ("Battery / Power Vitals", IdlePillStyle.Vitals),
+            ("Clock Only", IdlePillStyle.Clock),
+            ("Auto-Hide When Idle", IdlePillStyle.AutoHide)
+        };
+        var styleItems = new List<(Forms.ToolStripMenuItem item, IdlePillStyle style)>();
+        foreach (var (label, st) in styleEntries)
+        {
+            var mi = new Forms.ToolStripMenuItem(label) { Checked = currentIdle == st };
+            mi.Click += (_, _) => Dispatcher.Invoke(() =>
+            {
+                _mainWindow?.SetIdleStyle(st);
+                foreach (var (other, ost) in styleItems) other.Checked = ost == st;
+            });
+            styleItems.Add((mi, st));
+            idleStyleMenu.DropDownItems.Add(mi);
+        }
+        menu.Items.Add(idleStyleMenu);
+
         menu.Items.Add(new Forms.ToolStripSeparator());
 
         var mouseSideItem = new Forms.ToolStripMenuItem("Rear Mouse Button → Opal Voice (1-Tap)")
