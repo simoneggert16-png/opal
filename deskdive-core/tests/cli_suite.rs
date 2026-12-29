@@ -59,9 +59,18 @@ fn printed_mcp_config_preserves_headless_without_starting_a_session() {
     );
     assert!(output.stderr.is_empty());
     let config: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let expected_bin = {
+        let p = std::fs::canonicalize(BIN).unwrap();
+        let s = p.to_string_lossy();
+        if let Some(rest) = s.strip_prefix(r"\\?\") && !rest.starts_with("UNC\\") {
+            std::path::PathBuf::from(rest)
+        } else {
+            p
+        }
+    };
     assert_eq!(
         config["mcp"]["servers"]["deskdive"]["command"],
-        serde_json::json!([std::fs::canonicalize(BIN).unwrap(), "mcp", "--headless"])
+        serde_json::json!([expected_bin, "mcp", "--headless"])
     );
 }
 
@@ -87,10 +96,19 @@ fn mcp_config_preserves_arguments_and_never_opens_the_host() {
     assert_eq!(output.status.code(), Some(0));
     assert!(output.stderr.is_empty());
     let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let expected_exe = {
+        let p = exe.canonicalize().unwrap();
+        let s = p.to_string_lossy();
+        if let Some(rest) = s.strip_prefix(r"\\?\") && !rest.starts_with("UNC\\") {
+            std::path::PathBuf::from(rest)
+        } else {
+            p
+        }
+    };
     assert_eq!(
         result,
         serde_json::json!({"mcp":{"servers":{"deskdive":{
-            "type":"local","command":[exe.canonicalize().unwrap(), "mcp", "--config", config]
+            "type":"local","command":[expected_exe, "mcp", "--config", config]
         }}}})
     );
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);

@@ -25,11 +25,14 @@ public sealed record AntigravitySnapshot(
 
 public sealed class AntigravityMonitor : IDisposable
 {
+    private static readonly int[] TailWindowSizes = { 96 * 1024, 512 * 1024, 2 * 1024 * 1024 };
+
     private readonly string _brainRoot;
     private readonly ConcurrentDictionary<string, byte> _ignoredConversationIds = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, DateTime> _hotConversations = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _pollGate = new();
     private FileSystemWatcher? _watcher;
+    private bool _disposed;
 
     private DateTime _lastFullSweepUtc = DateTime.MinValue;
     private string? _cachedKey;
@@ -42,11 +45,15 @@ public sealed class AntigravityMonitor : IDisposable
     {
         string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         _brainRoot = Path.Combine(home, ".gemini", "antigravity", "brain");
-        TryStartWatcher();
+        lock (_pollGate)
+        {
+            TryStartWatcherUnlocked();
+        }
     }
 
-    private void TryStartWatcher()
+    private void TryStartWatcherUnlocked()
     {
+        if (_disposed || _watcher is not null) return;
         try
         {
             if (!Directory.Exists(_brainRoot)) return;
@@ -60,11 +67,30 @@ public sealed class AntigravityMonitor : IDisposable
             w.Changed += onTouch;
             w.Created += onTouch;
             w.Renamed += (_, e) => RecordHotTranscriptPath(e.FullPath);
-            w.Error += (_, _) => _lastFullSweepUtc = DateTime.MinValue;
+            w.Error += (_, _) =>
+            {
+                lock (_pollGate)
+                {
+                    _lastFullSweepUtc = DateTime.MinValue;
+                    DisposeWatcherUnlocked();
+                }
+            };
             w.EnableRaisingEvents = true;
             _watcher = w;
         }
         catch { }
+    }
+
+    private void DisposeWatcherUnlocked()
+    {
+        if (_watcher is null) return;
+        try
+        {
+            _watcher.EnableRaisingEvents = false;
+            _watcher.Dispose();
+        }
+        catch { }
+        _watcher = null;
     }
 
     private void RecordHotTranscriptPath(string fullPath)
@@ -93,9 +119,21 @@ public sealed class AntigravityMonitor : IDisposable
     {
         lock (_pollGate)
         {
+            if (_disposed) return Empty;
             try
             {
-                if (!Directory.Exists(_brainRoot)) return Empty;
+                if (!Directory.Exists(_brainRoot))
+                {
+                    _cachedKey = null;
+                    _lastSnapshot = Empty;
+                    return Empty;
+                }
+
+                // Retry watcher setup if directory appeared later or previous watcher errored out
+                if (_watcher is null)
+                {
+                    TryStartWatcherUnlocked();
+                }
 
                 DateTime now = DateTime.UtcNow;
                 bool needSweep = _lastFullSweepUtc == DateTime.MinValue
@@ -107,15 +145,19 @@ public sealed class AntigravityMonitor : IDisposable
                     _lastFullSweepUtc = now;
                     foreach (var dir in Directory.EnumerateDirectories(_brainRoot))
                     {
-                        string convId = Path.GetFileName(dir);
-                        if (_ignoredConversationIds.ContainsKey(convId)) continue;
-                        string transcript = Path.Combine(dir, ".system_generated", "logs", "transcript.jsonl");
-                        if (!File.Exists(transcript)) continue;
-                        var writeUtc = File.GetLastWriteTimeUtc(transcript);
-                        if ((now - writeUtc) <= TimeSpan.FromMinutes(10))
+                        try
                         {
-                            _hotConversations[convId] = writeUtc;
+                            string convId = Path.GetFileName(dir);
+                            if (_ignoredConversationIds.ContainsKey(convId)) continue;
+                            string transcript = Path.Combine(dir, ".system_generated", "logs", "transcript.jsonl");
+                            if (!File.Exists(transcript)) continue;
+                            var writeUtc = File.GetLastWriteTimeUtc(transcript);
+                            if ((now - writeUtc) <= TimeSpan.FromMinutes(10))
+                            {
+                                _hotConversations[convId] = writeUtc;
+                            }
                         }
+                        catch { }
                     }
                 }
 
@@ -129,21 +171,31 @@ public sealed class AntigravityMonitor : IDisposable
                         continue;
                     }
                     string transcript = Path.Combine(_brainRoot, convId, ".system_generated", "logs", "transcript.jsonl");
-                    if (!File.Exists(transcript))
+                    try
                     {
-                        _hotConversations.TryRemove(convId, out _);
-                        continue;
+                        if (!File.Exists(transcript))
+                        {
+                            _hotConversations.TryRemove(convId, out _);
+                            continue;
+                        }
+                        var info = new FileInfo(transcript);
+                        if ((now - info.LastWriteTimeUtc) > TimeSpan.FromMinutes(10))
+                        {
+                            _hotConversations.TryRemove(convId, out _);
+                            continue;
+                        }
+                        candidates.Add((convId, transcript, info.LastWriteTimeUtc, info.Length));
                     }
-                    var info = new FileInfo(transcript);
-                    if ((now - info.LastWriteTimeUtc) > TimeSpan.FromMinutes(10))
-                    {
-                        _hotConversations.TryRemove(convId, out _);
-                        continue;
-                    }
-                    candidates.Add((convId, transcript, info.LastWriteTimeUtc, info.Length));
+                    catch { }
                 }
 
-                if (candidates.Count == 0) { _lastSnapshot = Empty; return Empty; }
+                if (candidates.Count == 0)
+                {
+                    _cachedKey = null;
+                    _lastSnapshot = Empty;
+                    return Empty;
+                }
+
                 candidates.Sort((a, b) => b.WriteUtc.CompareTo(a.WriteUtc));
                 int limit = Math.Min(candidates.Count, 8);
 
@@ -153,16 +205,27 @@ public sealed class AntigravityMonitor : IDisposable
 
                 string key = sbKey.ToString();
                 if (key == _cachedKey) return ApplyAging(_lastSnapshot);
-                _cachedKey = key;
 
+                AntigravitySnapshot? bestWorking = null;
                 AntigravitySnapshot? bestDone = null;
                 for (int i = 0; i < limit; i++)
                 {
-                    var snap = ApplyAging(ParseTail(candidates[i].Path, candidates[i].WriteUtc));
-                    if (snap.Phase == AntigravityPhase.Working) { _lastSnapshot = snap; return snap; }
-                    if (snap.Phase == AntigravityPhase.Done && bestDone is null) bestDone = snap;
+                    try
+                    {
+                        var snap = ApplyAging(ParseTail(candidates[i].Path, candidates[i].WriteUtc));
+                        if (snap.Phase == AntigravityPhase.Working)
+                        {
+                            bestWorking = snap;
+                            break;
+                        }
+                        if (snap.Phase == AntigravityPhase.Done && bestDone is null)
+                            bestDone = snap;
+                    }
+                    catch { }
                 }
-                _lastSnapshot = bestDone ?? Empty;
+
+                _lastSnapshot = bestWorking ?? bestDone ?? Empty;
+                _cachedKey = key;
                 return _lastSnapshot;
             }
             catch { return ApplyAging(_lastSnapshot); }
@@ -171,16 +234,11 @@ public sealed class AntigravityMonitor : IDisposable
 
     public void Dispose()
     {
-        try
+        lock (_pollGate)
         {
-            if (_watcher is not null)
-            {
-                _watcher.EnableRaisingEvents = false;
-                _watcher.Dispose();
-                _watcher = null;
-            }
+            _disposed = true;
+            DisposeWatcherUnlocked();
         }
-        catch { }
     }
 
     private static AntigravitySnapshot ApplyAging(AntigravitySnapshot snap)
@@ -194,99 +252,131 @@ public sealed class AntigravityMonitor : IDisposable
 
     private static AntigravitySnapshot ParseTail(string path, DateTime fileWriteUtc)
     {
-        const int tailBytes = 96 * 1024;
-        string tailText;
-        using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+        for (int w = 0; w < TailWindowSizes.Length; w++)
         {
-            long start = Math.Max(0, fs.Length - tailBytes);
-            fs.Seek(start, SeekOrigin.Begin);
-            using var sr = new StreamReader(fs, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
-            if (start > 0) sr.ReadLine();
-            tailText = sr.ReadToEnd();
+            int tailBytes = TailWindowSizes[w];
+            var (parsedAny, reachedStart, snap) = ParseTailWindow(path, fileWriteUtc, tailBytes);
+            if (parsedAny || reachedStart)
+                return snap;
         }
+        return Empty;
+    }
 
+    private static (bool ParsedAny, bool ReachedFileStart, AntigravitySnapshot Snapshot) ParseTailWindow(
+        string path, DateTime fileWriteUtc, int tailBytes)
+    {
         string focus = string.Empty, lastToolHint = string.Empty, lastToolName = string.Empty, modelLabel = string.Empty;
         string lastType = string.Empty, lastStatus = string.Empty, lastGenericContent = string.Empty;
         var steps = new List<AntigravityStep>();
         bool lastPlannerHadTools = false, lastPlannerHasContent = false;
         DateTime lastEventUtc = fileWriteUtc;
+        bool parsedAny = false;
+        bool reachedStart;
 
-        foreach (var raw in tailText.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+        using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
         {
-            string line = raw.Trim();
-            if (line.Length < 2 || line[0] != '{') continue;
-            try
-            {
-                using var doc = JsonDocument.Parse(line);
-                var root = doc.RootElement;
-                string type = root.TryGetProperty("type", out var tEl) ? tEl.GetString() ?? string.Empty : string.Empty;
-                string status = root.TryGetProperty("status", out var sEl) ? sEl.GetString() ?? string.Empty : string.Empty;
-                if (root.TryGetProperty("created_at", out var cEl) && cEl.ValueKind == JsonValueKind.String &&
-                    DateTime.TryParse(cEl.GetString(), null, System.Globalization.DateTimeStyles.RoundtripKind, out var parsedDt))
-                {
-                    var utc = parsedDt.ToUniversalTime();
-                    if (utc > lastEventUtc) lastEventUtc = utc;
-                }
-                if (root.TryGetProperty("model", out var mEl) && mEl.ValueKind == JsonValueKind.String)
-                {
-                    string m = mEl.GetString() ?? string.Empty;
-                    if (!string.IsNullOrEmpty(m)) modelLabel = FormatModel(m);
-                }
-                lastType = type; lastStatus = status;
+            long start = Math.Max(0, fs.Length - tailBytes);
+            reachedStart = start == 0;
+            fs.Seek(start, SeekOrigin.Begin);
+            using var sr = new StreamReader(fs, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+            if (start > 0) sr.ReadLine();
 
-                if (type == "GENERIC")
+            string? raw;
+            while ((raw = sr.ReadLine()) is not null)
+            {
+                string line = raw.Trim();
+                if (line.Length < 2 || line[0] != '{') continue;
+                try
                 {
-                    lastGenericContent = root.TryGetProperty("content", out var gEl) && gEl.ValueKind == JsonValueKind.String ? gEl.GetString() ?? string.Empty : string.Empty;
-                    continue;
-                }
-                if (type == "USER_INPUT")
-                {
-                    lastPlannerHadTools = true; lastPlannerHasContent = false; lastToolName = string.Empty; lastGenericContent = string.Empty; focus = string.Empty;
-                    continue;
-                }
-                if (type == "PLANNER_RESPONSE")
-                {
-                    bool hasTools = root.TryGetProperty("tool_calls", out var tcEl) && tcEl.ValueKind == JsonValueKind.Array && tcEl.GetArrayLength() > 0;
-                    bool hasContent = root.TryGetProperty("content", out var contentEl) && contentEl.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(contentEl.GetString());
-                    lastPlannerHadTools = hasTools; lastPlannerHasContent = hasContent;
-                    if (hasTools)
+                    using var doc = JsonDocument.Parse(line);
+                    var root = doc.RootElement;
+                    if (root.ValueKind != JsonValueKind.Object) continue;
+                    parsedAny = true;
+
+                    string type = GetOptionalString(root, "type");
+                    string status = GetOptionalString(root, "status");
+                    string createdAt = GetOptionalString(root, "created_at");
+                    if (!string.IsNullOrEmpty(createdAt) &&
+                        DateTime.TryParse(createdAt, null, System.Globalization.DateTimeStyles.RoundtripKind, out var parsedDt))
                     {
-                        foreach (var tc in tcEl.EnumerateArray())
+                        var utc = parsedDt.ToUniversalTime();
+                        if (utc > lastEventUtc) lastEventUtc = utc;
+                    }
+                    string m = GetOptionalString(root, "model");
+                    if (!string.IsNullOrEmpty(m)) modelLabel = FormatModel(m);
+
+                    lastType = type;
+                    lastStatus = status;
+
+                    if (type == "GENERIC")
+                    {
+                        lastGenericContent = GetOptionalString(root, "content");
+                        continue;
+                    }
+                    if (type == "USER_INPUT")
+                    {
+                        lastPlannerHadTools = true;
+                        lastPlannerHasContent = false;
+                        lastToolName = string.Empty;
+                        lastGenericContent = string.Empty;
+                        focus = string.Empty;
+                        continue;
+                    }
+                    if (type == "PLANNER_RESPONSE")
+                    {
+                        lastGenericContent = string.Empty;
+                        bool hasTools = root.TryGetProperty("tool_calls", out var tcEl)
+                            && tcEl.ValueKind == JsonValueKind.Array
+                            && tcEl.GetArrayLength() > 0;
+                        string contentText = GetOptionalString(root, "content");
+                        bool hasContent = !string.IsNullOrWhiteSpace(contentText);
+                        lastPlannerHadTools = hasTools;
+                        lastPlannerHasContent = hasContent;
+
+                        if (hasTools)
                         {
-                            string toolName = tc.TryGetProperty("name", out var nEl) ? nEl.GetString() ?? string.Empty : string.Empty;
-                            bool hasArgs = tc.TryGetProperty("args", out var argsEl) && argsEl.ValueKind == JsonValueKind.Object;
-                            lastToolName = toolName;
-                            if (toolName == "update_focus" && hasArgs && argsEl.TryGetProperty("focus", out var fEl))
+                            foreach (var tc in tcEl.EnumerateArray())
                             {
-                                string parsedFocus = UnwrapJsonString(fEl.GetString());
-                                if (!string.IsNullOrWhiteSpace(parsedFocus)) focus = parsedFocus;
-                            }
-                            else if (toolName == "update_steps" && hasArgs && argsEl.TryGetProperty("steps", out var stEl))
-                            {
-                                var parsedSteps = ParseStepsJson(stEl.GetString());
-                                if (parsedSteps.Count > 0) steps = parsedSteps;
-                            }
-                            else if (toolName == "run_command" && hasArgs && argsEl.TryGetProperty("toolSummary", out var sumEl))
-                            {
-                                string summary = UnwrapJsonString(sumEl.GetString());
-                                if (!string.IsNullOrWhiteSpace(summary)) lastToolHint = summary;
-                            }
-                            else if (!string.IsNullOrEmpty(toolName) && toolName != "update_focus" && toolName != "update_steps")
-                            {
-                                lastToolHint = HumanizeToolName(toolName);
+                                if (tc.ValueKind != JsonValueKind.Object) continue;
+                                string toolName = GetOptionalString(tc, "name");
+                                bool hasArgs = tc.TryGetProperty("args", out var argsEl) && argsEl.ValueKind == JsonValueKind.Object;
+                                lastToolName = toolName;
+
+                                if (toolName == "update_focus" && hasArgs && argsEl.TryGetProperty("focus", out var fEl) && fEl.ValueKind == JsonValueKind.String)
+                                {
+                                    string parsedFocus = UnwrapJsonString(fEl.GetString());
+                                    if (!string.IsNullOrWhiteSpace(parsedFocus)) focus = parsedFocus;
+                                }
+                                else if (toolName == "update_steps" && hasArgs && argsEl.TryGetProperty("steps", out var stEl))
+                                {
+                                    var parsedSteps = ParseStepsJson(stEl);
+                                    if (parsedSteps.Count > 0) steps = parsedSteps;
+                                }
+                                else if (toolName == "run_command" && hasArgs && argsEl.TryGetProperty("toolSummary", out var sumEl) && sumEl.ValueKind == JsonValueKind.String)
+                                {
+                                    string summary = UnwrapJsonString(sumEl.GetString());
+                                    if (!string.IsNullOrWhiteSpace(summary)) lastToolHint = summary;
+                                }
+                                else if (!string.IsNullOrEmpty(toolName) && toolName != "update_focus" && toolName != "update_steps")
+                                {
+                                    lastToolHint = HumanizeToolName(toolName);
+                                }
                             }
                         }
                     }
                 }
+                catch { }
             }
-            catch { }
         }
+
+        if (!parsedAny)
+            return (false, reachedStart, Empty);
 
         if (string.Equals(lastToolName, "swarm_wait", StringComparison.OrdinalIgnoreCase) ||
             lastGenericContent.Contains("Waiting for a message", StringComparison.OrdinalIgnoreCase) ||
             lastGenericContent.Contains("Waiting for any message", StringComparison.OrdinalIgnoreCase))
         {
-            return Empty;
+            return (true, reachedStart, Empty);
         }
 
         var effectiveTime = fileWriteUtc > lastEventUtc ? fileWriteUtc : lastEventUtc;
@@ -307,7 +397,14 @@ public sealed class AntigravityMonitor : IDisposable
         else if (string.IsNullOrWhiteSpace(displayFocus))
             displayFocus = "Antigravity working";
 
-        return new AntigravitySnapshot(phase, displayFocus, doneCount, totalCount, steps, modelLabel, effectiveTime);
+        return (true, reachedStart, new AntigravitySnapshot(phase, displayFocus, doneCount, totalCount, steps, modelLabel, effectiveTime));
+    }
+
+    private static string GetOptionalString(JsonElement obj, string propertyName)
+    {
+        if (obj.TryGetProperty(propertyName, out var el) && el.ValueKind == JsonValueKind.String)
+            return el.GetString() ?? string.Empty;
+        return string.Empty;
     }
 
     private static string UnwrapJsonString(string? raw)
@@ -322,23 +419,40 @@ public sealed class AntigravityMonitor : IDisposable
         return raw;
     }
 
-    private static List<AntigravityStep> ParseStepsJson(string? raw)
+    private static List<AntigravityStep> ParseStepsJson(JsonElement element)
     {
         var result = new List<AntigravityStep>();
-        if (string.IsNullOrWhiteSpace(raw)) return result;
         try
         {
-            using var doc = JsonDocument.Parse(raw);
-            if (doc.RootElement.ValueKind != JsonValueKind.Array) return result;
-            foreach (var el in doc.RootElement.EnumerateArray())
+            if (element.ValueKind == JsonValueKind.Array)
             {
-                string title = el.TryGetProperty("title", out var t) ? t.GetString() ?? string.Empty : string.Empty;
-                string status = el.TryGetProperty("status", out var s) ? s.GetString() ?? "pending" : "pending";
-                if (!string.IsNullOrWhiteSpace(title)) result.Add(new AntigravityStep(title, status));
+                ExtractStepsFromArray(element, result);
+            }
+            else if (element.ValueKind == JsonValueKind.String)
+            {
+                string? raw = element.GetString();
+                if (!string.IsNullOrWhiteSpace(raw))
+                {
+                    using var doc = JsonDocument.Parse(raw);
+                    if (doc.RootElement.ValueKind == JsonValueKind.Array)
+                        ExtractStepsFromArray(doc.RootElement, result);
+                }
             }
         }
         catch { }
         return result;
+    }
+
+    private static void ExtractStepsFromArray(JsonElement array, List<AntigravityStep> result)
+    {
+        foreach (var el in array.EnumerateArray())
+        {
+            if (el.ValueKind != JsonValueKind.Object) continue;
+            string title = GetOptionalString(el, "title");
+            string status = GetOptionalString(el, "status");
+            if (string.IsNullOrEmpty(status)) status = "pending";
+            if (!string.IsNullOrWhiteSpace(title)) result.Add(new AntigravityStep(title, status));
+        }
     }
 
     private static string HumanizeToolName(string tool) => tool switch

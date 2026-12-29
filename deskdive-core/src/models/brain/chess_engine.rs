@@ -1699,16 +1699,130 @@ fn find_local_uci_binary() -> Option<std::path::PathBuf> {
     None
 }
 
+#[cfg(windows)]
+mod win_job {
+    use std::ffi::c_void;
+    use std::os::windows::io::AsRawHandle;
+
+    const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION: i32 = 9;
+    const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct JobObjectBasicLimitInformation {
+        per_process_user_time_limit: i64,
+        per_job_user_time_limit: i64,
+        limit_flags: u32,
+        minimum_working_set_size: usize,
+        maximum_working_set_size: usize,
+        active_process_limit: u32,
+        affinity: usize,
+        priority_class: u32,
+        scheduling_class: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct IoCounters {
+        read_operation_count: u64,
+        write_operation_count: u64,
+        other_operation_count: u64,
+        read_transfer_count: u64,
+        write_transfer_count: u64,
+        other_transfer_count: u64,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct JobObjectExtendedLimitInformation {
+        basic_limit_information: JobObjectBasicLimitInformation,
+        io_info: IoCounters,
+        process_memory_limit: usize,
+        job_memory_limit: usize,
+        peak_process_memory_used: usize,
+        peak_job_memory_used: usize,
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateJobObjectW(lp_job_attributes: *const c_void, lp_name: *const u16) -> *mut c_void;
+        fn SetInformationJobObject(
+            h_job: *mut c_void,
+            job_object_information_class: i32,
+            lp_job_object_information: *const c_void,
+            cb_job_object_information_length: u32,
+        ) -> i32;
+        fn AssignProcessToJobObject(h_job: *mut c_void, h_process: *mut c_void) -> i32;
+        fn CloseHandle(h_object: *mut c_void) -> i32;
+    }
+
+    pub(super) struct WinJob(*mut c_void);
+
+    // Win32 job object handles are safe to transfer across threads and only closed on Drop.
+    unsafe impl Send for WinJob {}
+    unsafe impl Sync for WinJob {}
+
+    impl WinJob {
+        pub(super) fn attach_child(child: &std::process::Child) -> Option<Self> {
+            unsafe {
+                let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+                if job.is_null() {
+                    return None;
+                }
+                let mut info = JobObjectExtendedLimitInformation::default();
+                info.basic_limit_information.limit_flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                let set_ok = SetInformationJobObject(
+                    job,
+                    JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+                    (&raw const info).cast::<c_void>(),
+                    std::mem::size_of::<JobObjectExtendedLimitInformation>() as u32,
+                );
+                if set_ok == 0 {
+                    CloseHandle(job);
+                    return None;
+                }
+                let assign_ok = AssignProcessToJobObject(job, child.as_raw_handle());
+                if assign_ok == 0 {
+                    CloseHandle(job);
+                    return None;
+                }
+                Some(Self(job))
+            }
+        }
+    }
+
+    impl Drop for WinJob {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe {
+                    CloseHandle(self.0);
+                }
+                self.0 = std::ptr::null_mut();
+            }
+        }
+    }
+}
+
+enum UciQueryError {
+    Timeout,
+    IoOrEof,
+}
+
 struct WarmUci {
     child: std::process::Child,
     stdin: std::process::ChildStdin,
-    stdout: std::io::BufReader<std::process::ChildStdout>,
+    lines_rx: std::sync::mpsc::Receiver<String>,
+    #[cfg(windows)]
+    _job: Option<win_job::WinJob>,
 }
 
 impl WarmUci {
     fn spawn(bin: &std::path::Path) -> Option<Self> {
         use std::io::{BufRead, BufReader, Write};
         use std::process::{Command, Stdio};
+        use std::sync::mpsc;
+
+        const SPAWN_TIMEOUT: Duration = Duration::from_secs(5);
 
         let mut cmd = Command::new(bin);
         cmd.stdin(Stdio::piped())
@@ -1721,8 +1835,50 @@ impl WarmUci {
             cmd.creation_flags(CREATE_NO_WINDOW);
         }
         let mut child = cmd.spawn().ok()?;
-        let mut stdin = child.stdin.take()?;
-        let mut stdout = BufReader::new(child.stdout.take()?);
+        #[cfg(windows)]
+        let job = win_job::WinJob::attach_child(&child);
+
+        let Some(mut stdin) = child.stdin.take() else {
+            let _ = child.kill();
+            #[cfg(windows)]
+            drop(job);
+            let _ = child.wait();
+            return None;
+        };
+        let Some(stdout) = child.stdout.take() else {
+            let _ = child.kill();
+            #[cfg(windows)]
+            drop(job);
+            let _ = child.wait();
+            return None;
+        };
+
+        let (tx, lines_rx) = mpsc::channel::<String>();
+        let reader_spawned = std::thread::Builder::new()
+            .name("deskdive-uci-reader".into())
+            .spawn(move || {
+                let mut reader = BufReader::new(stdout);
+                let mut line = String::new();
+                loop {
+                    line.clear();
+                    match reader.read_line(&mut line) {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {
+                            if tx.send(std::mem::take(&mut line)).is_err() {
+                                break;
+                            }
+                        }
+                    }
+                }
+            });
+        if reader_spawned.is_err() {
+            let _ = child.kill();
+            #[cfg(windows)]
+            drop(job);
+            let _ = child.wait();
+            return None;
+        }
+
         let threads = std::thread::available_parallelism()
             .map(|n| n.get().clamp(2, 6))
             .unwrap_or(4);
@@ -1731,35 +1887,72 @@ impl WarmUci {
         );
         if stdin.write_all(init.as_bytes()).is_err() || stdin.flush().is_err() {
             let _ = child.kill();
+            #[cfg(windows)]
+            drop(job);
+            let _ = child.wait();
             return None;
         }
-        let mut line = String::new();
-        while stdout.read_line(&mut line).ok().is_some_and(|n| n > 0) {
-            if line.trim() == "readyok" {
-                return Some(Self {
-                    child,
-                    stdin,
-                    stdout,
-                });
+
+        let deadline = Instant::now() + SPAWN_TIMEOUT;
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                tracing::warn!("Local UCI engine timed out waiting for readyok");
+                let _ = child.kill();
+                #[cfg(windows)]
+                drop(job);
+                let _ = child.wait();
+                return None;
             }
-            line.clear();
+            match lines_rx.recv_timeout(remaining) {
+                Ok(line) => {
+                    if line.trim() == "readyok" {
+                        return Some(Self {
+                            child,
+                            stdin,
+                            lines_rx,
+                            #[cfg(windows)]
+                            _job: job,
+                        });
+                    }
+                }
+                Err(_) => {
+                    let _ = child.kill();
+                    #[cfg(windows)]
+                    drop(job);
+                    let _ = child.wait();
+                    return None;
+                }
+            }
         }
-        let _ = child.kill();
-        None
     }
 
-    fn query(&mut self, fen: &str, movetime: u64) -> Option<(String, u8, u64, i32)> {
-        use std::io::{BufRead, Write};
+    fn query(&mut self, fen: &str, movetime: u64) -> Result<(String, u8, u64, i32), UciQueryError> {
+        use std::io::Write;
+        use std::sync::mpsc::RecvTimeoutError;
+
+        // Drain any stale unread lines before issuing a new search.
+        while self.lines_rx.try_recv().is_ok() {}
 
         let cmd = format!("position fen {fen}\ngo movetime {movetime}\n");
         if self.stdin.write_all(cmd.as_bytes()).is_err() || self.stdin.flush().is_err() {
-            return None;
+            return Err(UciQueryError::IoOrEof);
         }
-        let mut line = String::new();
+
+        let deadline = Instant::now() + Duration::from_millis(movetime.saturating_add(4_000));
         let mut depth: u8 = 0;
         let mut nodes: u64 = 0;
         let mut score_cp: i32 = 0;
-        while self.stdout.read_line(&mut line).ok().is_some_and(|n| n > 0) {
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(UciQueryError::Timeout);
+            }
+            let line = match self.lines_rx.recv_timeout(remaining) {
+                Ok(line) => line,
+                Err(RecvTimeoutError::Timeout) => return Err(UciQueryError::Timeout),
+                Err(RecvTimeoutError::Disconnected) => return Err(UciQueryError::IoOrEof),
+            };
             let trimmed = line.trim();
             if trimmed.starts_with("info ") {
                 let toks: Vec<&str> = trimmed.split_whitespace().collect();
@@ -1802,12 +1995,12 @@ impl WarmUci {
                     }
                 }
             } else if let Some(rest) = trimmed.strip_prefix("bestmove ") {
-                let mv = rest.split_whitespace().next()?.to_owned();
-                return Some((mv, depth.max(1), nodes, score_cp));
+                let Some(mv) = rest.split_whitespace().next() else {
+                    return Err(UciQueryError::IoOrEof);
+                };
+                return Ok((mv.to_owned(), depth.max(1), nodes, score_cp));
             }
-            line.clear();
         }
-        None
     }
 }
 
@@ -1817,6 +2010,10 @@ impl Drop for WarmUci {
         let _ = self.stdin.write_all(b"quit\n");
         let _ = self.stdin.flush();
         let _ = self.child.kill();
+        #[cfg(windows)]
+        {
+            self._job.take();
+        }
         let _ = self.child.wait();
     }
 }
@@ -1841,13 +2038,26 @@ fn try_local_uci_engine(
     if guard.is_none() {
         *guard = WarmUci::spawn(&bin);
     }
-    let result = guard.as_mut().and_then(|u| u.query(&fen, movetime));
-    let (uci, depth, nodes, score_cp) = match result {
-        Some(res) => res,
-        None => {
-            // Restart once if the child crashed or exited unexpectedly.
+    let (uci, depth, nodes, score_cp) = match guard.as_mut()?.query(&fen, movetime) {
+        Ok(res) => res,
+        Err(UciQueryError::Timeout) => {
+            tracing::warn!(
+                "Local UCI engine timed out; terminating child and falling back to built-in engine"
+            );
+            *guard = None;
+            return None;
+        }
+        Err(UciQueryError::IoOrEof) => {
+            // Reset warm slot and restart once if the child crashed or exited unexpectedly.
+            *guard = None;
             *guard = WarmUci::spawn(&bin);
-            guard.as_mut()?.query(&fen, movetime)?
+            match guard.as_mut()?.query(&fen, movetime) {
+                Ok(res) => res,
+                Err(_) => {
+                    *guard = None;
+                    return None;
+                }
+            }
         }
     };
     let mv = pos.parse_move(&uci).ok()?;

@@ -120,6 +120,20 @@ pub(crate) fn resolve_explicit(
 }
 
 impl Grounder {
+    async fn resolve_target(
+        &self,
+        obs: &Observation,
+        target: Target,
+    ) -> Result<Option<(NormPoint, Option<Rect>)>, ModelError> {
+        if let Some(location) = resolve_explicit(&target, obs.bounds)? {
+            Ok(Some(location))
+        } else if let (Some(client), Target::Query(query)) = (&self.0, target) {
+            grounding::locate(client, obs, &query).await
+        } else {
+            Ok(None)
+        }
+    }
+
     async fn locate(
         &self,
         goal: MotorGoal,
@@ -133,26 +147,30 @@ impl Grounder {
         let Some(obs) = observations.next().await else {
             return Ok(missing());
         };
-        let targets = match goal {
+        // Publish a drag only after both endpoints have been resolved on the same frame.
+        let resolved = match goal {
             MotorGoal::Locate { query }
             | MotorGoal::Move { query }
             | MotorGoal::Click { query, .. }
-            | MotorGoal::Scroll { target: query, .. } => vec![query],
-            MotorGoal::Drag { from, to } => vec![from, to],
-        };
-        // Publish a drag only after both endpoints have been resolved on the same frame.
-        let mut events = Vec::with_capacity(targets.len() + 1);
-        for target in targets {
-            let (point, bounds) = if let Some(location) = resolve_explicit(&target, obs.bounds)? {
-                location
-            } else if let (Some(client), Target::Query(query)) = (&self.0, target) {
-                let Some(location) = grounding::locate(client, &obs, &query).await? else {
+            | MotorGoal::Scroll { target: query, .. } => {
+                let Some(loc) = self.resolve_target(&obs, query).await? else {
                     return Ok(missing());
                 };
-                location
-            } else {
-                return Ok(missing());
-            };
+                vec![loc]
+            }
+            MotorGoal::Drag { from, to } => {
+                let (from_loc, to_loc) = tokio::try_join!(
+                    self.resolve_target(&obs, from),
+                    self.resolve_target(&obs, to),
+                )?;
+                let (Some(from_loc), Some(to_loc)) = (from_loc, to_loc) else {
+                    return Ok(missing());
+                };
+                vec![from_loc, to_loc]
+            }
+        };
+        let mut events = Vec::with_capacity(resolved.len() + 1);
+        for (point, bounds) in resolved {
             events.push(MotorEvent::Target {
                 observation_id: obs.observation_id,
                 point,
@@ -173,16 +191,16 @@ impl Motor for Grounder {
         goal: MotorGoal,
         observations: Input<Observation>,
     ) -> Output<MotorEvent> {
-        telemetry::record(|trace| {
-            trace.adapter = Some(match &self.0 {
-                Some(client) if client.is_gemini => "gemini-grounding",
-                Some(_) => "openai-grounding",
-                None => "direct",
-            });
-            trace.model = self.0.as_ref().and_then(|client| client.model.clone());
-        });
         let grounder = self.clone();
         stream::once(async move {
+            telemetry::record(|trace| {
+                trace.adapter = Some(match &grounder.0 {
+                    Some(client) if client.is_gemini => "gemini-grounding",
+                    Some(_) => "openai-grounding",
+                    None => "direct",
+                });
+                trace.model = grounder.0.as_ref().and_then(|client| client.model.clone());
+            });
             let events = cancellable(&ctx, grounder.locate(goal, observations)).await?;
             Ok(stream::try_unfold(
                 (ctx, events.into_iter()),

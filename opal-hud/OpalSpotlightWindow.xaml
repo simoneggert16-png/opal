@@ -2,6 +2,8 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="OpalSpotlightOverlay"
+        Width="1"
+        Height="1"
         WindowStyle="None"
         WindowStartupLocation="Manual"
         AllowsTransparency="True"
@@ -15,67 +17,79 @@
         UseLayoutRounding="True">
 
     <Canvas x:Name="RootCanvas" Background="Transparent" Opacity="0">
-        <!-- Dual-Contrast Monochrome + Sky-Blue Pulsing Spotlight Frame (Crisp on BOTH white & dark apps!) -->
+        <!-- Zero-Shader Dual-Contrast Monochrome + Sky-Blue Spotlight Frame (Crisp on BOTH white & dark apps!) -->
         <Border x:Name="SpotlightBox"
-                CornerRadius="14"
-                BorderThickness="3"
-                BorderBrush="#FF090A0F"
-                Background="#2438BDF8"
+                CornerRadius="15"
+                BorderThickness="2"
+                BorderBrush="#4438BDF8"
+                Background="Transparent"
+                RenderTransformOrigin="0.5,0.5"
                 IsHitTestVisible="False">
-            <Border.Effect>
-                <DropShadowEffect BlurRadius="24" ShadowDepth="0" Opacity="0.72" Color="#38BDF8"/>
-            </Border.Effect>
-            <Border CornerRadius="11"
-                    BorderThickness="2.2"
-                    BorderBrush="#FF38BDF8"
-                    Background="Transparent"
+            <Border.RenderTransform>
+                <ScaleTransform x:Name="SpotlightScale" ScaleX="1" ScaleY="1"/>
+            </Border.RenderTransform>
+            <Border CornerRadius="13"
+                    BorderThickness="2.5"
+                    BorderBrush="#FF090A0F"
+                    Background="#1038BDF8"
                     IsHitTestVisible="False">
-                <Border CornerRadius="9"
-                        BorderThickness="1.2"
-                        BorderBrush="#EEFFFFFF"
+                <Border CornerRadius="10.5"
+                        BorderThickness="2"
+                        BorderBrush="#FF38BDF8"
                         Background="Transparent"
-                        IsHitTestVisible="False"/>
+                        IsHitTestVisible="False">
+                    <Border CornerRadius="8.5"
+                            BorderThickness="1"
+                            BorderBrush="#EEFFFFFF"
+                            Background="Transparent"
+                            IsHitTestVisible="False"/>
+                </Border>
             </Border>
         </Border>
 
-        <!-- Smoked Liquid Glass Guide Callout Pill -->
+        <!-- Zero-Shader Layered Smoked Liquid Glass Guide Callout Pill -->
         <Border x:Name="CalloutPill"
-                CornerRadius="14"
-                Padding="14,9"
-                BorderThickness="1.4"
+                MaxWidth="440"
+                CornerRadius="16"
+                BorderThickness="2"
+                BorderBrush="#48000000"
+                Background="Transparent"
                 IsHitTestVisible="False">
-            <Border.Background>
-                <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
-                    <GradientStop Color="#F60B0D14" Offset="0.0"/>
-                    <GradientStop Color="#FC05060A" Offset="1.0"/>
-                </LinearGradientBrush>
-            </Border.Background>
-            <Border.BorderBrush>
-                <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
-                    <GradientStop Color="#AA38BDF8" Offset="0.0"/>
-                    <GradientStop Color="#66FFFFFF" Offset="1.0"/>
-                </LinearGradientBrush>
-            </Border.BorderBrush>
-            <Border.Effect>
-                <DropShadowEffect BlurRadius="24" ShadowDepth="6" Opacity="0.72" Color="#000000"/>
-            </Border.Effect>
-            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                <Ellipse Width="7.5" Height="7.5" Fill="#FF38BDF8" Margin="0,0,9,0" VerticalAlignment="Center"/>
-                <StackPanel>
-                    <TextBlock Text="OPAL LIVE GUIDE"
-                               Foreground="#7DD3FC"
-                               FontFamily="Segoe UI Variable Text, Segoe UI"
-                               FontSize="9.5"
-                               FontWeight="Bold"/>
-                    <TextBlock x:Name="CalloutLabel"
-                               Text="Click here"
-                               Foreground="#FFFFFFFF"
-                               FontFamily="Segoe UI Variable Display, Segoe UI"
-                               FontSize="13.5"
-                               FontWeight="SemiBold"
-                               Margin="0,1,0,0"/>
+            <Border CornerRadius="14"
+                    Padding="14,9"
+                    BorderThickness="1.25">
+                <Border.Background>
+                    <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                        <GradientStop Color="#F60B0D14" Offset="0.0"/>
+                        <GradientStop Color="#FC05060A" Offset="1.0"/>
+                    </LinearGradientBrush>
+                </Border.Background>
+                <Border.BorderBrush>
+                    <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                        <GradientStop Color="#AA38BDF8" Offset="0.0"/>
+                        <GradientStop Color="#66FFFFFF" Offset="1.0"/>
+                    </LinearGradientBrush>
+                </Border.BorderBrush>
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <Ellipse Width="7.5" Height="7.5" Fill="#FF38BDF8" Margin="0,0,9,0" VerticalAlignment="Center"/>
+                    <StackPanel>
+                        <TextBlock Text="OPAL LIVE GUIDE"
+                                   Foreground="#7DD3FC"
+                                   FontFamily="Segoe UI Variable Text, Segoe UI"
+                                   FontSize="9.5"
+                                   FontWeight="Bold"/>
+                        <TextBlock x:Name="CalloutLabel"
+                                   MaxWidth="380"
+                                   Text="Click here"
+                                   TextTrimming="CharacterEllipsis"
+                                   Foreground="#FFFFFFFF"
+                                   FontFamily="Segoe UI Variable Display, Segoe UI"
+                                   FontSize="13.5"
+                                   FontWeight="SemiBold"
+                                   Margin="0,1,0,0"/>
+                    </StackPanel>
                 </StackPanel>
-            </StackPanel>
+            </Border>
         </Border>
     </Canvas>
 </Window>

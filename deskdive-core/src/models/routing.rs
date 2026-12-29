@@ -1,14 +1,81 @@
 //! Resolve only active profiles. The parsed configuration never owns an API key.
-use std::{collections::BTreeMap, env, fmt, fs, path::Path, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    env, fmt, fs,
+    io::Read,
+    path::Path,
+    sync::{Arc, OnceLock},
+};
 
 use futures::{FutureExt, future::BoxFuture};
 use url::Url;
+use zeroize::Zeroize;
 
 use super::{
     Check, Ctx, ModelBundle, ModelCapabilities, ModelError, Verdict, Verify, aggregate, brain,
     motor, speech, verify,
 };
 pub use super::{ProfileConfig, Routes, RoutingConfig};
+
+const MAX_ENV_FILE_BYTES: u64 = 64 * 1024;
+
+#[cfg(unix)]
+const O_NOFOLLOW: i32 = {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd"
+    ))]
+    {
+        0x0100
+    }
+    #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+    {
+        0o100000
+    }
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "x86", target_arch = "riscv64")
+    ))]
+    {
+        0o400000
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        all(
+            target_os = "linux",
+            any(
+                target_arch = "aarch64",
+                target_arch = "arm",
+                target_arch = "x86_64",
+                target_arch = "x86",
+                target_arch = "riscv64"
+            )
+        )
+    )))]
+    {
+        0
+    }
+};
+
+static VOICE_NAME_OVERRIDE: OnceLock<String> = OnceLock::new();
+
+pub fn set_voice_name_override(name: String) {
+    let trimmed = name.trim();
+    if !trimmed.is_empty() {
+        let _ = VOICE_NAME_OVERRIDE.set(trimmed.to_owned());
+    }
+}
+
+pub fn voice_name_override() -> Option<&'static str> {
+    VOICE_NAME_OVERRIDE.get().map(String::as_str)
+}
 
 /// Local observations, direct coordinates and OS checks work without credentials.
 impl Default for RoutingConfig {
@@ -120,6 +187,12 @@ fn validate(profile: &ProfileConfig) -> Result<(), ModelError> {
 
 struct Secret(String);
 
+impl Drop for Secret {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
+
 impl fmt::Debug for Secret {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("[REDACTED]")
@@ -130,21 +203,80 @@ fn trim_bom_ws(s: &str) -> &str {
     s.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
 }
 
-fn file_value(source: &str, variable: &str) -> Option<String> {
-    source.lines().find_map(|line| {
-        let line = trim_bom_ws(line);
-        let line = line.strip_prefix("export ").map(trim_bom_ws).unwrap_or(line);
-        let (key, value) = line.split_once('=')?;
-        if trim_bom_ws(key) != variable {
+fn parse_dotenv_value(raw: &str) -> Option<&str> {
+    let value = trim_bom_ws(raw);
+    if value.is_empty() {
+        return Some("");
+    }
+    if let Some(rest) = value.strip_prefix('\'') {
+        let end = rest.find('\'')?;
+        let trailing = trim_bom_ws(&rest[end + 1..]);
+        if !trailing.is_empty() && !trailing.starts_with('#') {
             return None;
         }
-        let value = trim_bom_ws(value);
-        let value = match value.chars().next()? {
-            quote @ ('"' | '\'') => value[1..].strip_suffix(quote)?,
-            _ => value,
+        return Some(&rest[..end]);
+    }
+    if let Some(rest) = value.strip_prefix('"') {
+        let mut escaped = false;
+        let mut end = None;
+        for (idx, ch) in rest.char_indices() {
+            if escaped {
+                escaped = false;
+                continue;
+            }
+            if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                end = Some(idx);
+                break;
+            }
+        }
+        let end = end?;
+        let trailing = trim_bom_ws(&rest[end + 1..]);
+        if !trailing.is_empty() && !trailing.starts_with('#') {
+            return None;
+        }
+        return Some(&rest[..end]);
+    }
+    let without_comment = match value.find('#') {
+        Some(pos) => &value[..pos],
+        None => value,
+    };
+    Some(trim_bom_ws(without_comment))
+}
+
+fn file_value(source: &str, variable: &str) -> Option<String> {
+    let mut found: Option<String> = None;
+    for raw_line in source.lines() {
+        let line = trim_bom_ws(raw_line);
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let line = if let Some(rest) = line.strip_prefix("export")
+            && rest.chars().next().is_some_and(|c| c.is_ascii_whitespace())
+        {
+            trim_bom_ws(rest)
+        } else {
+            line
         };
-        (!trim_bom_ws(value).is_empty()).then(|| trim_bom_ws(value).to_owned())
-    })
+        let Some((key, raw_value)) = line.split_once('=') else {
+            continue;
+        };
+        if trim_bom_ws(key) != variable {
+            continue;
+        }
+        let Some(parsed) = parse_dotenv_value(raw_value) else {
+            continue;
+        };
+        let trimmed = trim_bom_ws(parsed);
+        if let Some(mut prev) = found.take() {
+            prev.zeroize();
+        }
+        if !trimmed.is_empty() {
+            found = Some(trimmed.to_owned());
+        }
+    }
+    found
 }
 
 impl ProfileConfig {
@@ -164,11 +296,26 @@ impl ProfileConfig {
         if let Some(variable) = self.api_key_env.as_deref() {
             return Some(variable);
         }
+        let official_host = |expected: &str| {
+            self.endpoint.as_deref().is_none_or(|url| {
+                Url::parse(url).is_ok_and(|u| {
+                    matches!(u.scheme(), "https" | "wss")
+                        && u.host_str()
+                            .is_some_and(|host| host.eq_ignore_ascii_case(expected))
+                })
+            })
+        };
         Some(match self.adapter.as_str() {
-            "deepseek-chat" => "DEEPSEEK_API_KEY",
-            "gemini" | "gemini-chat" | "gemini-live" | "gemini-grounding" => "GEMINI_API_KEY",
-            "anthropic" => "ANTHROPIC_API_KEY",
-            "cerebras" => "CEREBRAS_API_KEY",
+            // Never send default provider keys to a custom third-party host;
+            // custom endpoints must opt in via an explicit api_key_env.
+            "deepseek-chat" if official_host("api.deepseek.com") => "DEEPSEEK_API_KEY",
+            "gemini" | "gemini-chat" | "gemini-live" | "gemini-grounding"
+                if official_host("generativelanguage.googleapis.com") =>
+            {
+                "GEMINI_API_KEY"
+            }
+            "anthropic" if official_host("api.anthropic.com") => "ANTHROPIC_API_KEY",
+            "cerebras" if official_host("api.cerebras.ai") => "CEREBRAS_API_KEY",
             "aggregate" => "DESKDIVE_ROUTER_KEY",
             // Compatible local servers commonly run without authentication.
             // Never send the default OpenAI key to a custom compatible host.
@@ -177,9 +324,7 @@ impl ProfileConfig {
             | "openai-transcription"
             | "openai-transcribe"
             | "openai-stt"
-                if self.endpoint.as_deref().is_none_or(|url| {
-                    Url::parse(url).is_ok_and(|u| u.host_str() == Some("api.openai.com"))
-                }) =>
+                if official_host("api.openai.com") =>
             {
                 "OPENAI_API_KEY"
             }
@@ -212,16 +357,89 @@ impl ProfileConfig {
     }
 }
 
+fn is_regular_non_reparse_file(meta: &fs::Metadata) -> bool {
+    if !meta.file_type().is_file() {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return false;
+        }
+    }
+    true
+}
+
+fn read_env_file(path: &Path, variable: &str) -> Option<String> {
+    let link_meta = fs::symlink_metadata(path).ok()?;
+    if !is_regular_non_reparse_file(&link_meta) || link_meta.len() > MAX_ENV_FILE_BYTES {
+        tracing::warn!(
+            "Skipping ~/.config/deskdive/env: must be a regular file <= 64 KiB"
+        );
+        return None;
+    }
+    let mut opts = fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        if O_NOFOLLOW != 0 {
+            opts.custom_flags(O_NOFOLLOW);
+        }
+    }
+    let file = opts.open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !is_regular_non_reparse_file(&meta) || meta.len() > MAX_ENV_FILE_BYTES {
+        tracing::warn!(
+            "Skipping ~/.config/deskdive/env: must be a regular file <= 64 KiB"
+        );
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o077 != 0 {
+            tracing::warn!(
+                "Skipping ~/.config/deskdive/env: permissions are too permissive (expected 0600)"
+            );
+            return None;
+        }
+    }
+    let mut buf = Vec::new();
+    if file
+        .take(MAX_ENV_FILE_BYTES + 1)
+        .read_to_end(&mut buf)
+        .is_err()
+        || buf.len() as u64 > MAX_ENV_FILE_BYTES
+    {
+        buf.zeroize();
+        return None;
+    }
+    let mut source = match String::from_utf8(buf) {
+        Ok(s) => s,
+        Err(err) => {
+            let mut bytes = err.into_bytes();
+            bytes.zeroize();
+            return None;
+        }
+    };
+    let value = file_value(&source, variable);
+    source.zeroize();
+    value
+}
+
 fn secret(variable: &str) -> Option<Secret> {
-    env::var(variable)
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| {
-            let home = env::home_dir()?;
-            let source = fs::read_to_string(home.join(".config/deskdive/env")).ok()?;
-            file_value(&source, variable)
-        })
-        .map(Secret)
+    if let Ok(mut value) = env::var(variable) {
+        if !value.trim().is_empty() {
+            return Some(Secret(value));
+        }
+        value.zeroize();
+    }
+    let home = env::home_dir()?;
+    let path = home.join(".config/deskdive/env");
+    read_env_file(&path, variable).map(Secret)
 }
 
 pub fn credential_present(variable: &str) -> bool {
@@ -394,5 +612,27 @@ mod tests {
             file_value(with_bom, "GEMINI_API_KEY").as_deref(),
             Some("test_value")
         );
+    }
+
+    #[test]
+    fn file_value_supports_dotenv_overrides_exports_quotes_and_inline_comments() {
+        let env_src = "\
+# GEMINI_API_KEY=commented_out\n\
+GEMINI_API_KEY=first_value # trailing comment\n\
+export\tGEMINI_API_KEY=\"second#value\" # comment after quote\n\
+SINGLE='single#val' # comment\n\
+UNQUOTED=plain_val   # inline comment\n\
+OVERRIDE=old\n\
+OVERRIDE=new\n";
+        assert_eq!(
+            file_value(env_src, "GEMINI_API_KEY").as_deref(),
+            Some("second#value")
+        );
+        assert_eq!(file_value(env_src, "SINGLE").as_deref(), Some("single#val"));
+        assert_eq!(
+            file_value(env_src, "UNQUOTED").as_deref(),
+            Some("plain_val")
+        );
+        assert_eq!(file_value(env_src, "OVERRIDE").as_deref(), Some("new"));
     }
 }

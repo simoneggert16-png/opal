@@ -44,14 +44,22 @@
                                 BorderBrush="{TemplateBinding BorderBrush}"
                                 BorderThickness="{TemplateBinding BorderThickness}"
                                 CornerRadius="18">
-                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            <Grid>
+                                <Border x:Name="HoverOverlay"
+                                        CornerRadius="17"
+                                        Background="#00FFFFFF"
+                                        IsHitTestVisible="False"/>
+                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            </Grid>
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Bd" Property="Background" Value="#2EFFFFFF"/>
+                                <Setter TargetName="HoverOverlay" Property="Background" Value="#1EFFFFFF"/>
+                                <Setter TargetName="Bd" Property="Opacity" Value="0.92"/>
                             </Trigger>
                             <Trigger Property="IsPressed" Value="True">
-                                <Setter TargetName="Bd" Property="Background" Value="#42FFFFFF"/>
+                                <Setter TargetName="HoverOverlay" Property="Background" Value="#30FFFFFF"/>
+                                <Setter TargetName="Bd" Property="Opacity" Value="0.80"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>

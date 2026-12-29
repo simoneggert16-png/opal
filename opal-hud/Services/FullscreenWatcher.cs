@@ -6,42 +6,69 @@ namespace Opal.Services;
 
 public sealed class FullscreenWatcher
 {
-    private static readonly HashSet<string> IgnoredClasses = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd",
-        "Windows.UI.Core.CoreWindow", "NotifyIconOverflowWindow",
-        "TopLevelWindowForOverflowXamlIsland", "Xaml_WindowedPopupClass", "ApplicationFrameWindow"
-    };
-
     private static readonly HashSet<string> ShellOnlyClasses = new(StringComparer.OrdinalIgnoreCase)
     {
         "Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd",
-        "NotifyIconOverflowWindow", "TopLevelWindowForOverflowXamlIsland"
+        "NotifyIconOverflowWindow", "TopLevelWindowForOverflowXamlIsland",
+        "Windows.UI.Core.CoreWindow", "Xaml_WindowedPopupClass"
+    };
+
+    private static readonly HashSet<string> IgnoredShellProcesses = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "StartMenuExperienceHost",
+        "SearchHost",
+        "ShellExperienceHost",
+        "ApplicationFrameHost",
+        "explorer"
     };
 
     private readonly uint _ownPid = (uint)Environment.ProcessId;
+    private readonly StringBuilder _classBuf = new(128);
     private uint _cachedPid;
-    private bool _cachedIsExplorer;
+    private bool _cachedIsIgnoredShell;
 
-    private bool IsExplorerPid(uint pid)
+    private bool IsIgnoredShellProcess(uint pid)
     {
-        if (pid == _cachedPid) return _cachedIsExplorer;
-        bool isExp = false;
+        if (pid == _cachedPid) return _cachedIsIgnoredShell;
+        bool ignored = false;
         try
         {
             using var proc = Process.GetProcessById((int)pid);
-            isExp = string.Equals(proc.ProcessName, "explorer", StringComparison.OrdinalIgnoreCase);
+            ignored = IgnoredShellProcesses.Contains(proc.ProcessName);
         }
         catch { }
         _cachedPid = pid;
-        _cachedIsExplorer = isExp;
-        return isExp;
+        _cachedIsIgnoredShell = ignored;
+        return ignored;
     }
 
     public bool IsFullscreenActive(IntPtr ownHwnd)
     {
         try
         {
+            IntPtr fg = NativeMethods.GetForegroundWindow();
+            if (fg == IntPtr.Zero || fg == ownHwnd || !NativeMethods.IsWindowVisible(fg) || NativeMethods.IsIconic(fg))
+                return false;
+
+            NativeMethods.GetWindowThreadProcessId(fg, out uint fgPid);
+            if (fgPid == _ownPid || fgPid == 0) return false;
+
+            _classBuf.Clear();
+            NativeMethods.GetClassName(fg, _classBuf, _classBuf.Capacity);
+            string cls = _classBuf.ToString();
+            if (ShellOnlyClasses.Contains(cls)) return false;
+
+            if (IsIgnoredShellProcess(fgPid)) return false;
+
+            // Check primary monitor FIRST before honoring SHQueryUserNotificationState so
+            // fullscreen games on a secondary monitor never hide the primary-monitor HUD.
+            IntPtr monitor = NativeMethods.MonitorFromWindow(fg, NativeMethods.MONITOR_DEFAULTTONEAREST);
+            if (monitor == IntPtr.Zero) return false;
+
+            var mi = new NativeMethods.MONITORINFO { cbSize = Marshal.SizeOf<NativeMethods.MONITORINFO>() };
+            if (!NativeMethods.GetMonitorInfo(monitor, ref mi)) return false;
+            if ((mi.dwFlags & NativeMethods.MONITORINFOF_PRIMARY) == 0) return false;
+
             if (NativeMethods.SHQueryUserNotificationState(out var state) == 0)
             {
                 if (state == NativeMethods.QUERY_USER_NOTIFICATION_STATE.QUNS_RUNNING_D3D_FULL_SCREEN ||
@@ -51,42 +78,35 @@ public sealed class FullscreenWatcher
                 }
             }
 
-            IntPtr fg = NativeMethods.GetForegroundWindow();
-            if (fg == IntPtr.Zero || fg == ownHwnd || !NativeMethods.IsWindowVisible(fg)) return false;
-
-            NativeMethods.GetWindowThreadProcessId(fg, out uint fgPid);
-            if (fgPid == _ownPid || fgPid == 0) return false;
-
-            var classBuf = new StringBuilder(128);
-            NativeMethods.GetClassName(fg, classBuf, classBuf.Capacity);
-            string cls = classBuf.ToString();
-            if (ShellOnlyClasses.Contains(cls)) return false;
-
-            if (IgnoredClasses.Contains(cls) && IsExplorerPid(fgPid))
-            {
+            NativeMethods.RECT rect;
+            int hr = NativeMethods.DwmGetWindowAttribute(
+                fg,
+                NativeMethods.DWMWA_EXTENDED_FRAME_BOUNDS,
+                out rect,
+                Marshal.SizeOf<NativeMethods.RECT>());
+            if (hr != 0 && !NativeMethods.GetWindowRect(fg, out rect))
                 return false;
-            }
-
-            IntPtr monitor = NativeMethods.MonitorFromWindow(fg, NativeMethods.MONITOR_DEFAULTTONEAREST);
-            if (monitor == IntPtr.Zero) return false;
-
-            var mi = new NativeMethods.MONITORINFO { cbSize = Marshal.SizeOf<NativeMethods.MONITORINFO>() };
-            if (!NativeMethods.GetMonitorInfo(monitor, ref mi)) return false;
-            if ((mi.dwFlags & NativeMethods.MONITORINFOF_PRIMARY) == 0) return false;
-            if (!NativeMethods.GetWindowRect(fg, out var rect)) return false;
 
             const int tol = 4;
+
+            // Exclude normal maximized bordered windows when the taskbar is auto-hidden (rcWork ~= rcMonitor).
+            nint style = NativeMethods.GetWindowLongPtrSafe(fg, NativeMethods.GWL_STYLE);
+            bool hasStandardFrame = (unchecked((uint)style) & (uint)(NativeMethods.WS_CAPTION | NativeMethods.WS_THICKFRAME)) != 0;
+            bool workEqualsMonitor =
+                Math.Abs(mi.rcWork.Left - mi.rcMonitor.Left) <= tol &&
+                Math.Abs(mi.rcWork.Top - mi.rcMonitor.Top) <= tol &&
+                Math.Abs(mi.rcWork.Right - mi.rcMonitor.Right) <= tol &&
+                Math.Abs(mi.rcWork.Bottom - mi.rcMonitor.Bottom) <= tol;
+            if (hasStandardFrame && workEqualsMonitor)
+                return false;
+
             bool coversFullMonitor =
                 rect.Left <= mi.rcMonitor.Left + tol &&
                 rect.Top <= mi.rcMonitor.Top + tol &&
                 rect.Right >= mi.rcMonitor.Right - tol &&
                 rect.Bottom >= mi.rcMonitor.Bottom - tol;
 
-            bool coversTaskbarArea = mi.rcWork.Bottom < mi.rcMonitor.Bottom
-                ? rect.Bottom >= mi.rcMonitor.Bottom - tol
-                : coversFullMonitor;
-
-            return coversFullMonitor && coversTaskbarArea;
+            return coversFullMonitor;
         }
         catch
         {

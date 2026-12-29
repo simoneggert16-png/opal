@@ -227,7 +227,7 @@ impl Motor for ActionFeedback {
         struct StreamingGuard(Arc<Mutex<ActionState>>);
         impl Drop for StreamingGuard {
             fn drop(&mut self) {
-                self.0.lock().unwrap().streaming = false;
+                self.0.lock().unwrap_or_else(|e| e.into_inner()).streaming = false;
             }
         }
         let guard = StreamingGuard(state.clone());

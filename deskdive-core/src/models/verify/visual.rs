@@ -1,8 +1,13 @@
+use std::sync::Arc;
+
 use futures::future::BoxFuture;
+use image::RgbaImage;
 use serde_json::{Value, json};
 
-use super::{Check, Ctx, ModelError, Rect, Verdict, Verify, cancellable, evaluate, vision};
+use super::{Check, Ctx, ModelError, Rect, Verdict, Verify, cancellable, evaluate_async, vision};
 use crate::models::motor::telemetry;
+
+const CLOUD_VERIFY_MAX_EDGE: u32 = 1600;
 
 #[derive(Clone, Copy)]
 pub(super) enum Policy {
@@ -27,8 +32,8 @@ impl Verify for Visual {
 
 impl Visual {
     async fn assess_visual(&self, check: Check) -> Result<Verdict, ModelError> {
-        if matches!(self.policy, Policy::OsThenVlx) || self.roi.is_some() {
-            let local = evaluate(&check, self.roi);
+        if matches!(self.policy, Policy::OsThenVlx) {
+            let local = evaluate_async(&check, self.roi).await;
             if !matches!(local, Verdict::Uncertain { .. }) {
                 return Ok(local);
             }
@@ -42,8 +47,13 @@ impl Visual {
             trace.model = self.http.model.clone();
         });
         let effect = check.expected_effect.trim();
-        let stop = check.stop_condition.as_deref().unwrap_or(effect).trim();
-        if effect.is_empty() || stop.is_empty() {
+        let stop = check
+            .stop_condition
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(effect);
+        if effect.is_empty() {
             return Err(ModelError::Config(
                 "Expected a nonempty verification question".into(),
             ));
@@ -51,16 +61,30 @@ impl Visual {
         // Never serialize Check or forward OS metadata and clipboard digests.
         let before = check.before.frame;
         let after = check.after.frame;
-        let (before, after) = tokio::task::spawn_blocking(move || {
-            Ok::<_, ModelError>((vision::png_url(&before)?, vision::png_url(&after)?))
-        })
-        .await
-        .map_err(|_| ModelError::Unavailable("Image encoder stopped".into()))??;
+        let (before, after) = if matches!(self.policy, Policy::Cloud) {
+            let encode = |frame: Arc<RgbaImage>| {
+                tokio::task::spawn_blocking(move || {
+                    let rgb =
+                        crate::models::brain::media::fast_downscale_rgb(&frame, CLOUD_VERIFY_MAX_EDGE);
+                    vision::jpeg_rgb_url(&rgb, 82)
+                })
+            };
+            let (b, a) = tokio::try_join!(encode(before), encode(after))
+                .map_err(|_| ModelError::Unavailable("Image encoder stopped".into()))?;
+            (b?, a?)
+        } else {
+            let encode = |frame: Arc<RgbaImage>| {
+                tokio::task::spawn_blocking(move || vision::png_url(&frame))
+            };
+            let (b, a) = tokio::try_join!(encode(before), encode(after))
+                .map_err(|_| ModelError::Unavailable("Image encoder stopped".into()))?;
+            (b?, a?)
+        };
         if matches!(self.policy, Policy::Cloud) {
             let prompt = format!(
                 "Compare the before and after screenshots in that order. Expected effect: {effect:?}. \
-                 Stop condition: {stop:?}. Return a JSON object with a verdict \
-                 (confirmed, contradicted or uncertain) for the effect and a brief reason."
+                 Stop condition: {stop:?}. Return ONLY a JSON object with exact keys \
+                 {{\"verdict\": \"confirmed\" | \"contradicted\" | \"uncertain\", \"reason\": \"<brief explanation>\"}}."
             );
             let response = self.http.structured(prompt, vec![before, after]).await?;
             return cloud(response);
@@ -91,6 +115,7 @@ fn cloud(response: Value) -> Result<Verdict, ModelError> {
     match label
         .as_str()
         .ok_or_else(invalid)?
+        .trim()
         .to_ascii_lowercase()
         .as_str()
     {
@@ -114,7 +139,7 @@ fn systemone(response: &Value) -> Result<Verdict, ModelError> {
         .as_f64()
         .filter(|value| value.is_finite() && *value >= 0.)
         .ok_or_else(|| ModelError::Protocol("Invalid SystemOne latency".into()))?;
-    telemetry::record(|trace| trace.server_latency_ms = Some(latency));
+    telemetry::record_server_latency_ms(latency);
     // An action can succeed while the larger task still needs more steps.
     let reason =
         format!("Effect probability {effect}, stop probability {stop}, latency {latency} ms");

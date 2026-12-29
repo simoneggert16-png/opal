@@ -1,5 +1,6 @@
 //! Line-delimited JSON-RPC. Only the transport writes to stdout.
 use std::collections::VecDeque;
+use std::time::Duration;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use image::{ExtendedColorType, ImageEncoder, codecs::png::PngEncoder};
@@ -13,10 +14,24 @@ use crate::{
         self, Action, ControlError, ControlHandle, ControlStatus, Envelope, ResultMsg,
         SessionState, Update,
     },
-    desktop::{CaptureRequest, Observation},
+    desktop::{CaptureRequest, NormPoint, Observation},
+    models::Target,
     overlay::OverlayShape,
     ui_copy::ERR_MCP_BLOCKED,
 };
+
+const MAX_FRAME_BYTES: usize = 1_048_576;
+const MAX_SHAPES: usize = 64;
+const MAX_LABEL_BYTES: usize = 512;
+const MAX_TEXT_BYTES: usize = 4096;
+const MAX_RADIUS_PX: f64 = 10_000.0;
+const MAX_CLICK_COUNT: u8 = 5;
+const MAX_WAIT_DURATION: Duration = Duration::from_millis(10_000);
+const MAX_KEY_CHORD_LEN: usize = 8;
+const MAX_KEY_NAME_BYTES: usize = 64;
+const MAX_QUERY_BYTES: usize = 512;
+const MAX_SEMANTIC_TARGET_BYTES: usize = 2048;
+const MAX_SEMANTIC_EFFECT_BYTES: usize = 512;
 
 #[derive(Debug, Error)]
 pub enum McpError {
@@ -47,6 +62,64 @@ impl Packet {
     }
 }
 
+enum ReadOutcome {
+    Eof,
+    Frame,
+    TooLarge,
+}
+
+/// Cancel-safe bounded line reader. Preserves partial line bytes and overflow
+/// state across `tokio::select!` cancellations so mid-line preemption never
+/// corrupts frame boundaries or allocates unbounded memory.
+async fn read_bounded_line(
+    reader: &mut (impl AsyncBufRead + Unpin),
+    line: &mut Vec<u8>,
+    oversized: &mut bool,
+) -> io::Result<ReadOutcome> {
+    loop {
+        let buf = reader.fill_buf().await?;
+        if buf.is_empty() {
+            if *oversized {
+                *oversized = false;
+                line.clear();
+                return Ok(ReadOutcome::TooLarge);
+            }
+            if line.is_empty() {
+                return Ok(ReadOutcome::Eof);
+            }
+            return Ok(ReadOutcome::Frame);
+        }
+        if let Some(nl) = buf.iter().position(|&b| b == b'\n') {
+            let take = nl + 1;
+            if *oversized || line.len().saturating_add(take) > MAX_FRAME_BYTES {
+                reader.consume(take);
+                line.clear();
+                *oversized = false;
+                return Ok(ReadOutcome::TooLarge);
+            }
+            line.extend_from_slice(&buf[..take]);
+            reader.consume(take);
+            return Ok(ReadOutcome::Frame);
+        }
+        let len = buf.len();
+        if *oversized || line.len().saturating_add(len) > MAX_FRAME_BYTES {
+            *oversized = true;
+            line.clear();
+        } else {
+            line.extend_from_slice(buf);
+        }
+        reader.consume(len);
+    }
+}
+
+fn frame_too_large_packet() -> Packet {
+    Packet::Response(json!({
+        "jsonrpc": "2.0",
+        "id": null,
+        "error": error(-32600, "Request frame too large"),
+    }))
+}
+
 /// Run the stdio protocol on any pair of asynchronous streams.
 pub async fn serve_rw(
     control: ControlHandle,
@@ -54,18 +127,18 @@ pub async fn serve_rw(
     mut writer: impl AsyncWrite + Unpin,
 ) -> Result<(), McpError> {
     let mut line = Vec::new();
+    let mut oversized = false;
     let mut queued = VecDeque::<Packet>::new();
     let mut eof = false;
     loop {
         let packet = match queued.pop_front() {
             Some(packet) => packet,
             None if eof => break,
-            None => {
-                if reader.read_until(b'\n', &mut line).await? == 0 {
-                    break;
-                }
-                decode(&mut line)
-            }
+            None => match read_bounded_line(&mut reader, &mut line, &mut oversized).await? {
+                ReadOutcome::Eof => break,
+                ReadOutcome::Frame => decode(&mut line),
+                ReadOutcome::TooLarge => frame_too_large_packet(),
+            },
         };
         // Keep ordinary requests and responses ordered. A stop must still reach
         // the owner while a slow action or capture is waiting on the same pipe.
@@ -75,9 +148,12 @@ pub async fn serve_rw(
             tokio::select! {
                 biased;
                 response = &mut active => break response,
-                read = reader.read_until(b'\n', &mut line), if !eof && queued.len() < 32 => {
-                    if read? == 0 { eof = true; continue; }
-                    let mut next = decode(&mut line);
+                read = read_bounded_line(&mut reader, &mut line, &mut oversized), if !eof && queued.len() < 32 => {
+                    let mut next = match read? {
+                        ReadOutcome::Eof => { eof = true; continue; }
+                        ReadOutcome::Frame => decode(&mut line),
+                        ReadOutcome::TooLarge => frame_too_large_packet(),
+                    };
                     if next.calls("session_stop")
                         && !matches!(control.status().await?.state, SessionState::Paused | SessionState::Terminated | SessionState::Editing)
                         && !queued.iter().any(|r| r.calls("session_resume")) {
@@ -161,26 +237,26 @@ async fn dispatch(control: &ControlHandle, method: &str, params: Value) -> Resul
 
 fn tools() -> Value {
     let number = json!({"type":"integer","minimum":0});
+    let positive = json!({"type":"integer","minimum":1});
     let text = json!({"type":"string"});
     let point = json!({
         "type":"object","required":["x","y"],
         "properties":{"x":{"type":"number","minimum":0,"maximum":1},"y":{"type":"number","minimum":0,"maximum":1}}
     });
     let target = json!({"type":"object","minProperties":1,"maxProperties":1,"additionalProperties":false,
-        "properties":{"point":point,"query":text}});
+        "properties":{"point":point,"query":{"type":"string","maxLength":MAX_QUERY_BYTES}}});
     let rect = json!({"type":"object","required":["x","y","width","height"],
-        "properties":{"x":{"type":"integer"},"y":{"type":"integer"},"width":number,"height":number}});
+        "properties":{"x":{"type":"integer"},"y":{"type":"integer"},"width":positive,"height":positive}});
     let envelope = json!({
         "type":"object","required":["session_id","generation_id","seq","command_id","scene_revision"],
         "properties":{"session_id":text,"generation_id":number,"seq":number,"command_id":text,
             "observation_id":{"type":["integer","null"]},"scene_revision":number}
     });
-    let circle = json!({"type":"object","required":["center","radius_px"],"properties":{"center":point,"radius_px":{"type":"number","exclusiveMinimum":0}}});
+    let circle = json!({"type":"object","required":["center","radius_px"],"properties":{"center":point,"radius_px":{"type":"number","exclusiveMinimum":0,"maximum":MAX_RADIUS_PX}}});
     let box_shape = json!({"type":"object","required":["bounds"],"properties":{"bounds":rect}});
     let arrow =
         json!({"type":"object","required":["from","to"],"properties":{"from":point,"to":point}});
-    let label =
-        json!({"type":"object","required":["at","text"],"properties":{"at":point,"text":text}});
+    let label = json!({"type":"object","required":["at","text"],"properties":{"at":point,"text":{"type":"string","maxLength":MAX_LABEL_BYTES}}});
     let shape = json!({"type":"object","minProperties":1,"maxProperties":1,"additionalProperties":false,"properties":{
         "circle":circle,
         "box":box_shape,
@@ -194,14 +270,14 @@ fn tools() -> Value {
         "maxProperties":1,
         "additionalProperties":false,
         "properties":{
-            "text":{"type":"string","description":"Type literal text via Unicode injection; this is not a physical key press, so pages may see an empty KeyboardEvent.code. For a real key press (games, shortcut handlers), use key with a single-character chord instead."},
-            "key":{"type":"object","description":"Press a real key chord, e.g. {\"chord\":[\"Down\"]} or {\"chord\":[\"s\"]} for a single printable character as a virtual-key press.","required":["chord"],"properties":{"chord":{"type":"array","items":text,"minItems":1}}},
-            "click":{"type":"object","required":["target","button","count"],"properties":{"target":target,"button":{"type":"string","enum":["left","right","middle"]},"count":{"type":"integer","minimum":1,"maximum":255}}},
+            "text":{"type":"string","maxLength":MAX_TEXT_BYTES,"description":"Type literal text via Unicode injection; this is not a physical key press, so pages may see an empty KeyboardEvent.code. For a real key press (games, shortcut handlers), use key with a single-character chord instead."},
+            "key":{"type":"object","description":"Press a real key chord, e.g. {\"chord\":[\"Down\"]} or {\"chord\":[\"s\"]} for a single printable character as a virtual-key press.","required":["chord"],"properties":{"chord":{"type":"array","items":{"type":"string","maxLength":MAX_KEY_NAME_BYTES},"minItems":1,"maxItems":MAX_KEY_CHORD_LEN}}},
+            "click":{"type":"object","required":["target","button","count"],"properties":{"target":target,"button":{"type":"string","enum":["left","right","middle"]},"count":{"type":"integer","minimum":1,"maximum":MAX_CLICK_COUNT}}},
             "move":{"type":"object","required":["target"],"properties":{"target":target}},
             "drag":{"type":"object","required":["from","to"],"properties":{"from":target,"to":target}},
             "scroll":{"type":"object","required":["target","delta"],"properties":{"target":target,"delta":{"type":"integer"}}},
             "inspect":{"type":"object","properties":{"target":target}},
-            "wait":{"type":"object","required":["secs","nanos"],"properties":{"secs":number,"nanos":number}},
+            "wait":{"type":"object","required":["secs","nanos"],"properties":{"secs":{"type":"integer","minimum":0,"maximum":10},"nanos":number}},
             "circle":circle,
             "box":box_shape,
             "arrow":arrow,
@@ -210,7 +286,7 @@ fn tools() -> Value {
     });
     let update = json!({"type":"object","minProperties":1,"maxProperties":1,"additionalProperties":false,
         "properties":{"ready":action,"semantic_action":{"type":"object","required":["intent","target","expected_effect"],
-            "properties":{"intent":{"type":"string","description":"Use open_url, launch_app, focus_window or clipboard_paste for native operations."},"target":text,"expected_effect":text}}}});
+            "properties":{"intent":{"type":"string","enum":["open_url","launch_app","focus_window","clipboard_paste"],"description":"Use open_url, launch_app, focus_window or clipboard_paste for native operations."},"target":{"type":"string","maxLength":MAX_SEMANTIC_TARGET_BYTES},"expected_effect":{"type":"string","maxLength":MAX_SEMANTIC_EFFECT_BYTES}}}}});
     let empty = json!({"type":"object","properties":{},"additionalProperties":false});
     json!([
         {"name":"desktop_observe","description":"Capture a PNG and source display geometry without the HUD.","inputSchema":{
@@ -220,7 +296,7 @@ fn tools() -> Value {
         {"name":"desktop_batch","description":"Execute a fast sequential burst of 1-25 desktop actions in a single roundtrip (~10x faster than single desktop_act calls) and optionally return a fresh post-batch screenshot in the same response.","inputSchema":{
             "type":"object","required":["actions"],"properties":{"envelope":envelope,"actions":{"type":"array","minItems":1,"maxItems":25,"items":action},"observe_after":{"type":"object","additionalProperties":false,"properties":{"monitor_id":{"type":"string","minLength":1},"max_size":{"type":"array","items":{"type":"integer","minimum":1},"minItems":2,"maxItems":2}}}},"additionalProperties":false}},
         {"name":"overlay_annotate","description":"Append shapes on the captured desktop. An empty list clears the canvas.","inputSchema":{
-            "type":"object","properties":{"envelope":envelope,"base_revision":number,"shapes":{"type":"array","items":shape}},"required":["shapes"],"additionalProperties":false}},
+            "type":"object","properties":{"envelope":envelope,"base_revision":number,"shapes":{"type":"array","maxItems":MAX_SHAPES,"items":shape}},"required":["shapes"],"additionalProperties":false}},
         {"name":"session_status","description":"Read the current session state and revision counters.","inputSchema":empty},
         {"name":"session_resume","description":"Explicitly resume a paused or stopped session.","inputSchema":empty},
         {"name":"session_stop","description":"Stop automation, release held input and flush audio.","inputSchema":empty}
@@ -240,7 +316,7 @@ struct Act {
 struct BatchAct {
     envelope: Option<Envelope>,
     actions: Vec<Action>,
-    observe_after: Option<CaptureRequest>,
+    observe_after: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -249,6 +325,278 @@ struct Annotate {
     envelope: Option<Envelope>,
     base_revision: Option<u64>,
     shapes: Vec<OverlayShape>,
+}
+
+fn validate_point(p: NormPoint) -> Result<(), Value> {
+    if !p.x.is_finite() || !p.y.is_finite() || !(0.0..=1.0).contains(&p.x) || !(0.0..=1.0).contains(&p.y) {
+        return Err(error(-32602, "Point coordinates must be finite values in 0..=1"));
+    }
+    Ok(())
+}
+
+fn validate_target(target: &Target) -> Result<(), Value> {
+    match target {
+        Target::Point(p) => validate_point(*p),
+        Target::Query(q) => {
+            if q.len() > MAX_QUERY_BYTES {
+                return Err(error(-32602, "Target query exceeds maximum length"));
+            }
+            Ok(())
+        }
+    }
+}
+
+fn validate_shape(shape: &OverlayShape) -> Result<(), Value> {
+    match shape {
+        OverlayShape::Circle { center, radius_px } => {
+            validate_point(*center)?;
+            if !radius_px.is_finite() || *radius_px <= 0.0 || *radius_px > MAX_RADIUS_PX {
+                return Err(error(-32602, "Circle radius_px must be finite in (0, 10000]"));
+            }
+            Ok(())
+        }
+        OverlayShape::Box { bounds } => {
+            if bounds.width == 0 || bounds.height == 0 {
+                return Err(error(-32602, "Box bounds width and height must be >= 1"));
+            }
+            Ok(())
+        }
+        OverlayShape::Arrow { from, to } => {
+            validate_point(*from)?;
+            validate_point(*to)
+        }
+        OverlayShape::Label { at, text } => {
+            validate_point(*at)?;
+            if text.len() > MAX_LABEL_BYTES {
+                return Err(error(-32602, "Label text exceeds 512 bytes"));
+            }
+            Ok(())
+        }
+    }
+}
+
+fn validate_action(action: &Action, in_batch: bool) -> Result<(), Value> {
+    match action {
+        Action::Stop if in_batch => Err(error(
+            -32602,
+            "Action::Stop is not allowed inside desktop_batch; use session_stop",
+        )),
+        Action::Draw { .. } => Err(error(-32602, "Action::Draw is not supported over MCP")),
+        Action::Text(text) => {
+            if text.len() > MAX_TEXT_BYTES {
+                return Err(error(-32602, "Action::Text exceeds 4096 bytes"));
+            }
+            Ok(())
+        }
+        Action::Key { chord } => {
+            if chord.is_empty() || chord.len() > MAX_KEY_CHORD_LEN {
+                return Err(error(-32602, "Key chord must contain 1..=8 keys"));
+            }
+            if chord.iter().any(|k| k.trim().is_empty() || k.len() > MAX_KEY_NAME_BYTES) {
+                return Err(error(-32602, "Invalid key name in chord"));
+            }
+            Ok(())
+        }
+        Action::Click { target, count, .. } => {
+            validate_target(target)?;
+            if *count == 0 || *count > MAX_CLICK_COUNT {
+                return Err(error(-32602, "Click count must be between 1 and 5"));
+            }
+            Ok(())
+        }
+        Action::Move { target } | Action::Scroll { target, .. } => validate_target(target),
+        Action::Drag { from, to } => {
+            validate_target(from)?;
+            validate_target(to)
+        }
+        Action::Inspect { target } => {
+            if let Some(target) = target {
+                validate_target(target)?;
+            }
+            Ok(())
+        }
+        Action::Wait(duration) => {
+            if *duration > MAX_WAIT_DURATION {
+                return Err(error(-32602, "Wait duration exceeds 10000ms"));
+            }
+            Ok(())
+        }
+        Action::Circle { center, radius_px } => validate_shape(&OverlayShape::Circle {
+            center: *center,
+            radius_px: *radius_px,
+        }),
+        Action::Box { bounds } => validate_shape(&OverlayShape::Box { bounds: *bounds }),
+        Action::Arrow { from, to } => validate_shape(&OverlayShape::Arrow {
+            from: *from,
+            to: *to,
+        }),
+        Action::Label { at, text } => {
+            validate_point(*at)?;
+            if text.len() > MAX_LABEL_BYTES {
+                return Err(error(-32602, "Label text exceeds 512 bytes"));
+            }
+            Ok(())
+        }
+        Action::Stop | Action::Clear => Ok(()),
+    }
+}
+
+fn validate_semantic_action(intent: &str, target: &str, expected_effect: &str) -> Result<(), Value> {
+    if !matches!(
+        intent,
+        "open_url" | "launch_app" | "focus_window" | "clipboard_paste"
+    ) {
+        return Err(error(
+            -32602,
+            "Unsupported semantic_action intent; allowed: open_url, launch_app, focus_window, clipboard_paste",
+        ));
+    }
+    if target.len() > MAX_SEMANTIC_TARGET_BYTES {
+        return Err(error(-32602, "semantic_action target exceeds maximum length"));
+    }
+    if expected_effect.len() > MAX_SEMANTIC_EFFECT_BYTES {
+        return Err(error(
+            -32602,
+            "semantic_action expected_effect exceeds maximum length",
+        ));
+    }
+    if intent == "launch_app" && target.contains(['*', '?']) {
+        return Err(error(
+            -32602,
+            "Wildcard characters are not allowed in launch_app target",
+        ));
+    }
+    Ok(())
+}
+
+/// Mirror `control::gate::shell` for concatenated adjacent `Action::Text` steps
+/// in `desktop_batch` so shell commands cannot be smuggled by splitting words.
+fn is_shell_command(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    let multi = [
+        "| sh",
+        "| bash",
+        "| iex",
+        "| powershell",
+        "cmd.exe",
+        "git push --force",
+        "git push -f",
+        "git reset --hard",
+        "reg delete",
+        "vssadmin delete",
+        "cipher /w",
+        "> /dev/",
+        "invoke-expression",
+        "invoke-webrequest",
+        "invoke-restmethod",
+        "-encodedcommand",
+        " -enc ",
+    ];
+    if multi.iter().any(|m| lower.contains(m)) {
+        return true;
+    }
+    lower
+        .split(|c: char| !c.is_alphanumeric() && c != '-')
+        .any(|word| {
+            matches!(
+                word,
+                "rm" | "rmdir"
+                    | "del"
+                    | "erase"
+                    | "shred"
+                    | "unlink"
+                    | "mkfs"
+                    | "dd"
+                    | "wipefs"
+                    | "truncate"
+                    | "chmod"
+                    | "chown"
+                    | "chgrp"
+                    | "setfacl"
+                    | "remove-item"
+                    | "diskpart"
+                    | "icacls"
+                    | "revoke"
+                    | "grant"
+                    | "powershell"
+                    | "pwsh"
+                    | "iex"
+                    | "iwr"
+                    | "curl"
+                    | "wget"
+                    | "certutil"
+                    | "bitsadmin"
+                    | "mshta"
+                    | "rundll32"
+                    | "regsvr32"
+                    | "shutdown"
+                    | "format"
+                    | "bcdedit"
+                    | "schtasks"
+                    | "netsh"
+                    | "sudo"
+                    | "pkexec"
+                    | "printenv"
+            )
+        })
+}
+
+fn check_batch_split_shell(actions: &[Action]) -> Result<(), Value> {
+    let mut combined = String::new();
+    let mut text_steps = 0usize;
+    for action in actions {
+        match action {
+            Action::Text(text) => {
+                combined.push_str(text);
+                text_steps += 1;
+            }
+            Action::Wait(_) if text_steps > 0 => {}
+            _ => {
+                if text_steps >= 2 && is_shell_command(&combined) {
+                    return Err(error(
+                        -32602,
+                        "Split shell command sequence is not allowed in desktop_batch",
+                    ));
+                }
+                combined.clear();
+                text_steps = 0;
+            }
+        }
+    }
+    if text_steps >= 2 && is_shell_command(&combined) {
+        return Err(error(
+            -32602,
+            "Split shell command sequence is not allowed in desktop_batch",
+        ));
+    }
+    Ok(())
+}
+
+fn sanitize_mcp_message(msg: &str) -> String {
+    let scrubbed = crate::session_log::redact_secrets(msg);
+    let mut out = Vec::new();
+    for token in scrubbed.split_whitespace() {
+        let trimmed = token.trim_matches(|c: char| {
+            matches!(c, '\'' | '"' | '(' | ')' | '[' | ']' | ',' | ';' | ':')
+        });
+        let looks_like_win_path = trimmed.len() >= 3
+            && trimmed.as_bytes()[0].is_ascii_alphabetic()
+            && trimmed.as_bytes()[1] == b':'
+            && matches!(trimmed.as_bytes()[2], b'\\' | b'/');
+        let looks_like_unc = trimmed.starts_with(r"\\");
+        let looks_like_unix_path = trimmed.starts_with("/Users/")
+            || trimmed.starts_with("/home/")
+            || trimmed.starts_with("/etc/")
+            || trimmed.starts_with("/var/")
+            || trimmed.starts_with("/tmp/")
+            || trimmed.starts_with("/proc/");
+        if looks_like_win_path || looks_like_unc || looks_like_unix_path {
+            out.push("[REDACTED_PATH]");
+        } else {
+            out.push(token);
+        }
+    }
+    out.join(" ")
 }
 
 fn params<T: DeserializeOwned>(value: Value) -> Result<T, Value> {
@@ -286,8 +634,12 @@ fn blocked(state: SessionState) -> Value {
 fn control_error(err: ControlError) -> Value {
     match err {
         ControlError::Blocked(state) => blocked(state),
-        ControlError::InvalidRequest(reason) => error(-32602, reason),
-        _ => error(-32000, err.to_string()),
+        ControlError::InvalidRequest(reason) => error(-32602, sanitize_mcp_message(&reason)),
+        ControlError::Unavailable => error(-32000, "Control session is unavailable"),
+        ControlError::Desktop(_) => error(-32000, "Desktop operation failed"),
+        ControlError::Overlay(_) => error(-32000, "Overlay operation failed"),
+        ControlError::Audio(_) => error(-32000, "Audio operation failed"),
+        ControlError::Model(_) => error(-32000, "Model operation failed"),
     }
 }
 
@@ -354,70 +706,178 @@ async fn call(control: &ControlHandle, request: Value) -> Result<Value, Value> {
             if batch.actions.is_empty() || batch.actions.len() > 25 {
                 return Err(error(-32602, "Provide 1..25 actions in desktop_batch"));
             }
-            let mut cur_env = batch.envelope;
+            let observe_after = batch
+                .observe_after
+                .map(capture_params)
+                .transpose()?;
+            for step in &batch.actions {
+                validate_action(step, true)?;
+            }
+            check_batch_split_shell(&batch.actions)?;
+            let mut initial_envelope = Some(batch.envelope.unwrap_or_else(|| envelope(&status)));
+            let pinned_session_id = initial_envelope
+                .as_ref()
+                .map(|e| e.session_id.clone())
+                .unwrap_or_default();
+            let pinned_generation = initial_envelope
+                .as_ref()
+                .map(|e| e.generation_id)
+                .unwrap_or(status.generation_id);
             let mut results = Vec::with_capacity(batch.actions.len());
             for (idx, step) in batch.actions.into_iter().enumerate() {
                 let st = control.status().await.map_err(control_error)?;
                 if control::blocked(st.state) {
                     return Err(blocked(st.state));
                 }
-                let mut hdr = envelope(&st);
-                if idx == 0
-                    && let Some(ref supplied) = cur_env
-                    && supplied.observation_id.is_some()
-                {
-                    hdr.observation_id = supplied.observation_id;
-                }
+                let hdr = if idx == 0 {
+                    initial_envelope.take().unwrap_or_else(|| envelope(&st))
+                } else {
+                    if st.generation_id != pinned_generation || st.session_id != pinned_session_id {
+                        return Ok(tool_result(
+                            json!({
+                                "status": "nack",
+                                "completed": idx,
+                                "reason": "Stale generation",
+                                "current_generation": st.generation_id,
+                                "current_revision": st.scene_revision,
+                                "results": results,
+                            }),
+                            true,
+                        ));
+                    }
+                    Envelope {
+                        session_id: pinned_session_id.clone(),
+                        generation_id: pinned_generation,
+                        ..envelope(&st)
+                    }
+                };
                 let outcome = control
                     .submit(hdr, Update::Ready(step))
                     .await
                     .map_err(control_error)?;
                 match outcome {
                     ResultMsg::Executed { receipt, .. } => {
-                        cur_env = Some(Envelope {
-                            observation_id: Some(receipt.observation_id),
-                            ..envelope(&st)
-                        });
                         results.push(json!({"step": idx, "status": "executed", "observation_id": receipt.observation_id}));
                     }
                     ResultMsg::Verified(evidence) => {
-                        cur_env = Some(Envelope {
-                            observation_id: Some(evidence.observation_id),
-                            ..envelope(&st)
-                        });
                         results.push(json!({"step": idx, "status": "verified", "observation_id": evidence.observation_id}));
                     }
                     ResultMsg::Failed(reason) => {
+                        let reason = sanitize_mcp_message(&reason);
                         results.push(json!({"step": idx, "status": "failed", "reason": reason}));
-                        return Ok(tool_result(json!({"status": "failed", "completed": idx, "results": results}), true));
+                        return Ok(tool_result(
+                            json!({"status": "failed", "completed": idx, "results": results}),
+                            true,
+                        ));
                     }
-                    ResultMsg::Nack { reason, .. } => {
+                    ResultMsg::Nack {
+                        reason,
+                        current_generation,
+                        current_revision,
+                    } => {
                         let st2 = control.status().await.map_err(control_error)?;
                         if let Some(review_id) = st2.review_id {
-                            return Ok(tool_result(json!({"status": "reviewing", "review_id": review_id, "completed": idx, "reason": reason, "results": results}), false));
+                            return Ok(tool_result(
+                                json!({
+                                    "status": "reviewing",
+                                    "review_id": review_id,
+                                    "completed": idx,
+                                    "reason": reason,
+                                    "results": results,
+                                }),
+                                false,
+                            ));
                         }
-                        return Ok(tool_result(json!({"status": "nack", "completed": idx, "reason": reason, "results": results}), true));
+                        if control::blocked(st2.state) {
+                            return Err(blocked(st2.state));
+                        }
+                        return Ok(tool_result(
+                            json!({
+                                "status": "nack",
+                                "completed": idx,
+                                "reason": reason,
+                                "current_generation": current_generation,
+                                "current_revision": current_revision,
+                                "results": results,
+                            }),
+                            true,
+                        ));
                     }
                 }
             }
-            if let Some(cap) = batch.observe_after {
+            if let Some(cap) = observe_after {
                 let st = control.status().await.map_err(control_error)?;
+                if control::blocked(st.state) {
+                    return Err(blocked(st.state));
+                }
+                if st.generation_id != pinned_generation || st.session_id != pinned_session_id {
+                    return Ok(tool_result(
+                        json!({
+                            "status": "nack",
+                            "completed": results.len(),
+                            "reason": "Stale generation",
+                            "current_generation": st.generation_id,
+                            "current_revision": st.scene_revision,
+                            "results": results,
+                        }),
+                        true,
+                    ));
+                }
                 let obs = control.observe(cap).await.map_err(control_error)?;
-                return screenshot(envelope(&st), obs).await;
+                return screenshot_with_extra(
+                    envelope(&st),
+                    obs,
+                    Some(json!({
+                        "status": "ok",
+                        "executed": results.len(),
+                        "results": results,
+                    })),
+                )
+                .await;
             }
-            return Ok(tool_result(json!({"status": "ok", "executed": results.len(), "results": results}), false));
+            return Ok(tool_result(
+                json!({"status": "ok", "executed": results.len(), "results": results}),
+                false,
+            ));
         }
         "desktop_act" => {
             let act: Act = params(args)?;
             let update = match (act.action, act.update) {
-                (Some(action), None) => Update::Ready(action),
-                (None, Some(update @ (Update::Ready(_) | Update::SemanticAction { .. }))) => update,
+                (Some(action), None) => {
+                    validate_action(&action, false)?;
+                    Update::Ready(action)
+                }
+                (None, Some(Update::Ready(action))) => {
+                    validate_action(&action, false)?;
+                    Update::Ready(action)
+                }
+                (
+                    None,
+                    Some(Update::SemanticAction {
+                        intent,
+                        target,
+                        expected_effect,
+                    }),
+                ) => {
+                    validate_semantic_action(&intent, &target, &expected_effect)?;
+                    Update::SemanticAction {
+                        intent,
+                        target,
+                        expected_effect,
+                    }
+                }
                 _ => return Err(error(-32602, "Provide one action or semantic update")),
             };
             (act.envelope.unwrap_or_else(|| envelope(&status)), update)
         }
         _ => {
             let annotation: Annotate = params(args)?;
+            if annotation.shapes.len() > MAX_SHAPES {
+                return Err(error(-32602, "Too many shapes (maximum 64)"));
+            }
+            for shape in &annotation.shapes {
+                validate_shape(shape)?;
+            }
             let header = annotation.envelope.unwrap_or_else(|| envelope(&status));
             let base_revision = annotation.base_revision.unwrap_or(header.scene_revision);
             (
@@ -444,7 +904,7 @@ async fn call(control: &ControlHandle, request: Value) -> Result<Value, Value> {
         }),
         ResultMsg::Failed(reason) => {
             return Ok(tool_result(
-                json!({"status":"failed","reason":reason}),
+                json!({"status":"failed","reason":sanitize_mcp_message(&reason)}),
                 true,
             ));
         }
@@ -474,7 +934,15 @@ async fn call(control: &ControlHandle, request: Value) -> Result<Value, Value> {
     Ok(tool_result(data, false))
 }
 
-async fn screenshot(mut header: Envelope, observation: Observation) -> Result<Value, Value> {
+async fn screenshot(header: Envelope, observation: Observation) -> Result<Value, Value> {
+    screenshot_with_extra(header, observation, None).await
+}
+
+async fn screenshot_with_extra(
+    mut header: Envelope,
+    observation: Observation,
+    extra: Option<Value>,
+) -> Result<Value, Value> {
     let frame = observation.frame;
     let (width, height) = frame.dimensions();
     let data = tokio::task::spawn_blocking(move || {
@@ -484,11 +952,11 @@ async fn screenshot(mut header: Envelope, observation: Observation) -> Result<Va
     })
     .await
     .map_err(|_| error(-32603, "Image encoder unavailable"))?
-    .map_err(|err| error(-32603, err.to_string()))?;
+    .map_err(|_| error(-32603, "Image encoding failed"))?;
     header.observation_id = Some(observation.observation_id);
     // Omit structuredContent on image-bearing responses: clients such as Codex
     // CLI serialize structuredContent alone and drop the sibling image block.
-    let meta = json!({
+    let mut meta = json!({
         "observation_id": observation.observation_id,
         "envelope": header,
         "bounds": observation.bounds,
@@ -498,6 +966,13 @@ async fn screenshot(mut header: Envelope, observation: Observation) -> Result<Va
         "width": width,
         "height": height,
     });
+    if let Some(Value::Object(extra_map)) = extra
+        && let Some(meta_map) = meta.as_object_mut()
+    {
+        for (k, v) in extra_map {
+            meta_map.insert(k, v);
+        }
+    }
     Ok(json!({
         "content": [
             {"type": "text", "text": meta.to_string()},

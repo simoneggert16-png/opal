@@ -13,6 +13,12 @@ def main() -> None:
     parser.add_argument("--model-dir", type=Path, required=True)
     parser.add_argument("--device", required=True, help="Inference device, e.g. cuda:0")
     parser.add_argument("--port", type=int, default=8000)
+    parser.add_argument(
+        "--trust-remote-code",
+        action="store_true",
+        default=False,
+        help="Allow executing custom Python code from the local model snapshot.",
+    )
     args = parser.parse_args()
     if not args.model_dir.is_dir():
         parser.error("--model-dir must be a local VLX-Decide snapshot")
@@ -22,7 +28,7 @@ def main() -> None:
     model = AutoModel.from_pretrained(
         str(args.model_dir.resolve()),
         local_files_only=True,
-        trust_remote_code=True,
+        trust_remote_code=args.trust_remote_code,
         verify="full",
         device=args.device,
     )

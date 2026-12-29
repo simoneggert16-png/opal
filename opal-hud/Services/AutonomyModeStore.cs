@@ -14,6 +14,8 @@ namespace Opal.Services;
 /// </summary>
 public static class AutonomyModeStore
 {
+    private static readonly object SaveLock = new();
+
     public static readonly (string Id, string Label)[] Modes =
     [
         ("manual", "Manuell  —  Immer bestätigen / Read-Only"),
@@ -28,21 +30,27 @@ public static class AutonomyModeStore
 
     public static string Load()
     {
+        if (!File.Exists(ConfigPath)) return "auto";
         try
         {
-            if (!File.Exists(ConfigPath)) return "auto";
-            using var doc = JsonDocument.Parse(File.ReadAllText(ConfigPath, Encoding.UTF8));
+            using var fs = new FileStream(ConfigPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var doc = JsonDocument.Parse(fs);
             if (doc.RootElement.TryGetProperty("mode", out var m) && m.ValueKind == JsonValueKind.String)
             {
-                string val = (m.GetString() ?? "auto").Trim().ToLowerInvariant();
+                string val = (m.GetString() ?? string.Empty).Trim().ToLowerInvariant();
                 if (Modes.Any(x => x.Id == val)) return val;
             }
+            // Existing file has corrupt/unrecognized mode -> fail-safe to most restrictive mode
+            return "manual";
         }
-        catch { }
-        return "auto";
+        catch
+        {
+            // Existing file is unreadable or malformed -> fail-safe to manual
+            return "manual";
+        }
     }
 
-    public static string DisplayName(string id) => id switch
+    public static string DisplayName(string id) => (id ?? "").Trim().ToLowerInvariant() switch
     {
         "manual" => "Manuell",
         "safe" => "Sicher",
@@ -52,18 +60,31 @@ public static class AutonomyModeStore
 
     public static void Save(string modeId)
     {
-        try
+        lock (SaveLock)
         {
-            string normalized = Modes.Any(x => x.Id == modeId) ? modeId : "auto";
-            string? dir = Path.GetDirectoryName(ConfigPath);
-            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-            var json = JsonSerializer.Serialize(
-                new { mode = normalized },
-                new JsonSerializerOptions { WriteIndented = true });
-            string tmp = ConfigPath + ".tmp";
-            File.WriteAllText(tmp, json + "\n", new UTF8Encoding(false));
-            File.Move(tmp, ConfigPath, overwrite: true);
+            string tmp = $"{ConfigPath}.{Guid.NewGuid():N}.tmp";
+            try
+            {
+                string candidate = (modeId ?? string.Empty).Trim().ToLowerInvariant();
+                string normalized = Modes.Any(x => x.Id == candidate) ? candidate : "auto";
+                string? dir = Path.GetDirectoryName(ConfigPath);
+                if (!string.IsNullOrEmpty(dir))
+                {
+                    if (!OpalSecurity.HardenUserDirectory(dir))
+                        Directory.CreateDirectory(dir);
+                }
+                var json = JsonSerializer.Serialize(
+                    new { mode = normalized },
+                    new JsonSerializerOptions { WriteIndented = true });
+                File.WriteAllText(tmp, json + "\n", new UTF8Encoding(false));
+                OpalSecurity.HardenUserFile(tmp);
+                File.Move(tmp, ConfigPath, overwrite: true);
+                OpalSecurity.HardenUserFile(ConfigPath);
+            }
+            catch
+            {
+                try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+            }
         }
-        catch { }
     }
 }

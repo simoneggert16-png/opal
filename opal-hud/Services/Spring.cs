@@ -9,15 +9,24 @@ public struct SpringValue
     public double Value;
     public double Velocity;
     public double Target;
+    public double PositionEpsilon;
+    public double VelocityEpsilon;
 
-    public SpringValue(double initial)
+    public SpringValue(double initial, double positionEpsilon = 0.25, double velocityEpsilon = 2.0)
     {
         Value = initial;
         Target = initial;
         Velocity = 0;
+        PositionEpsilon = positionEpsilon > 0.0 ? positionEpsilon : 0.25;
+        VelocityEpsilon = velocityEpsilon > 0.0 ? velocityEpsilon : 2.0;
     }
 
-    public bool IsSettled => Math.Abs(Target - Value) < 0.25 && Math.Abs(Velocity) < 2.0;
+    private double EffectivePositionEpsilon => PositionEpsilon > 0.0 ? PositionEpsilon : 0.25;
+    private double EffectiveVelocityEpsilon => VelocityEpsilon > 0.0 ? VelocityEpsilon : 2.0;
+
+    public bool IsSettled =>
+        Math.Abs(Target - Value) < EffectivePositionEpsilon &&
+        Math.Abs(Velocity) < EffectiveVelocityEpsilon;
 
     public void Snap(double v)
     {

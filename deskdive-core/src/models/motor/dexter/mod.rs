@@ -45,8 +45,20 @@ impl Dexter {
         let url = profile.endpoint_url()?;
         let mut endpoint = Url::parse(url)
             .ok()
-            .filter(|url| matches!(url.scheme(), "ws" | "wss") && url.has_host())
+            .filter(|url| {
+                matches!(url.scheme(), "ws" | "wss")
+                    && url.has_host()
+                    && url.username().is_empty()
+                    && url.password().is_none()
+                    && url.query().is_none()
+                    && url.fragment().is_none()
+            })
             .ok_or_else(|| ModelError::Config("Invalid VLA endpoint".into()))?;
+        if endpoint.scheme() == "ws" && !super::vision::is_loopback_url(&endpoint) {
+            return Err(ModelError::Config(
+                "Refusing unencrypted non-loopback ws:// VLA endpoint. Use wss://.".into(),
+            ));
+        }
         if endpoint.path() == "/" {
             endpoint.set_path("/ws");
         }

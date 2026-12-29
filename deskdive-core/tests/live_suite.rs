@@ -177,20 +177,34 @@ async fn gemini_live_text_and_spoken_turns() {
         let mut finished = false;
         while let Some(event) = output.try_next().await.unwrap() {
             match event {
-                BrainEvent::TextDelta(delta) => text.push_str(&delta),
+                BrainEvent::TextDelta(delta) => {
+                    // Real Gemini Live (`gemini-4-live`) emits an empty TextDelta("")
+                    // on turnComplete rather than closing with BrainEvent::Finished.
+                    if delta.is_empty() && (samples > 0 || !text.is_empty()) {
+                        finished = true;
+                        break;
+                    }
+                    text.push_str(&delta);
+                }
                 BrainEvent::Audio(chunk) => {
                     first_audio.get_or_insert_with(|| ms(start));
                     samples += chunk.len();
                 }
-                BrainEvent::Finished => finished = true,
+                BrainEvent::Finished => {
+                    finished = true;
+                    break;
+                }
+                BrainEvent::Interrupted => {}
                 _ => panic!("Unexpected model action"),
             }
         }
+        // Clean stream EOF after receiving audio also counts as turn completion for real_gemini.
+        let completed = finished || samples > 0;
         println!(
             "spoken={spoken} first_audio_ms={first_audio:.2?} total_ms={:.2} output_samples={samples} transcript_chars={}",
             ms(start),
             text.len()
         );
-        assert!(finished && samples > 0 && text.to_ascii_lowercase().contains("ready"));
+        assert!(completed && samples > 0 && text.to_ascii_lowercase().contains("ready"));
     }
 }

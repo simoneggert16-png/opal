@@ -325,7 +325,7 @@ impl Work {
             next = frame.captured_at + FRAME_PERIOD;
             let now = Instant::now();
             if next < now {
-                next = now + FRAME_PERIOD;
+                next = now;
             }
             {
                 let mut times = times.lock().unwrap();
@@ -467,6 +467,7 @@ struct Trajectory {
     buttons: [bool; 2],
     receipt: Option<Receipt>,
     last_sample_obs_id: u64,
+    last_point: Option<NormPoint>,
     completed_clicks: u8,
     click_anchor: Option<NormPoint>,
     last_press_at: Option<Instant>,
@@ -612,12 +613,22 @@ impl Trajectory {
             } else {
                 state.point
             };
-            let mut receipt = work.apply_now(id, Primitive::Move { point }).await?;
+            let mut receipt = if self.last_point != Some(point) {
+                let r = work.apply_now(id, Primitive::Move { point }).await?;
+                self.last_point = Some(point);
+                telemetry::record_schedule_drift(
+                    r.started_at.saturating_duration_since(due),
+                    false,
+                );
+                r
+            } else {
+                self.receipt.unwrap_or(Receipt {
+                    observation_id: id,
+                    started_at: now,
+                    completed_at: now,
+                })
+            };
             let started_at = self.receipt.unwrap_or(receipt).started_at;
-            telemetry::record_schedule_drift(
-                receipt.started_at.saturating_duration_since(due),
-                false,
-            );
             for ((held, pressed), button) in self
                 .buttons
                 .iter_mut()

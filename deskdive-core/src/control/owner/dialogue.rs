@@ -46,65 +46,105 @@ impl BrainStep {
 
 pub(super) struct Dialogue {
     events: stream::Peekable<stream::Fuse<Output<BrainEvent>>>,
-    deferred: VecDeque<BrainStep>,
+    deferred_updates: VecDeque<BrainStep>,
+    deferred_audio: VecDeque<BrainEvent>,
     pending_feedback: VecDeque<BrainInput>,
     pending_audio: VecDeque<Vec<i16>>,
     finishing: bool,
     eof: bool,
     opening_generation: u64,
-    pub deadline: Instant,
+    opening_scene_revision: u64,
+    pub deadline: Option<Instant>,
     pub input: mpsc::Sender<BrainInput>,
     _cancel: tokio_util::sync::DropGuard,
 }
 
 impl Dialogue {
-    fn bind_turn(&self, envelope: &mut Envelope, status: &ControlStatus) {
+    pub(super) fn arm_deadline(&mut self, timeout: Duration) {
+        self.deadline = Some(Instant::now() + timeout);
+    }
+
+    pub(super) fn clear_deadline(&mut self) {
+        self.deadline = None;
+    }
+
+    fn clear_deferred(&mut self) {
+        self.deferred_updates.clear();
+        self.deferred_audio.clear();
+    }
+
+    fn bind_turn(&self, envelope: &mut Envelope, update: &mut Update, status: &ControlStatus) {
         // The stream keeps its opening Ctx across interruptions. Rebind only
-        // that stream's updates, retaining any explicit frame/scene checks.
+        // that stream's post-barge-in updates, retaining explicit frame/scene fencing.
         if envelope.generation_id == self.opening_generation
             && self.opening_generation != status.generation_id
         {
+            let stale_obs = envelope
+                .observation_id
+                .is_some_and(|obs| Some(obs) != status.observation_id);
+            let stale_rev = envelope.scene_revision != self.opening_scene_revision
+                && envelope.scene_revision != status.scene_revision;
+            if stale_obs || stale_rev {
+                return;
+            }
             envelope.generation_id = status.generation_id;
-            if envelope.observation_id.is_none() && envelope.scene_revision == 0 {
+            if envelope.observation_id.is_none()
+                && envelope.scene_revision == self.opening_scene_revision
+            {
+                let old_rev = envelope.scene_revision;
                 envelope.scene_revision = status.scene_revision;
+                if let Update::SceneDelta { base_revision, .. } = update
+                    && *base_revision == old_rev
+                {
+                    *base_revision = status.scene_revision;
+                }
             }
         }
     }
 
     fn defer(&mut self, event: BrainEvent) -> Result<(), String> {
-        if self.deferred.len() == DEFERRED_LIMIT {
+        if self.deferred_updates.len() + self.deferred_audio.len() >= DEFERRED_LIMIT {
             // Stopping reads here could hide a withdrawal behind a full queue.
             return Err(ModelError::Protocol(
                 "Too many queued events while waiting for the desktop".into(),
             )
             .to_string());
         }
-        if let BrainEvent::Update { envelope, update } = &event {
-            let waiting = self
-                .deferred
-                .iter()
-                .filter(|entry| entry.envelope().is_some());
-            if waiting.clone().count() >= MAX_TOTAL_QUEUED {
-                return Err("Too many queued updates".into());
+        match event {
+            BrainEvent::Audio(_) => {
+                self.deferred_audio.push_back(event);
+                Ok(())
             }
-            if waiting
-                .filter(|entry| matches!(entry, BrainStep::Event(_)))
-                .count()
-                >= MAX_QUEUED_UPDATES
-            {
-                if !matches!(update, Update::Begin(_) | Update::Delta(_)) {
-                    self.deferred.push_back(BrainStep::Reject(envelope.clone()));
+            other => {
+                if let BrainEvent::Update { envelope, update } = &other {
+                    let waiting = self
+                        .deferred_updates
+                        .iter()
+                        .filter(|entry| entry.envelope().is_some());
+                    if waiting.clone().count() >= MAX_TOTAL_QUEUED {
+                        return Err("Too many queued updates".into());
+                    }
+                    if waiting
+                        .filter(|entry| matches!(entry, BrainStep::Event(_)))
+                        .count()
+                        >= MAX_QUEUED_UPDATES
+                    {
+                        if !matches!(update, Update::Begin(_) | Update::Delta(_)) {
+                            self.deferred_updates
+                                .push_back(BrainStep::Reject(envelope.clone()));
+                        }
+                        return Ok(());
+                    }
                 }
-                return Ok(());
+                self.deferred_updates.push_back(BrainStep::Event(other));
+                Ok(())
             }
         }
-        self.deferred.push_back(BrainStep::Event(event));
-        Ok(())
     }
 
     fn prune(&mut self, envelope: &Envelope, live: bool) -> bool {
-        let before = self.deferred.len();
-        self.deferred.retain(|entry| {
+        let before = self.deferred_updates.len();
+        self.deferred_updates.retain(|entry| {
             !entry.envelope().is_some_and(|queued| {
                 queued.command_id == envelope.command_id
                     && (live
@@ -116,7 +156,7 @@ impl Dialogue {
                                 || queued.observation_id == envelope.observation_id)))
             })
         });
-        self.deferred.len() < before
+        self.deferred_updates.len() < before
     }
 
     pub async fn next_event(
@@ -126,16 +166,9 @@ impl Dialogue {
         busy: bool,
     ) -> Result<BrainStep, String> {
         loop {
-            let has_deferred_audio = self
-                .deferred
-                .iter()
-                .any(|step| matches!(step, BrainStep::Event(BrainEvent::Audio(_))));
-            let can_drain = !reviewing
-                && ((!has_job && !self.deferred.is_empty())
-                    || matches!(
-                        self.deferred.front(),
-                        Some(BrainStep::Event(BrainEvent::Audio(_)))
-                    ));
+            let can_drain_audio = !reviewing && !self.deferred_audio.is_empty();
+            let can_drain_update = !reviewing && !has_job && !self.deferred_updates.is_empty();
+            let can_drain = can_drain_audio || can_drain_update;
             // Give a self-waking transport another poll before dispatching a
             // queued action. A withdrawal may be waiting behind a cooperative yield.
             let incoming = tokio::select! {
@@ -145,7 +178,10 @@ impl Dialogue {
                     if !tokio::task::coop::has_budget_remaining() {
                         continue;
                     }
-                    return Ok(self.deferred.pop_front().unwrap());
+                    if can_drain_audio {
+                        return Ok(BrainStep::Event(self.deferred_audio.pop_front().unwrap()));
+                    }
+                    return Ok(self.deferred_updates.pop_front().unwrap());
                 }
                 else => return std::future::pending().await,
             };
@@ -180,10 +216,13 @@ impl Dialogue {
                             update: Update::Ready(Action::Stop),
                             ..
                         } => reviewing,
-                        BrainEvent::Update { .. } | BrainEvent::TextDelta(_) => {
-                            busy || !self.deferred.is_empty()
+                        BrainEvent::Update { .. } => {
+                            has_job || reviewing || !self.deferred_updates.is_empty()
                         }
-                        BrainEvent::Audio(_) => reviewing || has_deferred_audio,
+                        BrainEvent::TextDelta(_) => {
+                            busy || reviewing || !self.deferred_updates.is_empty()
+                        }
+                        BrainEvent::Audio(_) => reviewing || !self.deferred_audio.is_empty(),
                         BrainEvent::Finished | BrainEvent::Interrupted => false,
                     };
                     if defer {
@@ -240,13 +279,15 @@ impl Dialogue {
     }
 
     fn idle(&self) -> bool {
-        self.deferred.is_empty() && self.pending_feedback.is_empty()
+        self.deferred_updates.is_empty()
+            && self.deferred_audio.is_empty()
+            && self.pending_feedback.is_empty()
     }
 
     /// True when another planned action update is already queued right behind the current one
     /// (e.g. `[click, text, Enter, wait]` burst), so intermediate throwaway captures can be skipped.
     pub(super) fn has_queued_update(&mut self) -> bool {
-        self.deferred
+        self.deferred_updates
             .iter()
             .any(|step| matches!(step, BrainStep::Event(BrainEvent::Update { .. })))
             || matches!(
@@ -386,6 +427,8 @@ impl Owner {
     }
 
     pub(super) fn open_brain(&mut self, prompt: BrainInput) {
+        let is_idle_prewarm = self.is_headless_voice()
+            && matches!(&prompt, BrainInput::Audio(pcm) if pcm.is_empty());
         let (input, mut rx) = mpsc::channel(128);
         let _ = input.try_send(prompt);
         if let Some(observation) = self.last.clone() {
@@ -396,7 +439,7 @@ impl Owner {
         }
         let ctx = self.stream_context();
         let cancel = ctx.cancellation_token.clone().drop_guard();
-        let deadline = Instant::now() + self.config.model_timeout;
+        let deadline = (!is_idle_prewarm).then(|| Instant::now() + self.config.model_timeout);
         let events = self
             .models
             .brain
@@ -408,8 +451,10 @@ impl Owner {
             pending_audio: VecDeque::new(),
             finishing: false,
             eof: false,
-            deferred: VecDeque::new(),
+            deferred_updates: VecDeque::new(),
+            deferred_audio: VecDeque::new(),
             opening_generation: self.status.generation_id,
+            opening_scene_revision: self.status.scene_revision,
             _cancel: cancel,
             deadline,
         });
@@ -429,7 +474,7 @@ impl Owner {
         if let Some(pending) = &mut self.pending {
             pending.withdraw(None);
             if let Some(brain) = &mut self.dialogue {
-                brain.deferred.clear();
+                brain.clear_deferred();
             }
             self.stop_playback().await;
             return;
@@ -440,15 +485,19 @@ impl Owner {
             // The opening PCM is already on this socket. Detach it during
             // cleanup so a drained job cannot reply to a withdrawn tool.
             let microphone = self.speech.take();
-            brain.deferred.clear();
+            brain.clear_deferred();
             brain.pending_feedback.clear();
             brain.finishing = false;
             if self.interrupt(Running).await.is_ok() {
-                brain.deadline = Instant::now() + self.config.model_timeout;
+                if self.is_headless_voice() {
+                    brain.clear_deadline();
+                } else {
+                    brain.arm_deadline(self.config.model_timeout);
+                }
                 self.dialogue = Some(brain);
                 self.speech = microphone;
                 if let Err(error) = self.present().await {
-                    self.pause_with_error(error).await;
+                    self.recover_headless_or_pause(error, false).await;
                 }
             }
             return;
@@ -591,15 +640,15 @@ impl Owner {
         match event {
             BrainEvent::Update {
                 mut envelope,
-                update,
+                mut update,
             } => {
-                let mut brain = self.dialogue.as_mut();
-                if let Some(b) = &mut brain {
-                    b.bind_turn(&mut envelope, &self.status);
-                    if self.models.capabilities.brain_audio_output
-                        || !self.models.capabilities.brain_audio_input
-                    {
-                        b.deadline = Instant::now() + self.config.model_timeout;
+                let arm = self.models.capabilities.brain_audio_output
+                    || !self.models.capabilities.brain_audio_input
+                    || self.is_headless_voice();
+                if let Some(b) = &mut self.dialogue {
+                    b.bind_turn(&mut envelope, &mut update, &self.status);
+                    if arm {
+                        b.arm_deadline(self.config.model_timeout);
                     }
                 }
                 if let Update::Cancelled(reason) = &update {
@@ -635,10 +684,10 @@ impl Owner {
                 .await;
             }
             BrainEvent::Audio(pcm) => {
-                if self.models.capabilities.brain_audio_output
+                if (self.models.capabilities.brain_audio_output || self.is_headless_voice())
                     && let Some(brain) = &mut self.dialogue
                 {
-                    brain.deadline = Instant::now() + self.config.model_timeout;
+                    brain.arm_deadline(self.config.model_timeout);
                 }
                 if self.audio.is_none() {
                     return;
@@ -655,14 +704,19 @@ impl Owner {
                     self.start_playback();
                 }
             }
-            BrainEvent::Finished => self.dialogue.as_mut().unwrap().finishing = true,
+            BrainEvent::Finished => {
+                let brain = self.dialogue.as_mut().unwrap();
+                brain.finishing = true;
+                brain.clear_deadline();
+            }
             BrainEvent::Interrupted => self.barge_in().await,
             BrainEvent::TextDelta(text) => {
                 if (self.models.capabilities.brain_audio_output
-                    || !self.models.capabilities.brain_audio_input)
+                    || !self.models.capabilities.brain_audio_input
+                    || self.is_headless_voice())
                     && let Some(brain) = &mut self.dialogue
                 {
-                    brain.deadline = Instant::now() + self.config.model_timeout;
+                    brain.arm_deadline(self.config.model_timeout);
                 }
                 let _ = self.events.send(SessionEvent::Text(text));
             }
@@ -730,6 +784,10 @@ impl Owner {
 
 impl Owner {
     pub(in crate::control) fn listen(&mut self) {
+        self.listen_with_prewarm(true);
+    }
+
+    pub(super) fn listen_with_prewarm(&mut self, prewarm: bool) {
         if self.muted {
             return;
         }
@@ -739,6 +797,7 @@ impl Owner {
         if !self.models.capabilities.speech_input {
             return;
         }
+        self.mic_retry_at = None;
         let duplex = self.models.capabilities.brain_audio_input;
         // Feed live mic audio during playback so adaptive EchoGate::detect_barge_in can
         // interrupt Gemini mid-sentence (~80ms) on both headsets and speakers.
@@ -778,7 +837,7 @@ impl Owner {
         }
         // In Opal headless voice mode, pre-warm the Gemini Live WebSocket immediately
         // so the very first spoken word starts streaming at 0 ms latency (no SpeechOnset lag!).
-        if self.is_headless_voice() && self.dialogue.is_none() && self.job.is_none() {
+        if prewarm && self.is_headless_voice() && self.dialogue.is_none() && self.job.is_none() {
             self.prepare_brain(BrainInput::Audio(Vec::new()), None);
         }
     }
@@ -877,28 +936,14 @@ impl Owner {
                     );
                 }
                 self.speech = None;
-                // In headless Opal voice mode, automatically re-open the microphone (rate-limited
-                // to at most once every 3s) on transient WASAPI hiccups so Opal never goes deaf.
+                // In headless Opal voice mode, schedule automatic microphone recovery inside
+                // Owner::run's select! loop so Bluetooth/USB reconnects recover cleanly.
                 if self.is_headless_voice()
                     && !self.muted
                     && self.status.state != Terminated
-                    && !err_msg.contains("NotFound")
+                    && self.audio.is_some()
                 {
-                    use std::sync::atomic::{AtomicU64, Ordering};
-                    static LAST_RECOVERY_MS: AtomicU64 = AtomicU64::new(0);
-                    let now_ms = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map(|d| d.as_millis() as u64)
-                        .unwrap_or(0);
-                    let prev = LAST_RECOVERY_MS.load(Ordering::Acquire);
-                    if now_ms.saturating_sub(prev) >= 3_000
-                        && LAST_RECOVERY_MS
-                            .compare_exchange(prev, now_ms, Ordering::AcqRel, Ordering::Relaxed)
-                            .is_ok()
-                    {
-                        self.listen();
-                        return;
-                    }
+                    self.mic_retry_at = Some(Instant::now() + Duration::from_secs(3));
                 }
                 if self.status.state == Listening {
                     self.status.state = Ready;

@@ -103,7 +103,7 @@ export const POSTER_SPECS: PosterSpec[] = [
   {
     id: 'c07-virtual-screen',
     label: 'Virtual Screen HUD',
-    photoUrl: '/opal/v4/v4_06_excel_chart.jpg',
+    photoUrl: '/opal/v4/v4_04_ledger_receipt.jpg',
     bg: '#090A0F',
     eyebrow: 'ISOLATED 1920×1080 DESKTOP',
     headline: 'VScreen.',

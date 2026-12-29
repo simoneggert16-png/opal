@@ -2,7 +2,7 @@
 use std::{
     collections::BTreeSet,
     io::{self, Write},
-    path::Path,
+    path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
 };
@@ -92,32 +92,64 @@ async fn executable(command: &mut Command) -> bool {
     matches!(timeout(Duration::from_secs(3), probe).await, Ok(Ok(status)) if status.success())
 }
 
+/// Resolve optional local ML worker environments strictly under a trusted
+/// installation root (`DESKDIVE_ENGINE_ROOT` when absolute, or the canonical
+/// parent directory of the running executable) — never relative to CWD.
+fn trusted_engine_root() -> Option<PathBuf> {
+    if let Some(root) = std::env::var_os("DESKDIVE_ENGINE_ROOT")
+        && !root.is_empty()
+    {
+        let path = PathBuf::from(root);
+        if path.is_absolute()
+            && let Ok(canon) = std::fs::canonicalize(&path)
+            && canon.is_dir()
+        {
+            return Some(canon);
+        }
+        return None;
+    }
+    let exe = std::env::current_exe().ok()?;
+    let canon = std::fs::canonicalize(exe).ok()?;
+    Some(canon.parent()?.to_path_buf())
+}
+
 async fn worker(report: &mut Report, name: &str, minor: u8, modules: &str) {
-    let directory = format!("engine/{name}/.venv");
-    // Installed binaries must never probe paths on the build machine.
-    let python = Path::new(&directory).join(if cfg!(windows) {
+    let relative_dir = format!("engine/{name}/.venv");
+    let rel_python = if cfg!(windows) {
         "Scripts/python.exe"
     } else {
         "bin/python"
+    };
+    let resolved_python = trusted_engine_root().map(|root| {
+        root.join("engine")
+            .join(name)
+            .join(".venv")
+            .join(rel_python)
     });
     // Do not import CUDA or load weights in the diagnostic process.
     let check = format!(
         "import sys, importlib.util as u; sys.exit(0 if sys.version_info[:2] == (3,{minor}) and all(u.find_spec(m) for m in '{modules}'.split()) else 1)"
     );
-    let ok = executable(Command::new(&python).args(["-I", "-c", &check])).await;
-    let setup = if python.exists() {
+    let exists = resolved_python.as_ref().is_some_and(|p| p.is_file());
+    let ok = match resolved_python.as_ref().filter(|p| p.is_file()) {
+        Some(python) => executable(Command::new(python).args(["-I", "-c", &check])).await,
+        None => false,
+    };
+    let display_python = resolved_python
+        .unwrap_or_else(|| Path::new(&relative_dir).join(rel_python));
+    let setup = if exists {
         String::new()
     } else if cfg!(windows) {
-        format!("py -3.{minor} -m venv {directory} && ")
+        format!("py -3.{minor} -m venv {relative_dir} && ")
     } else {
-        format!("python3.{minor} -m venv {directory} && ")
+        format!("python3.{minor} -m venv {relative_dir} && ")
     };
     let fix = format!(
         "{setup}{} -m pip install -r engine/{name}/requirements.txt",
-        python.display()
+        display_python.display()
     );
     report.check(
-        directory,
+        relative_dir,
         ok,
         format!("(optional Python 3.{minor} worker)"),
         fix,

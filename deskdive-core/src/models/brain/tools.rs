@@ -25,7 +25,7 @@ impl FinishOnSuccess {
     fn for_tool(name: &str) -> Self {
         match name {
             "annotate" | "circle" | "box" | "arrow" | "label" | "clear" | "key" | "text"
-            | "move" => Self::OnExecuted,
+            | "move" | "draw" => Self::OnExecuted,
             "click" | "drag" | "scroll" => Self::OnConfirmed,
             _ => Self::Never,
         }
@@ -264,6 +264,10 @@ pub(super) fn gemini_draw_declaration() -> Value {
                             }
                         }
                     }
+                },
+                "finish_on_success": {
+                    "type": "boolean",
+                    "description": "Set true when this drawing completes the user's request and no further step or written answer is needed."
                 }
             },
             "required": ["strokes"]
@@ -313,13 +317,73 @@ pub(super) fn gemini_chess_play_declaration() -> Value {
     })
 }
 
-fn norm_scalar(v: f64) -> f64 {
-    let scaled = if v > 1.0 && v <= 1000.0 {
-        v / 1000.0
-    } else {
-        v
-    };
+fn norm_scalar(v: f64, thousand_scale: bool) -> f64 {
+    if !v.is_finite() {
+        return 0.0;
+    }
+    let scaled = if thousand_scale { v / 1000.0 } else { v };
     scaled.clamp(0.0, 1.0)
+}
+
+fn collect_points_coords(arr: &[Value], out: &mut Vec<f64>) {
+    for pt in arr {
+        if let Some([x, y]) = pt.as_array().map(Vec::as_slice) {
+            if let Some(xf) = x.as_f64().filter(|v| v.is_finite()) {
+                out.push(xf);
+            }
+            if let Some(yf) = y.as_f64().filter(|v| v.is_finite()) {
+                out.push(yf);
+            }
+        } else if let Some(o) = pt.as_object() {
+            if let Some(xf) = o.get("x").and_then(Value::as_f64).filter(|v| v.is_finite()) {
+                out.push(xf);
+            }
+            if let Some(yf) = o.get("y").and_then(Value::as_f64).filter(|v| v.is_finite()) {
+                out.push(yf);
+            }
+        }
+    }
+}
+
+fn collect_stroke_coords(item: &Value, out: &mut Vec<f64>) {
+    if let Some(arr) = item.as_array() {
+        collect_points_coords(arr, out);
+        return;
+    }
+    let Some(obj) = item.as_object() else {
+        return;
+    };
+    if let Some(c) = obj.get("circle").and_then(Value::as_object) {
+        for key in ["cx", "cy", "r"] {
+            if let Some(v) = c.get(key).and_then(Value::as_f64).filter(|v| v.is_finite()) {
+                out.push(v);
+            }
+        }
+    } else if let Some(a) = obj.get("arc").and_then(Value::as_object) {
+        for key in ["cx", "cy", "r"] {
+            if let Some(v) = a.get(key).and_then(Value::as_f64).filter(|v| v.is_finite()) {
+                out.push(v);
+            }
+        }
+    } else if let Some(r) = obj.get("rect").and_then(Value::as_object) {
+        for key in ["x", "y", "w", "h"] {
+            if let Some(v) = r.get(key).and_then(Value::as_f64).filter(|v| v.is_finite()) {
+                out.push(v);
+            }
+        }
+    } else if let Some(pts_arr) = obj.get("points").and_then(Value::as_array) {
+        collect_points_coords(pts_arr, out);
+    }
+}
+
+fn stroke_uses_thousand_scale(stroke_coords: &[f64], call_uses_thousand: bool) -> bool {
+    if stroke_coords.iter().any(|&v| v > 1.5) {
+        return true;
+    }
+    if stroke_coords.iter().any(|&v| v > 0.0 && v < 1.0) {
+        return false;
+    }
+    call_uses_thousand
 }
 
 /// Expand high-level `circle`, `arc`, `rect`, and `[x, y]` strokes inside a `draw` tool call
@@ -333,10 +397,23 @@ pub(super) fn normalize_gemini_draw(args: &mut Value, aspect_ratio: f64) {
     let Some(raw_strokes) = args.get("strokes").and_then(Value::as_array) else {
         return;
     };
-    let mut normalized_strokes: Vec<Value> = Vec::with_capacity(raw_strokes.len());
+    // Determine [0..1000] scale ONCE across the call (and per-stroke if mixed) so integer
+    // coordinates like `1` in [0..1000] are mapped to `0.001` instead of `1.0`!
+    let mut call_coords = Vec::new();
     for item in raw_strokes.iter().take(24) {
+        collect_stroke_coords(item, &mut call_coords);
+    }
+    let call_uses_thousand = call_coords.iter().any(|&v| v > 1.5);
+
+    let mut normalized_strokes: Vec<Value> = Vec::with_capacity(raw_strokes.len());
+    let mut stroke_coords = Vec::new();
+    for item in raw_strokes.iter().take(24) {
+        stroke_coords.clear();
+        collect_stroke_coords(item, &mut stroke_coords);
+        let thousand = stroke_uses_thousand_scale(&stroke_coords, call_uses_thousand);
+
         if let Some(arr) = item.as_array() {
-            let pts = parse_raw_points(arr);
+            let pts = parse_raw_points(arr, thousand);
             if !pts.is_empty() {
                 normalized_strokes.push(Value::Array(pts));
             }
@@ -347,14 +424,14 @@ pub(super) fn normalize_gemini_draw(args: &mut Value, aspect_ratio: f64) {
         };
         if let Some(c) = obj.get("circle").and_then(Value::as_object)
             && let (Some(cx), Some(cy), Some(r)) = (
-                c.get("cx").and_then(Value::as_f64),
-                c.get("cy").and_then(Value::as_f64),
-                c.get("r").and_then(Value::as_f64),
+                c.get("cx").and_then(Value::as_f64).filter(|v| v.is_finite()),
+                c.get("cy").and_then(Value::as_f64).filter(|v| v.is_finite()),
+                c.get("r").and_then(Value::as_f64).filter(|v| v.is_finite()),
             )
         {
-            let cx = norm_scalar(cx);
-            let cy = norm_scalar(cy);
-            let ry = norm_scalar(r).max(0.002);
+            let cx = norm_scalar(cx, thousand);
+            let cy = norm_scalar(cy, thousand);
+            let ry = norm_scalar(r, thousand).max(0.002);
             let rx = (ry / aspect).max(0.001);
             let segments = if ry < 0.015 { 10 } else { 28 };
             let mut pts = Vec::with_capacity(segments + 1);
@@ -368,16 +445,20 @@ pub(super) fn normalize_gemini_draw(args: &mut Value, aspect_ratio: f64) {
             normalized_strokes.push(Value::Array(pts));
         } else if let Some(a) = obj.get("arc").and_then(Value::as_object)
             && let (Some(cx), Some(cy), Some(r), Some(s_deg), Some(e_deg)) = (
-                a.get("cx").and_then(Value::as_f64),
-                a.get("cy").and_then(Value::as_f64),
-                a.get("r").and_then(Value::as_f64),
-                a.get("start_deg").and_then(Value::as_f64),
-                a.get("end_deg").and_then(Value::as_f64),
+                a.get("cx").and_then(Value::as_f64).filter(|v| v.is_finite()),
+                a.get("cy").and_then(Value::as_f64).filter(|v| v.is_finite()),
+                a.get("r").and_then(Value::as_f64).filter(|v| v.is_finite()),
+                a.get("start_deg")
+                    .and_then(Value::as_f64)
+                    .filter(|v| v.is_finite()),
+                a.get("end_deg")
+                    .and_then(Value::as_f64)
+                    .filter(|v| v.is_finite()),
             )
         {
-            let cx = norm_scalar(cx);
-            let cy = norm_scalar(cy);
-            let ry = norm_scalar(r).max(0.002);
+            let cx = norm_scalar(cx, thousand);
+            let cy = norm_scalar(cy, thousand);
+            let ry = norm_scalar(r, thousand).max(0.002);
             let rx = (ry / aspect).max(0.001);
             let segments = 14usize;
             let mut pts = Vec::with_capacity(segments + 1);
@@ -392,16 +473,16 @@ pub(super) fn normalize_gemini_draw(args: &mut Value, aspect_ratio: f64) {
             normalized_strokes.push(Value::Array(pts));
         } else if let Some(r) = obj.get("rect").and_then(Value::as_object)
             && let (Some(x), Some(y), Some(w), Some(h)) = (
-                r.get("x").and_then(Value::as_f64),
-                r.get("y").and_then(Value::as_f64),
-                r.get("w").and_then(Value::as_f64),
-                r.get("h").and_then(Value::as_f64),
+                r.get("x").and_then(Value::as_f64).filter(|v| v.is_finite()),
+                r.get("y").and_then(Value::as_f64).filter(|v| v.is_finite()),
+                r.get("w").and_then(Value::as_f64).filter(|v| v.is_finite()),
+                r.get("h").and_then(Value::as_f64).filter(|v| v.is_finite()),
             )
         {
-            let x0 = norm_scalar(x);
-            let y0 = norm_scalar(y);
-            let x1 = (x0 + norm_scalar(w)).clamp(0.0, 1.0);
-            let y1 = (y0 + norm_scalar(h)).clamp(0.0, 1.0);
+            let x0 = norm_scalar(x, thousand);
+            let y0 = norm_scalar(y, thousand);
+            let x1 = (x0 + norm_scalar(w, thousand)).clamp(0.0, 1.0);
+            let y1 = (y0 + norm_scalar(h, thousand)).clamp(0.0, 1.0);
             normalized_strokes.push(json!([
                 {"x": x0, "y": y0},
                 {"x": x1, "y": y0},
@@ -410,7 +491,7 @@ pub(super) fn normalize_gemini_draw(args: &mut Value, aspect_ratio: f64) {
                 {"x": x0, "y": y0},
             ]));
         } else if let Some(pts_arr) = obj.get("points").and_then(Value::as_array) {
-            let pts = parse_raw_points(pts_arr);
+            let pts = parse_raw_points(pts_arr, thousand);
             if !pts.is_empty() {
                 normalized_strokes.push(Value::Array(pts));
             }
@@ -421,20 +502,29 @@ pub(super) fn normalize_gemini_draw(args: &mut Value, aspect_ratio: f64) {
     }
 }
 
-fn parse_raw_points(arr: &[Value]) -> Vec<Value> {
+fn parse_raw_points(arr: &[Value], thousand_scale: bool) -> Vec<Value> {
     let mut out = Vec::with_capacity(arr.len());
     for pt in arr {
         if let Some([x, y]) = pt.as_array().map(Vec::as_slice)
-            && let (Some(xf), Some(yf)) = (x.as_f64(), y.as_f64())
-        {
-            out.push(json!({"x": norm_scalar(xf), "y": norm_scalar(yf)}));
-        } else if let Some(o) = pt.as_object()
             && let (Some(xf), Some(yf)) = (
-                o.get("x").and_then(Value::as_f64),
-                o.get("y").and_then(Value::as_f64),
+                x.as_f64().filter(|v| v.is_finite()),
+                y.as_f64().filter(|v| v.is_finite()),
             )
         {
-            out.push(json!({"x": norm_scalar(xf), "y": norm_scalar(yf)}));
+            out.push(json!({
+                "x": norm_scalar(xf, thousand_scale),
+                "y": norm_scalar(yf, thousand_scale)
+            }));
+        } else if let Some(o) = pt.as_object()
+            && let (Some(xf), Some(yf)) = (
+                o.get("x").and_then(Value::as_f64).filter(|v| v.is_finite()),
+                o.get("y").and_then(Value::as_f64).filter(|v| v.is_finite()),
+            )
+        {
+            out.push(json!({
+                "x": norm_scalar(xf, thousand_scale),
+                "y": norm_scalar(yf, thousand_scale)
+            }));
         }
     }
     out
@@ -543,6 +633,10 @@ pub(super) fn skydive_live_declarations() -> Vec<Value> {
                         "type": "string",
                         "description": "Short helpful callout label shown next to the highlight box (e.g. 'Hier klicken zum Posten', 'Recommended Charts')."
                     },
+                    "target": {
+                        "type": "string",
+                        "description": "Exact visible label or icon description to refine, e.g. 'Search bar' or 'Insert Chart'."
+                    },
                     "duration_sec": {
                         "type": "number",
                         "description": "How many seconds to keep the highlight visible (default 6.5, range 2..15)."
@@ -591,10 +685,16 @@ fn normalize_point_obj(point: &mut Value) {
     };
     let x = obj.get("x").and_then(Value::as_f64);
     let y = obj.get("y").and_then(Value::as_f64);
-    if let (Some(mut xf), Some(mut yf)) = (x, y) {
-        if (xf > 1.0 || yf > 1.0) && xf <= 1000.0 && yf <= 1000.0 && xf >= 0.0 && yf >= 0.0 {
-            xf /= 1000.0;
-            yf /= 1000.0;
+    if let (Some(mut xf), Some(mut yf)) = (x, y)
+        && xf.is_finite()
+        && yf.is_finite()
+    {
+        if (xf > 1.0 || yf > 1.0)
+            && (-10.0..=1010.0).contains(&xf)
+            && (-10.0..=1010.0).contains(&yf)
+        {
+            xf = (xf / 1000.0).clamp(0.0, 1.0);
+            yf = (yf / 1000.0).clamp(0.0, 1.0);
         }
         if (-0.02..0.0).contains(&xf) {
             xf = 0.0;
@@ -656,27 +756,55 @@ fn normalize_target_obj(target: &mut Value) {
         }
         return;
     }
-    if let Some(obj) = target.as_object()
-        && let Some(box_arr) = obj.get("box_2d").and_then(Value::as_array)
+    let Some(obj) = target.as_object_mut() else {
+        return;
+    };
+    // Strip null fields first (e.g. `{"query":"OK","point":null}`) so strict single-key
+    // target validation never rejects optional null properties emitted by Gemini/OpenAI.
+    obj.retain(|_, v| !v.is_null());
+
+    // Deterministic priority: box_2d -> point -> query.
+    if let Some(box_arr) = obj.get("box_2d").and_then(Value::as_array)
         && let Some(pt) = box2d_to_point(box_arr)
     {
         *target = json!({"point": pt});
         return;
     }
-    if let Some(obj) = target.as_object()
-        && obj.contains_key("x")
-        && obj.contains_key("y")
-        && !obj.contains_key("point")
-    {
+    if obj.contains_key("x") && obj.contains_key("y") && !obj.contains_key("point") {
         let mut p = target.take();
         normalize_point_obj(&mut p);
         *target = json!({"point": p});
         return;
     }
-    if let Some(obj) = target.as_object_mut()
-        && let Some(p) = obj.get_mut("point")
+    if let Some(mut p) = obj.remove("point") {
+        normalize_point_obj(&mut p);
+        let valid_xy = p.as_object().is_some_and(|o| {
+            o.get("x").and_then(Value::as_f64).is_some()
+                && o.get("y").and_then(Value::as_f64).is_some()
+        });
+        if valid_xy {
+            *target = json!({"point": p});
+            return;
+        }
+        if let Some(q) = obj
+            .get("query")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            *target = json!({"query": q});
+            return;
+        }
+        *target = json!({"point": p});
+        return;
+    }
+    if let Some(q) = obj
+        .get("query")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
     {
-        normalize_point_obj(p);
+        *target = json!({"query": q});
     }
 }
 
@@ -707,6 +835,37 @@ pub(super) fn normalize_gemini_call(name: &str, args: &mut Value) {
     for key in ["center", "at"] {
         if let Some(v) = obj.get_mut(key) {
             normalize_point_obj(v);
+        }
+    }
+    if name == "semantic_action" {
+        let intent = obj
+            .get("intent")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("")
+            .to_owned();
+        if intent.eq_ignore_ascii_case("clipboard_paste")
+            && matches!(obj.get("target"), None | Some(Value::Null))
+        {
+            obj.insert("target".into(), json!(""));
+        }
+        let target_str = obj
+            .get("target")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("")
+            .to_owned();
+        let needs_effect = obj
+            .get("expected_effect")
+            .and_then(Value::as_str)
+            .is_none_or(|s| s.trim().is_empty());
+        if needs_effect && !intent.is_empty() {
+            let effect = if target_str.is_empty() {
+                intent
+            } else {
+                format!("{intent} {target_str}")
+            };
+            obj.insert("expected_effect".into(), json!(effect));
         }
     }
     if name == "click"
@@ -802,9 +961,18 @@ fn sanitized(args: &Value, schema: &Value) -> Value {
 }
 
 pub(super) fn warn_rejected(name: &str, args: &Value, error: &ModelError) {
-    let tool = declarations(super::MotorMode::Unspecified)
-        .into_iter()
+    static ALL_SCHEMAS: std::sync::OnceLock<Vec<Value>> = std::sync::OnceLock::new();
+    let schemas = ALL_SCHEMAS.get_or_init(|| {
+        let mut all = chat_declarations(super::MotorMode::Unspecified);
+        all.push(gemini_draw_declaration());
+        all.push(gemini_chess_play_declaration());
+        all.extend(skydive_live_declarations());
+        all
+    });
+    let tool = schemas
+        .iter()
         .find(|tool| tool["name"] == name)
+        .cloned()
         .unwrap_or_default();
     tracing::warn!(
         tool = tool["name"].as_str().unwrap_or("<unknown>"),
@@ -1354,5 +1522,74 @@ mod tests {
             err.to_string().contains("shapes[0]") && !err.to_string().contains("PRIVATE"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn highlight_schema_has_optional_target_and_finish_on_success_supports_draw_and_semantic() {
+        let live = skydive_live_declarations();
+        let hl = live
+            .iter()
+            .find(|d| d["name"] == "highlight_on_screen")
+            .expect("highlight_on_screen declaration");
+        assert_eq!(hl["parameters"]["properties"]["target"]["type"], "string");
+        let req = hl["parameters"]["required"].as_array().unwrap();
+        assert!(req.iter().any(|v| v == "box_2d"));
+        assert!(req.iter().any(|v| v == "label"));
+        assert!(!req.iter().any(|v| v == "target"));
+
+        let (_, draw_finish) = chat_update(
+            "draw",
+            json!({
+                "strokes": [[{"x": 0.2, "y": 0.3}, {"x": 0.5, "y": 0.6}]],
+                "finish_on_success": true
+            }),
+        )
+        .unwrap();
+        assert_eq!(draw_finish, FinishOnSuccess::OnExecuted);
+
+        let mut sem_args = json!({
+            "intent": "clipboard_paste"
+        });
+        normalize_gemini_call("semantic_action", &mut sem_args);
+        let (_, sem_finish) = chat_update("semantic_action", sem_args).unwrap();
+        assert_eq!(sem_finish, FinishOnSuccess::Never);
+    }
+
+    #[test]
+    fn normalizes_null_target_fields_point_range_and_thousand_scale_draw() {
+        // Strips null point so {"query":"OK","point":null} succeeds cleanly
+        let mut click_args = json!({"target": {"query": "OK", "point": null}});
+        normalize_gemini_call("click", &mut click_args);
+        assert!(update("click", click_args).is_ok());
+
+        // Deterministic priority: box_2d -> point -> query
+        let mut prio = json!({
+            "target": {
+                "box_2d": [100, 200, 300, 400],
+                "point": {"x": 0.9, "y": 0.9},
+                "query": "OK"
+            }
+        });
+        normalize_gemini_call("click", &mut prio);
+        let x = prio["target"]["point"]["x"].as_f64().unwrap();
+        let y = prio["target"]["point"]["y"].as_f64().unwrap();
+        assert!((x - 0.3).abs() < 1e-6);
+        assert!((y - 0.2).abs() < 1e-6);
+
+        // Point [-10..=1010] clamping
+        let mut edge = json!({"target": {"point": {"x": 1005, "y": -5}}});
+        normalize_gemini_call("click", &mut edge);
+        assert_eq!(edge["target"]["point"]["x"].as_f64().unwrap(), 1.0);
+        assert_eq!(edge["target"]["point"]["y"].as_f64().unwrap(), 0.0);
+
+        // Draw scale decided once per stroke/call so coordinate `1` maps to `0.001`, NOT `1.0`!
+        let mut draw_args = json!({
+            "strokes": [
+                {"points": [[1, 500], [999, 500]]}
+            ]
+        });
+        normalize_gemini_draw(&mut draw_args, 16.0 / 9.0);
+        let x0 = draw_args["strokes"][0][0]["x"].as_f64().unwrap();
+        assert!((x0 - 0.001).abs() < 1e-6, "got {x0}");
     }
 }

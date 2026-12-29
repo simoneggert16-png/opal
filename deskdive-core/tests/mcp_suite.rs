@@ -56,10 +56,11 @@ async fn handshake_and_tool_discovery_are_one_frame_per_request_and_silent_for_n
     assert!(replies[0]["result"]["capabilities"]["tools"].is_object());
     assert_eq!(replies[1]["id"], 42);
     let tools = replies[1]["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 6);
+    assert_eq!(tools.len(), 7);
     for name in [
         "desktop_observe",
         "desktop_act",
+        "desktop_batch",
         "overlay_annotate",
         "session_status",
         "session_resume",
@@ -293,7 +294,7 @@ async fn pipelined_stop_does_not_wait_for_a_long_action_or_unblock_queued_input(
                 call(
                     1,
                     "desktop_act",
-                    json!({"action":{"wait":{"secs":60,"nanos":0}}}),
+                    json!({"action":{"wait":{"secs":10,"nanos":0}}}),
                 ),
                 call(2, "desktop_act", json!({"action":{"text":"queued"}})),
                 call(3, "session_stop", json!({})),
@@ -329,4 +330,197 @@ async fn invalid_capture_constraints_never_default_to_an_unscoped_screenshot() {
         assert_eq!(reply["error"]["code"], -32602);
     }
     assert!(!io.trace.lock().unwrap().contains(&"observe"));
+}
+
+#[tokio::test]
+async fn desktop_batch_executes_multiple_actions_and_returns_observe_after_screenshot() {
+    let io = Arc::new(Harness::default());
+    let control = io.start().await;
+    let replies = exchange(
+        &control,
+        &[call(
+            1,
+            "desktop_batch",
+            json!({
+                "actions": [
+                    {"text": "hello"},
+                    {"key": {"chord": ["Enter"]}}
+                ],
+                "observe_after": {"max_size": [64, 48]}
+            }),
+        )],
+    )
+    .await;
+    let result = &replies[0]["result"];
+    assert_eq!(result["isError"], false);
+    assert!(result.get("structuredContent").is_none());
+    assert_eq!(result["content"][1]["mimeType"], "image/png");
+    let png = STANDARD
+        .decode(result["content"][1]["data"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(
+        image::load_from_memory(&png)
+            .unwrap()
+            .to_rgba8()
+            .dimensions(),
+        (64, 48)
+    );
+    let meta: Value = serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(meta["status"], "ok");
+    assert_eq!(meta["executed"], 2);
+    assert_eq!(meta["results"].as_array().unwrap().len(), 2);
+    assert!(meta["observation_id"].as_u64().unwrap() >= 1);
+    assert_eq!(
+        *io.applied.lock().unwrap(),
+        [
+            (1, Primitive::Text("hello".into())),
+            (
+                1,
+                Primitive::Key {
+                    chord: vec!["Enter".into()]
+                }
+            ),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn desktop_batch_rejects_empty_oversized_invalid_observe_after_stop_and_split_shell() {
+    let io = Arc::new(Harness::default());
+    let control = io.start().await;
+    let too_many: Vec<Value> = (0..26).map(|_| json!({"text": "x"})).collect();
+    let replies = exchange(
+        &control,
+        &[
+            call(1, "desktop_batch", json!({"actions": []})),
+            call(2, "desktop_batch", json!({"actions": too_many})),
+            call(
+                3,
+                "desktop_batch",
+                json!({
+                    "actions": [{"text": "never-runs"}],
+                    "observe_after": {"monitor": "secondary"}
+                }),
+            ),
+            call(
+                4,
+                "desktop_batch",
+                json!({
+                    "actions": [{"text": "never-runs"}],
+                    "observe_after": {"max_size": [0, 100]}
+                }),
+            ),
+            call(
+                5,
+                "desktop_batch",
+                json!({"actions": [{"text": "never-runs"}, "stop"]}),
+            ),
+            call(
+                6,
+                "desktop_batch",
+                json!({"actions": [{"text": "power"}, {"text": "shell -c whoami"}]}),
+            ),
+        ],
+    )
+    .await;
+    for reply in replies {
+        assert_eq!(reply["error"]["code"], -32602, "expected -32602: {reply}");
+    }
+    assert!(
+        io.applied.lock().unwrap().is_empty(),
+        "invalid desktop_batch calls must fail before step 0 executes"
+    );
+}
+
+#[tokio::test]
+async fn desktop_batch_fences_stale_generation_id_and_rejects_oversized_frames() {
+    let io = Arc::new(Harness::default());
+    let control = io.start().await;
+    let observed = exchange(&control, &[call(1, "desktop_observe", json!({}))]).await;
+    let meta: Value =
+        serde_json::from_str(observed[0]["result"]["content"][0]["text"].as_str().unwrap())
+            .unwrap();
+    let mut stale_env = meta["envelope"].clone();
+    stale_env["generation_id"] = json!(999);
+
+    let replies = exchange(
+        &control,
+        &[call(
+            2,
+            "desktop_batch",
+            json!({
+                "envelope": stale_env,
+                "actions": [{"text": "stale"}]
+            }),
+        )],
+    )
+    .await;
+    let body = &replies[0]["result"]["structuredContent"];
+    assert_eq!(replies[0]["result"]["isError"], true);
+    assert_eq!(body["status"], "nack");
+    assert_eq!(body["completed"], 0);
+    assert!(body["current_generation"].is_u64());
+    assert!(body["current_revision"].is_u64());
+    assert!(io.applied.lock().unwrap().is_empty());
+
+    // Oversized JSON-RPC frame (> 1 MiB) must be drained without OOM and never corrupt the next frame.
+    let mut stream = Vec::with_capacity(1_100_000);
+    stream.extend_from_slice(br#"{"jsonrpc":"2.0","id":10,"method":"ping","params":{"pad":""#);
+    stream.resize(1_050_000, b'a');
+    stream.extend_from_slice(b"\"}}\n");
+    stream.extend_from_slice(br#"{"jsonrpc":"2.0","id":11,"method":"ping"}"#);
+    stream.push(b'\n');
+    let replies = frames(&control, &stream).await;
+    assert_eq!(replies.len(), 2);
+    assert_eq!(replies[0]["error"]["code"], -32600);
+    assert_eq!(replies[0]["error"]["message"], "Request frame too large");
+    assert_eq!(replies[1]["id"], 11);
+    assert!(replies[1]["result"].is_object());
+}
+
+#[tokio::test]
+async fn mcp_enforces_input_caps_and_semantic_action_allowlist() {
+    let io = Arc::new(Harness::default());
+    let control = io.start().await;
+    let huge_text = "a".repeat(4097);
+    let too_many_shapes: Vec<Value> = (0..65)
+        .map(|_| json!({"circle": {"center": {"x": 0.5, "y": 0.5}, "radius_px": 10.0}}))
+        .collect();
+    let replies = exchange(
+        &control,
+        &[
+            call(1, "desktop_act", json!({"action": {"text": huge_text}})),
+            call(
+                2,
+                "desktop_act",
+                json!({"action": {"click": {"target": {"point": {"x": 0.5, "y": 0.5}}, "button": "left", "count": 6}}}),
+            ),
+            call(
+                3,
+                "desktop_act",
+                json!({"action": {"wait": {"secs": 11, "nanos": 0}}}),
+            ),
+            call(
+                4,
+                "desktop_act",
+                json!({"action": {"draw": {"strokes": [[{"x": 0.1, "y": 0.1}, {"x": 0.2, "y": 0.2}]]}}}),
+            ),
+            call(
+                5,
+                "desktop_act",
+                json!({"update": {"semantic_action": {"intent": "take_screenshot", "target": "full", "expected_effect": "capture"}}}),
+            ),
+            call(6, "overlay_annotate", json!({"shapes": too_many_shapes})),
+            call(
+                7,
+                "overlay_annotate",
+                json!({"shapes": [{"circle": {"center": {"x": 0.5, "y": 0.5}, "radius_px": 10001.0}}]}),
+            ),
+        ],
+    )
+    .await;
+    for reply in replies {
+        assert_eq!(reply["error"]["code"], -32602, "expected -32602: {reply}");
+    }
+    assert!(io.applied.lock().unwrap().is_empty());
 }

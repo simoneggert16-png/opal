@@ -1,7 +1,7 @@
 use std::cell::{Cell, OnceCell};
 use std::sync::{
     OnceLock,
-    atomic::{AtomicU64, Ordering},
+    atomic::{AtomicI32, AtomicU64, Ordering},
     mpsc,
 };
 
@@ -15,20 +15,35 @@ use windows_sys::Win32::{
 use super::*;
 
 const MARKER: usize = 0x4444_5645;
+const WARP_SETTLE_WINDOW_MS: u64 = 80;
+const WARP_ECHO_MAX_DISPLACEMENT: f64 = 18.0;
+
 static CLOCK: OnceLock<Instant> = OnceLock::new();
-static LAST_SYNTHETIC_MS: AtomicU64 = AtomicU64::new(0);
+static LAST_WARP_MS: AtomicU64 = AtomicU64::new(0);
+static LAST_WARP_X: AtomicI32 = AtomicI32::new(0);
+static LAST_WARP_Y: AtomicI32 = AtomicI32::new(0);
+static LAST_WARP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn now_ms() -> u64 {
     CLOCK.get_or_init(Instant::now).elapsed().as_millis() as u64
 }
 
-fn mark_synthetic() {
-    LAST_SYNTHETIC_MS.store(now_ms().max(1), Ordering::Release);
+fn mark_warp_settle() {
+    LAST_WARP_MS.store(now_ms().max(1), Ordering::Release);
 }
 
-fn recent_synthetic_echo(_dx: f64, _dy: f64) -> bool {
-    let last = LAST_SYNTHETIC_MS.load(Ordering::Acquire);
-    last != 0 && now_ms().saturating_sub(last) <= 250
+fn record_warp(x: i32, y: i32) {
+    LAST_WARP_X.store(x, Ordering::Relaxed);
+    LAST_WARP_Y.store(y, Ordering::Relaxed);
+    LAST_WARP_MS.store(now_ms().max(1), Ordering::Relaxed);
+    LAST_WARP_SEQ.fetch_add(1, Ordering::Release);
+}
+
+fn recent_synthetic_echo(dx: f64, dy: f64) -> bool {
+    let last = LAST_WARP_MS.load(Ordering::Acquire);
+    last != 0
+        && now_ms().saturating_sub(last) <= WARP_SETTLE_WINDOW_MS
+        && dx.hypot(dy) <= WARP_ECHO_MAX_DISPLACEMENT
 }
 
 pub(crate) fn is_own_input() -> bool {
@@ -36,7 +51,6 @@ pub(crate) fn is_own_input() -> bool {
 }
 
 fn send(inputs: &[INPUT]) -> Result<(), DesktopError> {
-    mark_synthetic();
     let sent = unsafe {
         SendInput(
             inputs.len() as u32,
@@ -95,7 +109,7 @@ pub(super) fn move_to(x: i32, y: i32) -> Result<(), DesktopError> {
     // screen (e.g. 3440x2340 instead of 4320x3240 on mixed-DPI dual monitors),
     // shifting every single click left & up by hundreds of pixels.
     let _pixels = gdi::PhysicalPixels::enter().map_err(backend)?;
-    let bounds = gdi::workspace().map_err(backend)?;
+    let bounds = gdi::workspace_current_dpi().map_err(backend)?;
     mouse(
         absolute(x, bounds.x, bounds.width)?,
         absolute(y, bounds.y, bounds.height)?,
@@ -105,14 +119,28 @@ pub(super) fn move_to(x: i32, y: i32) -> Result<(), DesktopError> {
     // Universal multi-monitor cross-DPI safety net: on asymmetric/mixed-DPI multi-monitor
     // topologies (negative origins, L-shaped monitors, 100%+200% scaling), SendInput can
     // occasionally clip by a few pixels on a cross-monitor jump. Verify physical position
-    // and settle cleanly via SetCursorPos if off by >2px.
+    // and settle cleanly via SetCursorPos (retrying up to 3x across DPI boundaries).
     let mut actual = POINT::default();
     if unsafe { GetPhysicalCursorPos(&mut actual) } != 0
         && (actual.x.abs_diff(x) > 2 || actual.y.abs_diff(y) > 2)
     {
-        mark_synthetic();
-        unsafe {
-            SetCursorPos(x, y);
+        let mut settled = None;
+        for _ in 0..3 {
+            mark_warp_settle();
+            if unsafe { SetCursorPos(x, y) } == 0 {
+                continue;
+            }
+            if unsafe { GetPhysicalCursorPos(&mut actual) } != 0 {
+                settled = Some((actual.x, actual.y));
+                if actual.x == x && actual.y == y {
+                    break;
+                }
+            } else {
+                settled = Some((x, y));
+            }
+        }
+        if let Some((sx, sy)) = settled {
+            record_warp(sx, sy);
         }
     }
     Ok(())
@@ -133,7 +161,12 @@ pub(super) fn button(button: MouseButton, pressed: bool) -> Result<(), DesktopEr
 
 pub(super) fn wheel(delta: i32) -> Result<(), DesktopError> {
     let _pixels = gdi::PhysicalPixels::enter().map_err(backend)?;
-    mouse(0, 0, (delta * WHEEL_DELTA as i32) as u32, MOUSEEVENTF_WHEEL)
+    mouse(
+        0,
+        0,
+        delta.saturating_mul(WHEEL_DELTA as i32) as u32,
+        MOUSEEVENTF_WHEEL,
+    )
 }
 
 fn keyboard(vk: u16, scan: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
@@ -154,9 +187,9 @@ fn keyboard(vk: u16, scan: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
 fn virtual_key(key: &str) -> Option<u16> {
     Some(match key.to_ascii_lowercase().as_str() {
         "ctrl" | "control" => VK_CONTROL,
-        "alt" => VK_MENU,
+        "alt" | "option" => VK_MENU,
         "shift" => VK_SHIFT,
-        "super" | "meta" | "win" | "windows" => VK_LWIN,
+        "super" | "meta" | "win" | "windows" | "cmd" | "command" => VK_LWIN,
         "esc" | "escape" => VK_ESCAPE,
         "return" | "enter" => VK_RETURN,
         "tab" => VK_TAB,
@@ -170,9 +203,9 @@ fn virtual_key(key: &str) -> Option<u16> {
         "right" | "arrowright" => VK_RIGHT,
         "up" | "arrowup" => VK_UP,
         "down" | "arrowdown" => VK_DOWN,
-        "pageup" => VK_PRIOR,
-        "pagedown" => VK_NEXT,
-        "capslock" => VK_CAPITAL,
+        "pageup" | "page_up" => VK_PRIOR,
+        "pagedown" | "page_down" => VK_NEXT,
+        "capslock" | "caps_lock" => VK_CAPITAL,
         "printscreen" | "print_screen" | "prtsc" | "prtscn" | "print" | "snapshot" => VK_SNAPSHOT,
         "pause" | "break" => VK_PAUSE,
         "numlock" | "num_lock" => VK_NUMLOCK,
@@ -184,16 +217,41 @@ fn virtual_key(key: &str) -> Option<u16> {
         "mediaplaypause" | "playpause" => VK_MEDIA_PLAY_PAUSE,
         "medianext" | "nexttrack" => VK_MEDIA_NEXT_TRACK,
         "mediaprev" | "prevtrack" => VK_MEDIA_PREV_TRACK,
-        name if name.len() == 1 => {
-            let byte = name.as_bytes()[0];
-            if byte.is_ascii_alphanumeric() {
-                u16::from(byte.to_ascii_uppercase())
+        name if name.chars().count() == 1 => {
+            let ch = name.chars().next()?;
+            if ch.is_ascii_alphanumeric() {
+                u16::from((ch as u8).to_ascii_uppercase())
             } else {
-                let code = unsafe { VkKeyScanW(u16::from(byte)) };
+                let code_unit = u16::try_from(ch as u32).ok()?;
+                let hwnd = unsafe { GetForegroundWindow() };
+                let thread_id = if hwnd.is_null() {
+                    0
+                } else {
+                    unsafe { GetWindowThreadProcessId(hwnd, null_mut()) }
+                };
+                let layout = unsafe {
+                    let hkl = GetKeyboardLayout(thread_id);
+                    if hkl.is_null() {
+                        GetKeyboardLayout(0)
+                    } else {
+                        hkl
+                    }
+                };
+                let code = unsafe {
+                    if layout.is_null() {
+                        VkKeyScanW(code_unit)
+                    } else {
+                        VkKeyScanExW(code_unit, layout)
+                    }
+                };
                 if code == -1 {
                     return None;
                 }
-                code as u16 & 0xff
+                let vk = code as u16 & 0xff;
+                if vk == 0 {
+                    return None;
+                }
+                vk
             }
         }
         name => {
@@ -226,7 +284,16 @@ fn is_extended_key(vk: u16, scan_code: u32) -> bool {
             | VK_NEXT
             | VK_INSERT
             | VK_DELETE
+            | VK_NUMLOCK
+            | VK_DIVIDE
+            | VK_SNAPSHOT
     ) || scan_code >> 8 == 0xe0
+}
+
+pub(super) fn validate_key(key: &str) -> Result<(), DesktopError> {
+    virtual_key(key)
+        .map(|_| ())
+        .ok_or_else(|| DesktopError::InvalidInput(key.to_owned()))
 }
 
 pub(super) fn key(key: &str, pressed: bool) -> Result<(), DesktopError> {
@@ -257,6 +324,7 @@ struct Watch {
     tx: broadcast::Sender<Result<InputEvent, String>>,
     cursor: Cell<POINT>,
     escape_down: Cell<bool>,
+    last_warp_seq: Cell<u64>,
 }
 
 // Both low-level hooks execute on the thread which installed them. Keep
@@ -283,6 +351,14 @@ impl Watch {
     }
 
     fn on_mouse(&self, message: u32, event: &MSLLHOOKSTRUCT) {
+        let warp_seq = LAST_WARP_SEQ.load(Ordering::Acquire);
+        if warp_seq != self.last_warp_seq.get() {
+            self.last_warp_seq.set(warp_seq);
+            self.cursor.set(POINT {
+                x: LAST_WARP_X.load(Ordering::Relaxed),
+                y: LAST_WARP_Y.load(Ordering::Relaxed),
+            });
+        }
         // Track both sources so the next hardware delta never includes a
         // preceding SendInput jump.
         let previous = self.cursor.replace(event.pt);
@@ -423,6 +499,7 @@ fn watch(
             tx: tx.clone(),
             cursor: Cell::new(cursor),
             escape_down: Cell::new(false),
+            last_warp_seq: Cell::new(LAST_WARP_SEQ.load(Ordering::Acquire)),
         });
     });
     let _hooks = Hooks::install()?;
@@ -449,7 +526,7 @@ fn watch(
 }
 
 pub(super) fn events() -> BoxStream<'static, Result<InputEvent, DesktopError>> {
-    let (tx, rx) = broadcast::channel(512);
+    let (tx, rx) = broadcast::channel(4096);
     let (ready, installed) = mpsc::sync_channel(1);
     let thread = std::thread::Builder::new()
         .name("deskdive-input".into())
@@ -464,12 +541,16 @@ pub(super) fn events() -> BoxStream<'static, Result<InputEvent, DesktopError>> {
     // events() must return only after the hooks can observe the first action.
     let _ = installed.recv();
     Box::pin(futures::stream::unfold(rx, |mut rx| async move {
-        let event = match rx.recv().await {
-            Ok(event) => event.map_err(DesktopError::Backend),
-            Err(broadcast::error::RecvError::Closed) => return None,
-            Err(error) => Err(DesktopError::Backend(error.to_string())),
-        };
-        Some((event, rx))
+        loop {
+            match rx.recv().await {
+                Ok(event) => return Some((event.map_err(DesktopError::Backend), rx)),
+                Err(broadcast::error::RecvError::Lagged(n)) => {
+                    tracing::warn!("input hook lagged by {n} events");
+                    continue;
+                }
+                Err(broadcast::error::RecvError::Closed) => return None,
+            }
+        }
     }))
 }
 
@@ -546,6 +627,9 @@ mod tests {
             (VK_NEXT, 0x0051),
             (VK_INSERT, 0x0052),
             (VK_DELETE, 0x0053),
+            (VK_NUMLOCK, 0x0045),
+            (VK_DIVIDE, 0x0035),
+            (VK_SNAPSHOT, 0x0037),
         ] {
             assert!(is_extended_key(vk, scan_code), "vk {vk:#x}");
         }
@@ -560,6 +644,7 @@ mod tests {
         assert_eq!(virtual_key("PrintScreen"), Some(VK_SNAPSHOT));
         assert_eq!(virtual_key("PrtSc"), Some(VK_SNAPSHOT));
         assert_eq!(virtual_key("Menu"), Some(VK_APPS));
+        assert_eq!(virtual_key("🌊"), None);
     }
 
     #[test]
@@ -569,6 +654,7 @@ mod tests {
             tx,
             cursor: Cell::default(),
             escape_down: Cell::new(false),
+            last_warp_seq: Cell::new(LAST_WARP_SEQ.load(Ordering::Acquire)),
         };
         let mut event = KBDLLHOOKSTRUCT {
             vkCode: u32::from(VK_ESCAPE),
@@ -586,5 +672,40 @@ mod tests {
             })
             .count();
         assert_eq!(taps, 2);
+    }
+
+    #[test]
+    fn warp_resets_cursor_and_only_suppresses_small_echo() {
+        let (tx, mut rx) = broadcast::channel(8);
+        let watch = Watch {
+            tx,
+            cursor: Cell::new(POINT { x: 100, y: 100 }),
+            escape_down: Cell::new(false),
+            last_warp_seq: Cell::new(LAST_WARP_SEQ.load(Ordering::Acquire)),
+        };
+        record_warp(2500, 500);
+        // Tiny echo right after warp (dx=2, dy=1 -> hypot ~2.2 <= 18.0) is suppressed,
+        // and cursor resets to the warped position rather than emitting dx=2402.
+        let small = MSLLHOOKSTRUCT {
+            pt: POINT { x: 2502, y: 501 },
+            ..Default::default()
+        };
+        watch.on_mouse(WM_MOUSEMOVE, &small);
+        assert!(rx.try_recv().is_err());
+
+        // Deliberate physical hand grab (dx=40, dy=0 -> hypot 40.0 > 18.0) triggers immediately.
+        let grab = MSLLHOOKSTRUCT {
+            pt: POINT { x: 2542, y: 501 },
+            ..Default::default()
+        };
+        watch.on_mouse(WM_MOUSEMOVE, &grab);
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(Ok(InputEvent {
+                source: InputSource::Physical,
+                kind: InputKind::Motion { dx, dy },
+                ..
+            })) if (dx - 40.0).abs() < f64::EPSILON && dy.abs() < f64::EPSILON
+        ));
     }
 }

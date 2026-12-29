@@ -24,6 +24,25 @@ struct ScopedQuery {
     roi: Rect,
 }
 
+fn parse_scoped_query(query: &str) -> Result<Option<ScopedQuery>, ModelError> {
+    let trimmed = query.trim_start();
+    if !trimmed.starts_with('{') {
+        return Ok(None);
+    }
+    let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
+        return Ok(None);
+    };
+    let Some(obj) = val.as_object() else {
+        return Ok(None);
+    };
+    if !obj.contains_key("roi") {
+        return Ok(None);
+    }
+    serde_json::from_value::<ScopedQuery>(val)
+        .map(Some)
+        .map_err(|_| ModelError::Config("Invalid scoped query".into()))
+}
+
 pub(super) async fn locate(
     client: &vision::Http,
     obs: &Observation,
@@ -32,12 +51,7 @@ pub(super) async fn locate(
     if client.is_gemini {
         return locate_gemini(client, obs, query).await;
     }
-    let scoped = query
-        .trim_start()
-        .starts_with('{')
-        .then(|| serde_json::from_str::<ScopedQuery>(query))
-        .transpose()
-        .map_err(|_| ModelError::Config("Invalid scoped query".into()))?;
+    let scoped = parse_scoped_query(query)?;
     let (query, roi) = scoped
         .as_ref()
         .map_or((query, obs.bounds), |q| (q.query.as_str(), q.roi));
@@ -56,39 +70,34 @@ pub(super) async fn locate(
             &cropped
         };
         let edge = frame.width().max(frame.height());
-        let resized;
-        let image = if edge > MAX_EDGE {
-            let scale = |n| (f64::from(n) * f64::from(MAX_EDGE) / f64::from(edge)).round() as u32;
-            resized = imageops::resize(
-                frame,
-                scale(frame.width()).max(1),
-                scale(frame.height()).max(1),
-                imageops::FilterType::Triangle,
-            );
-            &resized
+        if edge > MAX_EDGE {
+            let rgb = crate::models::brain::media::fast_downscale_rgb(frame, MAX_EDGE);
+            let dims = rgb.dimensions();
+            vision::png_rgb_url(&rgb).map(|url| (url, dims))
         } else {
-            frame
-        };
-        vision::png_url(image).map(|url| (url, image.dimensions()))
+            vision::png_url(frame).map(|url| (url, frame.dimensions()))
+        }
     })
     .await
     .map_err(|_| ModelError::Unavailable("Image encoder stopped".into()))??;
     let prompt = format!(
         "Localize the UI element {query:?}.\n\
+         Image size: {}x{}.\n\
          Only when no matching element is visible, set found to false and omit coordinates.\n\
          Return only JSON. For a visible match, choose a point inside the control and return \
          {{\"x\":<int 0-1000>,\"y\":<int 0-1000>,\"space\":\"norm1000\"}}.\n\
-         Coordinates are relative to this image, from top left to bottom right."
+         Coordinates are relative to this image, from top left to bottom right.",
+        size.0, size.1
     );
     let result = client.structured(prompt, vec![url]).await?;
     let Some((mut point, bounds)) = parse(&result, size, roi)? else {
         return Ok(None);
     };
     if roi != obs.bounds {
-        point.x = (f64::from(roi.x - obs.bounds.x) + point.x * f64::from(roi.width - 1))
-            / f64::from((obs.bounds.width - 1).max(1));
-        point.y = (f64::from(roi.y - obs.bounds.y) + point.y * f64::from(roi.height - 1))
-            / f64::from((obs.bounds.height - 1).max(1));
+        point.x = (f64::from(roi.x - obs.bounds.x) + point.x * f64::from(roi.width.saturating_sub(1)))
+            / f64::from(obs.bounds.width.saturating_sub(1).max(1));
+        point.y = (f64::from(roi.y - obs.bounds.y) + point.y * f64::from(roi.height.saturating_sub(1)))
+            / f64::from(obs.bounds.height.saturating_sub(1).max(1));
     }
     Ok(Some((point, bounds)))
 }
@@ -135,7 +144,7 @@ fn parse(reply: &Value, size: (u32, u32), screen: Rect) -> Result<Option<Locatio
         })
         .transpose()?;
     let space = match reply.get("space").or_else(|| reply.get("coordinate_space")) {
-        Some(Value::String(s)) => match s.as_str() {
+        Some(Value::String(s)) => match s.trim().to_ascii_lowercase().as_str() {
             "pixel" | "pixels" => Space::Pixel,
             "normalized" => Space::Normalized,
             "norm1000" | "thousand" | "0-1000" => Space::Norm1000,
@@ -160,6 +169,9 @@ fn parse(reply: &Value, size: (u32, u32), screen: Rect) -> Result<Option<Locatio
     let normalize = |x: f64, y: f64| {
         let point = match space {
             Space::Pixel => {
+                if size.0 == 0 || size.1 == 0 {
+                    return Err(invalid());
+                }
                 if x > f64::from(size.0 - 1) || y > f64::from(size.1 - 1) {
                     return Err(invalid());
                 }
@@ -186,6 +198,9 @@ fn parse(reply: &Value, size: (u32, u32), screen: Rect) -> Result<Option<Locatio
     };
     let rect = bounds
         .map(|[x0, y0, mut x1, mut y1]| {
+            if screen.width == 0 || screen.height == 0 {
+                return Err(invalid());
+            }
             if raw_bounds.is_some_and(Value::is_object) {
                 // A pixel Rect uses a count, while corner coordinates are inclusive.
                 let adjustment = if matches!(space, Space::Pixel) {
@@ -205,12 +220,12 @@ fn parse(reply: &Value, size: (u32, u32), screen: Rect) -> Result<Option<Locatio
             let a = normalize(x0, y0)?;
             let b = normalize(x1, y1)?;
             let axis = |start: f64, end: f64, origin: i32, length: u32| {
-                let scale = f64::from(length - 1);
+                let scale = f64::from(length.saturating_sub(1));
                 let start = (start * scale).round() as u32;
                 let end = (end * scale).round() as u32;
                 Ok((
                     origin.checked_add_unsigned(start).ok_or_else(invalid)?,
-                    end - start + 1,
+                    end.saturating_sub(start).saturating_add(1),
                 ))
             };
             let (x, width) = axis(a.x, b.x, screen.x, screen.width)?;
@@ -237,7 +252,10 @@ fn parse_gemini_box(reply: &Value) -> Result<Option<[f64; 4]>, ModelError> {
         return Ok(None);
     }
     let target = if let Some(arr) = reply.as_array() {
-        arr.first().ok_or_else(invalid)?
+        let Some(first) = arr.first() else {
+            return Ok(None);
+        };
+        first
     } else {
         reply
     };
@@ -254,10 +272,19 @@ fn parse_gemini_box(reply: &Value) -> Result<Option<[f64; 4]>, ModelError> {
                 .into_iter()
                 .all(|n| n.is_finite() && (-10.0..=1010.0).contains(&n))
             {
-                let scale = if ymin > 1.0 || xmin > 1.0 || ymax > 1.0 || xmax > 1.0 {
-                    1000.0
-                } else {
+                if ymin == 0.0 && xmin == 0.0 && ymax == 0.0 && xmax == 0.0 {
+                    return Err(invalid());
+                }
+                let all_unit = [ymin, xmin, ymax, xmax]
+                    .into_iter()
+                    .all(|n| (0.0..=1.0).contains(&n));
+                let has_fraction = [ymin, xmin, ymax, xmax]
+                    .into_iter()
+                    .any(|n| n.fract() != 0.0);
+                let scale = if all_unit && has_fraction {
                     1.0
+                } else {
+                    1000.0
                 };
                 let (x0, x1) = (
                     (xmin / scale).clamp(0.0, 1.0),
@@ -273,45 +300,47 @@ fn parse_gemini_box(reply: &Value) -> Result<Option<[f64; 4]>, ModelError> {
             }
         }
     }
-    // Fallback to standard parse for point/bounds JSON replies.
+    // Fallback to standard parse for point/bounds JSON replies (0..=1000 accepted).
     let unit_rect = Rect {
         x: 0,
         y: 0,
-        width: 1000,
-        height: 1000,
+        width: 1001,
+        height: 1001,
     };
-    if let Ok(Some((pt, bounds))) = parse(target, (1000, 1000), unit_rect) {
-        if let Some(r) = bounds {
-            return Ok(Some([
-                (f64::from(r.x) / 999.0).clamp(0.0, 1.0),
-                (f64::from(r.y) / 999.0).clamp(0.0, 1.0),
-                (f64::from(r.x + r.width.saturating_sub(1) as i32) / 999.0).clamp(0.0, 1.0),
-                (f64::from(r.y + r.height.saturating_sub(1) as i32) / 999.0).clamp(0.0, 1.0),
-            ]));
+    match parse(target, (1001, 1001), unit_rect) {
+        Ok(None) => Ok(None),
+        Ok(Some((pt, bounds))) => {
+            if let Some(r) = bounds {
+                return Ok(Some([
+                    (f64::from(r.x) / 1000.0).clamp(0.0, 1.0),
+                    (f64::from(r.y) / 1000.0).clamp(0.0, 1.0),
+                    (f64::from(r.x.saturating_add(r.width.saturating_sub(1) as i32)) / 1000.0)
+                        .clamp(0.0, 1.0),
+                    (f64::from(r.y.saturating_add(r.height.saturating_sub(1) as i32)) / 1000.0)
+                        .clamp(0.0, 1.0),
+                ]));
+            }
+            Ok(Some([pt.x, pt.y, pt.x, pt.y]))
         }
-        return Ok(Some([pt.x, pt.y, pt.x, pt.y]));
+        Err(_) => Err(invalid()),
     }
-    Err(invalid())
 }
 
-fn box_to_screen_rect(
-    box_norm: [f64; 4],
-    obs_bounds: Rect,
-) -> (NormPoint, Rect) {
+fn box_to_screen_rect(box_norm: [f64; 4], obs_bounds: Rect) -> (NormPoint, Rect) {
     let [x0, y0, x1, y1] = box_norm;
     let cx = ((x0 + x1) * 0.5).clamp(0.0, 1.0);
     let cy = ((y0 + y1) * 0.5).clamp(0.0, 1.0);
-    let w_scale = f64::from((obs_bounds.width - 1).max(1));
-    let h_scale = f64::from((obs_bounds.height - 1).max(1));
-    let px0 = (x0 * w_scale).round() as u32;
-    let px1 = (x1 * w_scale).round() as u32;
-    let py0 = (y0 * h_scale).round() as u32;
-    let py1 = (y1 * h_scale).round() as u32;
+    let w_scale = f64::from(obs_bounds.width.saturating_sub(1));
+    let h_scale = f64::from(obs_bounds.height.saturating_sub(1));
+    let px0 = (x0.clamp(0.0, 1.0) * w_scale).round() as u32;
+    let px1 = (x1.clamp(0.0, 1.0) * w_scale).round() as u32;
+    let py0 = (y0.clamp(0.0, 1.0) * h_scale).round() as u32;
+    let py1 = (y1.clamp(0.0, 1.0) * h_scale).round() as u32;
     let rect = Rect {
-        x: obs_bounds.x.saturating_add(px0 as i32),
-        y: obs_bounds.y.saturating_add(py0 as i32),
-        width: px1.saturating_sub(px0) + 1,
-        height: py1.saturating_sub(py0) + 1,
+        x: obs_bounds.x.checked_add_unsigned(px0).unwrap_or(i32::MAX),
+        y: obs_bounds.y.checked_add_unsigned(py0).unwrap_or(i32::MAX),
+        width: px1.saturating_sub(px0).saturating_add(1),
+        height: py1.saturating_sub(py0).saturating_add(1),
     };
     (NormPoint { x: cx, y: cy }, rect)
 }
@@ -324,12 +353,7 @@ async fn locate_gemini(
     query: &str,
 ) -> Result<Option<Location>, ModelError> {
     let started = Instant::now();
-    let scoped = query
-        .trim_start()
-        .starts_with('{')
-        .then(|| serde_json::from_str::<ScopedQuery>(query))
-        .transpose()
-        .map_err(|_| ModelError::Config("Invalid scoped query".into()))?;
+    let scoped = parse_scoped_query(query)?;
     let (query, roi) = scoped
         .as_ref()
         .map_or((query, obs.bounds), |q| (q.query.as_str(), q.roi));
@@ -350,9 +374,9 @@ async fn locate_gemini(
         })
         .unwrap_or_else(|| "Active focused window: unknown".into());
 
-    // Stage 1: Full-ROI JPEG at up to 1920px wide.
+    // Stage 1: Full-ROI JPEG at up to 1920px wide via fast box downscaler (~10x faster than Triangle).
     let frame_s1 = obs.frame.clone();
-    let url_s1 = tokio::task::spawn_blocking(move || {
+    let (url_s1, sent_dims) = tokio::task::spawn_blocking(move || {
         let cropped;
         let view = if (rw, rh) == frame_s1.dimensions() {
             &*frame_s1
@@ -360,33 +384,21 @@ async fn locate_gemini(
             cropped = imageops::crop_imm(&*frame_s1, rx, ry, rw, rh).to_image();
             &cropped
         };
-        let edge = view.width().max(view.height());
-        let resized;
-        let image = if edge > GEMINI_STAGE1_EDGE {
-            let scale =
-                |n| (f64::from(n) * f64::from(GEMINI_STAGE1_EDGE) / f64::from(edge)).round() as u32;
-            resized = imageops::resize(
-                view,
-                scale(view.width()).max(1),
-                scale(view.height()).max(1),
-                imageops::FilterType::Triangle,
-            );
-            &resized
-        } else {
-            view
-        };
-        vision::jpeg_url(image, 88)
+        let rgb = crate::models::brain::media::fast_downscale_rgb(view, GEMINI_STAGE1_EDGE);
+        let dims = rgb.dimensions();
+        vision::jpeg_rgb_url(&rgb, 88).map(|url| (url, dims))
     })
     .await
     .map_err(|_| ModelError::Unavailable("Image encoder stopped".into()))??;
 
     let prompt_s1 = format!(
         "Locate the exact clickable UI element matching: {query:?}.\n\
-         {active_ctx}. Screen capture resolution: {rw}x{rh}.\n\
+         {active_ctx}. Sent image resolution: {}x{} (source region: {rw}x{rh}).\n\
          Return ONLY valid JSON:\n\
          - If visible: {{\"found\": true, \"box_2d\": [ymin, xmin, ymax, xmax]}} where ymin, xmin, ymax, xmax are integers in 0..1000 relative to this image (0=top/left, 1000=bottom/right).\n\
          - If NOT visible anywhere in this screenshot: {{\"found\": false}}.\n\
-         Rules: tightly bound ONLY the exact target control itself (e.g., the text input box interior, button, tab, link, or list row), NOT a neighboring button, NOT a whole toolbar, and NOT the Windows taskbar unless explicitly asked for the taskbar."
+         Rules: tightly bound ONLY the exact target control itself (e.g., the text input box interior, button, tab, link, or list row), NOT a neighboring button, NOT a whole toolbar, and NOT the Windows taskbar unless explicitly asked for the taskbar.",
+        sent_dims.0, sent_dims.1
     );
     let reply_s1 = client.structured(prompt_s1, vec![url_s1]).await?;
     let Some(s1_box) = parse_gemini_box(&reply_s1)? else {
@@ -403,8 +415,8 @@ async fn locate_gemini(
     };
 
     // Convert Stage 1 box into ROI pixel coordinates.
-    let roi_w_f = f64::from((rw - 1).max(1));
-    let roi_h_f = f64::from((rh - 1).max(1));
+    let roi_w_f = f64::from(rw.saturating_sub(1));
+    let roi_h_f = f64::from(rh.saturating_sub(1));
     let bx0 = s1_box[0] * roi_w_f;
     let by0 = s1_box[1] * roi_h_f;
     let bx1 = s1_box[2] * roi_w_f;
@@ -416,16 +428,23 @@ async fn locate_gemini(
 
     let mut final_roi_box = [bx0, by0, bx1, by1];
     let mut stage2_used = false;
+    let mut stage2_status: &'static str = "skipped";
     let mut stage2_box_log: Option<[f64; 4]> = None;
 
-    // Stage 2: optional 1:1 native zoom-crop refinement (off by default for Skydive speed since
-    // Stage 1 1920px box_2d + PerMonitorV2 SendInput hits pixel-accurately in ~0.9s;
-    // enable via DESKDIVE_GROUNDER_STAGE2=1, auto-enabled for loopback tests).
-    let stage2_opt_in = std::env::var("DESKDIVE_GROUNDER_STAGE2")
-        .ok()
+    // Stage 2: 1:1 native zoom-crop refinement — auto-enabled on high-res screens for small
+    // controls, loopback tests, or DESKDIVE_GROUNDER_STAGE2=1 (disable via =0).
+    let stage2_env = std::env::var("DESKDIVE_GROUNDER_STAGE2").ok();
+    let stage2_disabled = stage2_env
+        .as_deref()
+        .is_some_and(|v| v == "0" || v.eq_ignore_ascii_case("false"));
+    let stage2_forced = stage2_env
+        .as_deref()
         .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
-    let should_refine = (stage2_opt_in || client.is_loopback())
-        && (rw > 1280 || rh > 900 || client.is_loopback())
+    let small_control_hires = (rw > 1920 || rh > 1200) && (bw < 110.0 || bh < 56.0);
+    let should_refine = !stage2_disabled
+        && ((stage2_forced && (rw > 1280 || rh > 900))
+            || client.is_loopback()
+            || small_control_hires)
         && bw < f64::from(rw) * 0.55
         && bh < f64::from(rh) * 0.55;
     if should_refine {
@@ -458,32 +477,38 @@ async fn locate_gemini(
         .map_err(|_| ModelError::Unavailable("Image encoder stopped".into()))??;
 
         let prompt_s2 = format!(
-            "This image is a crisp 1:1 native-pixel zoom crop from the screen.\n\
+            "This image is a crisp 1:1 native-pixel zoom crop ({crop_w}x{crop_h}) from the screen.\n\
              Locate the exact clickable UI element: {query:?}.\n\
              Return ONLY valid JSON:\n\
              - If visible in this crop: {{\"found\": true, \"box_2d\": [ymin, xmin, ymax, xmax]}} where coordinates are integers in 0..1000 relative to THIS zoomed crop image.\n\
              - If NOT visible in this crop: {{\"found\": false}}.\n\
              Tightly bound ONLY the exact target control interior (e.g., the text field where text is typed, or the exact button/tab label), excluding neighboring icons or buttons."
         );
-        if let Ok(reply_s2) = client.structured(prompt_s2, vec![url_s2]).await
-            && let Ok(Some(s2_box)) = parse_gemini_box(&reply_s2)
-        {
-            stage2_used = true;
-            stage2_box_log = Some(s2_box);
-            let cw_f = f64::from((crop_w - 1).max(1));
-            let ch_f = f64::from((crop_h - 1).max(1));
-            final_roi_box = [
-                f64::from(crop_x0) + s2_box[0] * cw_f,
-                f64::from(crop_y0) + s2_box[1] * ch_f,
-                f64::from(crop_x0) + s2_box[2] * cw_f,
-                f64::from(crop_y0) + s2_box[3] * ch_f,
-            ];
+        match client.structured(prompt_s2, vec![url_s2]).await {
+            Ok(reply_s2) => match parse_gemini_box(&reply_s2) {
+                Ok(Some(s2_box)) => {
+                    stage2_used = true;
+                    stage2_status = "refined";
+                    stage2_box_log = Some(s2_box);
+                    let cw_f = f64::from(crop_w.saturating_sub(1));
+                    let ch_f = f64::from(crop_h.saturating_sub(1));
+                    final_roi_box = [
+                        f64::from(crop_x0) + s2_box[0] * cw_f,
+                        f64::from(crop_y0) + s2_box[1] * ch_f,
+                        f64::from(crop_x0) + s2_box[2] * cw_f,
+                        f64::from(crop_y0) + s2_box[3] * ch_f,
+                    ];
+                }
+                Ok(None) => stage2_status = "not_found_fallback",
+                Err(_) => stage2_status = "parse_error_fallback",
+            },
+            Err(_) => stage2_status = "request_error_fallback",
         }
     }
 
     // Map back to full-observation normalized [0, 1] coordinates.
-    let full_w_f = f64::from((fw - 1).max(1));
-    let full_h_f = f64::from((fh - 1).max(1));
+    let full_w_f = f64::from(fw.saturating_sub(1).max(1));
+    let full_h_f = f64::from(fh.saturating_sub(1).max(1));
     let full_norm = [
         ((f64::from(rx) + final_roi_box[0]) / full_w_f).clamp(0.0, 1.0),
         ((f64::from(ry) + final_roi_box[1]) / full_h_f).clamp(0.0, 1.0),
@@ -491,8 +516,20 @@ async fn locate_gemini(
         ((f64::from(ry) + final_roi_box[3]) / full_h_f).clamp(0.0, 1.0),
     ];
     let (point, rect) = box_to_screen_rect(full_norm, obs.bounds);
-    let px = obs.bounds.x + (point.x * f64::from((obs.bounds.width - 1).max(1))).round() as i32;
-    let py = obs.bounds.y + (point.y * f64::from((obs.bounds.height - 1).max(1))).round() as i32;
+    let px = obs
+        .bounds
+        .x
+        .checked_add_unsigned(
+            (point.x * f64::from(obs.bounds.width.saturating_sub(1))).round() as u32,
+        )
+        .unwrap_or(i32::MAX);
+    let py = obs
+        .bounds
+        .y
+        .checked_add_unsigned(
+            (point.y * f64::from(obs.bounds.height.saturating_sub(1))).round() as u32,
+        )
+        .unwrap_or(i32::MAX);
     crate::session_log::record(
         "grounder_locate",
         json!({
@@ -500,8 +537,11 @@ async fn locate_gemini(
             "found": true,
             "stage1_box_norm": s1_box,
             "stage2_used": stage2_used,
+            "stage2_status": stage2_status,
             "stage2_box_crop": stage2_box_log,
             "final_norm": [point.x, point.y],
+            "pixel_x": px,
+            "pixel_y": py,
             "final_px": [px, py],
             "elapsed_ms": started.elapsed().as_millis(),
         }),

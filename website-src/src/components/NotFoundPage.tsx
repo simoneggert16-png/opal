@@ -8,11 +8,13 @@ interface NotFoundPageProps {
   onOpenDownload: () => void;
 }
 
+const CARD_POSTER_INDICES = [0, 2, 4, 5, 7, 10] as const;
+
 /**
- * Interactive Awwwards-Grade 404 Page ("Coordinate out of bounds"):
+ * Interactive 404 Page ("Coordinate out of bounds"):
  * - Live Dynamic Island tracking real-time normalized Win32 pointer coordinates [0.000, 0.000]
  * - Magnetic floating 3D Opal cards that orbit & repel smoothly from the cursor at 60 FPS
- * - Instant command rescue bar back to Overview, 16 Live Demos, or Verified 1-Line Install
+ * - Instant command rescue bar back to Overview, 9 Workflows & Film, or Verified 1-Line Install
  */
 export const NotFoundPage: React.FC<NotFoundPageProps> = ({
   posterUrls,
@@ -26,10 +28,14 @@ export const NotFoundPage: React.FC<NotFoundPageProps> = ({
   const [pingCount, setPingCount] = useState(0);
 
   useEffect(() => {
+    const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
     const ptr = { x: 0.5, y: 0.5, tx: 0.5, ty: 0.5 };
     const onMove = (e: PointerEvent) => {
       ptr.tx = e.clientX / Math.max(1, window.innerWidth);
       ptr.ty = e.clientY / Math.max(1, window.innerHeight);
+      if (reducedMotion && coordRef.current) {
+        coordRef.current.textContent = `X: ${ptr.tx.toFixed(3)} · Y: ${ptr.ty.toFixed(3)}`;
+      }
     };
     window.addEventListener('pointermove', onMove, { passive: true });
 
@@ -42,9 +48,24 @@ export const NotFoundPage: React.FC<NotFoundPageProps> = ({
       { bx: 19, by: 33, rot: 6, s: 0.86 },
     ];
 
+    if (reducedMotion) {
+      anchors.forEach((a, idx) => {
+        const el = cardRefs.current[idx];
+        if (!el) return;
+        el.style.transform = `translate3d(${a.bx}vw, ${a.by}vh, 0) rotate(${a.rot}deg) scale(${a.s})`;
+      });
+      return () => {
+        window.removeEventListener('pointermove', onMove);
+      };
+    }
+
     let raf = 0;
     const start = performance.now();
     const tick = (now: number) => {
+      if (document.hidden) {
+        raf = 0;
+        return;
+      }
       raf = requestAnimationFrame(tick);
       const t = (now - start) * 0.001;
       ptr.x += (ptr.tx - ptr.x) * 0.09;
@@ -66,22 +87,28 @@ export const NotFoundPage: React.FC<NotFoundPageProps> = ({
         el.style.transform = `translate3d(${(a.bx + floatX).toFixed(2)}vw, ${(a.by + floatY).toFixed(2)}vh, 0) rotate(${tilt.toFixed(2)}deg) scale(${a.s})`;
       });
     };
+
+    const onVisibility = () => {
+      if (!document.hidden && raf === 0) {
+        raf = requestAnimationFrame(tick);
+      } else if (document.hidden && raf !== 0) {
+        cancelAnimationFrame(raf);
+        raf = 0;
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
     raf = requestAnimationFrame(tick);
 
     return () => {
-      cancelAnimationFrame(raf);
+      if (raf !== 0) cancelAnimationFrame(raf);
+      document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('pointermove', onMove);
     };
   }, []);
 
-  const cards = [
-    posterUrls[0],
-    posterUrls[2],
-    posterUrls[4],
-    posterUrls[5],
-    posterUrls[12],
-    posterUrls[15],
-  ];
+  const cards = CARD_POSTER_INDICES.map((idx) =>
+    posterUrls.length > 0 ? posterUrls[idx % posterUrls.length] : ''
+  );
 
   return (
     <section
@@ -120,7 +147,7 @@ export const NotFoundPage: React.FC<NotFoundPageProps> = ({
         onClick={(e) => e.stopPropagation()}
         className="relative z-20 mb-8 px-5 py-2.5 rounded-full bg-[#0b0c10] text-white shadow-[0_18px_45px_rgba(0,0,0,0.22)] border border-white/15 flex items-center gap-3.5"
       >
-        <OpalMark size={22} />
+        <OpalMark size={22} inverted />
         <span className="text-[13px] font-medium tracking-tight">
           Opal · Route outside virtual desktop
         </span>
@@ -176,7 +203,7 @@ export const NotFoundPage: React.FC<NotFoundPageProps> = ({
             onClick={onGoWorkflows}
             className="inline-flex items-center gap-2 px-5 py-3 rounded-full bg-[#f5f5f7] text-[#1d1d1f] text-[13.5px] font-medium hover:bg-[#e5e5ea] transition-colors cursor-pointer"
           >
-            <span>Watch 16 Live Demos</span>
+            <span>Explore 9 Workflows &amp; Film</span>
           </button>
 
           <button

@@ -1,7 +1,9 @@
 """One loopback v106 motor stream, with capture independent of inference."""
 
 import asyncio
+import hmac
 import logging
+import os
 from collections import deque
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -227,10 +229,21 @@ class Connection:
 
 
 def route(ws, request):
+    origin = request.headers.get("Origin")
+    if origin and origin.strip():
+        return ws.respond(HTTPStatus.FORBIDDEN, "Browser Origin header is not allowed\n")
+    host = request.headers.get("Host", "").split(":", 1)[0].strip().lower()
+    if host and host not in ("127.0.0.1", "localhost"):
+        return ws.respond(HTTPStatus.BAD_REQUEST, "Invalid Host header\n")
     if request.path == "/healthz":
         return ws.respond(HTTPStatus.OK, "ok\n")
     if request.path != "/ws":
         return ws.respond(HTTPStatus.NOT_FOUND, "Expected /ws\n")
+    token = os.environ.get("DESKDIVE_WORKER_TOKEN", "").strip()
+    if token:
+        auth = request.headers.get("Authorization", "")
+        if not hmac.compare_digest(auth, f"Bearer {token}"):
+            return ws.respond(HTTPStatus.UNAUTHORIZED, "Unauthorized\n")
 
 
 @asynccontextmanager

@@ -5,6 +5,7 @@
         Width="240"
         Height="96"
         WindowStyle="None"
+        WindowStartupLocation="Manual"
         AllowsTransparency="True"
         Background="Transparent"
         Topmost="True"

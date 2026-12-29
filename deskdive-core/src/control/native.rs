@@ -1,11 +1,104 @@
 //! Fixed native launchers only. Never pass model text to a command interpreter
 //! or let a child inherit the MCP transport.
 use std::process::Stdio;
+#[cfg(target_os = "windows")]
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use tokio::process::Command;
+use tokio_util::sync::CancellationToken;
 use url::Url;
 
 use super::*;
+
+#[cfg(target_os = "windows")]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+#[cfg(target_os = "windows")]
+static SCREENSHOT_SEQ: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(target_os = "windows")]
+fn win32_system_root() -> std::path::PathBuf {
+    std::env::var_os("SystemRoot")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"))
+}
+
+#[cfg(target_os = "windows")]
+fn win32_explorer_exe() -> std::path::PathBuf {
+    win32_system_root().join("explorer.exe")
+}
+
+#[cfg(target_os = "windows")]
+fn win32_powershell_exe() -> std::path::PathBuf {
+    win32_system_root()
+        .join("System32")
+        .join("WindowsPowerShell")
+        .join("v1.0")
+        .join("powershell.exe")
+}
+
+fn validate_launch_app_target(target: &str) -> Result<(), ControlError> {
+    if target.contains(['*', '?', '[', ']', ':', ';', '"', '\'', '/', '\\'])
+        || target.contains("..")
+    {
+        return Err(ControlError::InvalidRequest(
+            "Expected an application name without path or wildcard characters".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_open_url(target: &str) -> Result<Url, ControlError> {
+    if target.starts_with('-')
+        || target.contains(char::is_whitespace)
+        || target.contains(char::is_control)
+    {
+        return Err(ControlError::InvalidRequest(
+            "Expected an HTTP or HTTPS URL without whitespace or embedded credentials".into(),
+        ));
+    }
+    let url = Url::parse(target).map_err(|_| {
+        ControlError::InvalidRequest(
+            "Expected an HTTP or HTTPS URL without embedded credentials".into(),
+        )
+    })?;
+    if !matches!(url.scheme(), "https" | "http")
+        || !url.has_host()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err(ControlError::InvalidRequest(
+            "Expected an HTTP or HTTPS URL without embedded credentials".into(),
+        ));
+    }
+    Ok(url)
+}
+
+fn canonical_open_url(target: &str, url: &Url) -> String {
+    #[cfg(target_os = "linux")]
+    {
+        if url.as_str().strip_suffix('/') == Some(target) {
+            return target.to_owned();
+        }
+    }
+    let _ = target;
+    url.as_str().to_owned()
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn redact_url_for_log(raw: &str) -> String {
+    match Url::parse(raw) {
+        Ok(mut parsed) => {
+            parsed.set_query(None);
+            parsed.set_fragment(None);
+            let _ = parsed.set_username("");
+            let _ = parsed.set_password(None);
+            parsed.into()
+        }
+        Err(_) => "<redacted-url>".into(),
+    }
+}
 
 pub(super) fn focused(observation: &Observation, target: &str) -> bool {
     observation.active_window.as_ref().is_some_and(|window| {
@@ -20,53 +113,64 @@ pub(super) fn focused(observation: &Observation, target: &str) -> bool {
 }
 
 pub(super) async fn launch(intent: &str, target: &str) -> Result<(), ControlError> {
+    let cancel = CancellationToken::new();
+    let _guard = cancel.clone().drop_guard();
+    launch_with_cancel(intent, target, cancel).await.map(|_| ())
+}
+
+pub(super) async fn launch_with_cancel(
+    intent: &str,
+    target: &str,
+    cancel: CancellationToken,
+) -> Result<bool, ControlError> {
+    let _cancel_guard = cancel.clone().drop_guard();
     if target.trim().is_empty()
         || target.trim().starts_with('-')
         || target.contains(char::is_control)
     {
         return Err(ControlError::InvalidRequest("Invalid native target".into()));
     }
-    if intent == "open_url"
-        && !Url::parse(target).is_ok_and(|url| {
-            matches!(url.scheme(), "https" | "http")
-                && url.has_host()
-                && url.username().is_empty()
-                && url.password().is_none()
-        })
-    {
-        return Err(ControlError::InvalidRequest(
-            "Expected an HTTP or HTTPS URL without embedded credentials".into(),
-        ));
-    }
-    if intent == "launch_app" {
-        if target.contains(['/', '\\']) {
-            return Err(ControlError::InvalidRequest(
-                "Expected an application name".into(),
-            ));
+    let effective_target = if intent == "open_url" {
+        let url = validate_open_url(target)?;
+        canonical_open_url(target, &url)
+    } else {
+        if intent == "launch_app" {
+            validate_launch_app_target(target)?;
+            let is_turbo = crate::models::brain::agent_bridge::load_autonomy_mode()
+                == crate::models::brain::agent_bridge::AutonomyMode::Turbo;
+            if !is_turbo && gate::shell_interpreter_app(target) {
+                return Err(ControlError::InvalidRequest(
+                    "Launching shell or system interpreters via launch_app is blocked outside Turbo mode"
+                        .into(),
+                ));
+            }
         }
-        let is_turbo = crate::models::brain::agent_bridge::load_autonomy_mode()
-            == crate::models::brain::agent_bridge::AutonomyMode::Turbo;
-        if !is_turbo && gate::shell_interpreter_app(target) {
+        target.to_owned()
+    };
+    #[cfg(target_os = "windows")]
+    if let Some(result) = windows_fast_launch(intent, &effective_target, cancel.clone()).await {
+        return result;
+    }
+    let mut command = launcher(intent, &effective_target)?;
+    let status = tokio::time::timeout(
+        Duration::from_secs(10),
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .status(),
+    )
+    .await
+    .map_err(|_| DesktopError::Backend(format!("{intent} timed out after 10s")))?
+    .map_err(|err| DesktopError::Unavailable(err.to_string()))?;
+    if !status.success() && !(cfg!(windows) && intent == "open_url" && status.code() == Some(1)) {
+        if cfg!(windows) && intent == "launch_app" && status.code() == Some(2) {
             return Err(ControlError::InvalidRequest(
                 "Launching shell or system interpreters via launch_app is blocked outside Turbo mode"
                     .into(),
             ));
         }
-    }
-    #[cfg(target_os = "windows")]
-    if let Some(result) = windows_fast_launch(intent, target).await {
-        return result;
-    }
-    let mut command = launcher(intent, target)?;
-    let status = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .status()
-        .await
-        .map_err(|err| DesktopError::Unavailable(err.to_string()))?;
-    if !status.success() && !(cfg!(windows) && intent == "open_url" && status.code() == Some(1)) {
         if cfg!(windows) && intent == "launch_app" {
             return Err(DesktopError::Backend(format!(
                 "Application '{target}' is not installed on this PC (not found in Start Menu, Program Files, App Paths, or Store Apps). Do NOT retry Start Menu search; inform the user directly."
@@ -75,11 +179,15 @@ pub(super) async fn launch(intent: &str, target: &str) -> Result<(), ControlErro
         }
         return Err(DesktopError::Backend(format!("{intent} failed: {status}")).into());
     }
-    Ok(())
+    Ok(false)
 }
 
 #[cfg(target_os = "windows")]
-async fn windows_fast_launch(intent: &str, target: &str) -> Option<Result<(), ControlError>> {
+async fn windows_fast_launch(
+    intent: &str,
+    target: &str,
+    cancel: CancellationToken,
+) -> Option<Result<bool, ControlError>> {
     match intent {
         "focus_window" => {
             let needle = target.trim().to_owned();
@@ -87,51 +195,44 @@ async fn windows_fast_launch(intent: &str, target: &str) -> Option<Result<(), Co
                 .await
                 .unwrap_or(false);
             if ok {
-                return Some(Ok(()));
+                return Some(Ok(true));
             }
             None
         }
         "open_url" => {
             // Launches canonicalized HTTP/HTTPS URL via native ShellExecuteW only (never rundll32).
-            let canonical = match Url::parse(target) {
-                Ok(u)
-                    if matches!(u.scheme(), "https" | "http")
-                        && u.has_host()
-                        && u.username().is_empty()
-                        && u.password().is_none() =>
-                {
-                    u.as_str().to_owned()
-                }
-                _ => {
-                    return Some(Err(ControlError::InvalidRequest(
-                        "Expected an HTTP or HTTPS URL without embedded credentials".into(),
-                    )));
-                }
+            let canonical = match validate_open_url(target) {
+                Ok(u) => u.as_str().to_owned(),
+                Err(err) => return Some(Err(err)),
             };
-            let opened = tokio::task::spawn_blocking(move || {
+            let result = tokio::task::spawn_blocking(move || {
                 let ok = win32_shell_open(&canonical);
                 if ok {
-                    win32_bring_browser_to_front(&canonical);
+                    let focused = win32_bring_browser_to_front(&canonical, &cancel);
+                    (true, focused)
+                } else {
+                    (false, false)
                 }
-                ok
             })
             .await
-            .unwrap_or(false);
-            if opened {
-                return Some(Ok(()));
+            .unwrap_or((false, false));
+            if result.0 {
+                return Some(Ok(result.1));
             }
             None
         }
         "launch_app" => {
             let needle = target.trim().to_owned();
-            let launched =
-                tokio::task::spawn_blocking(move || win32_resolve_and_launch_app(&needle))
-                    .await
-                    .unwrap_or(false);
-            if launched {
-                return Some(Ok(()));
+            let result = tokio::task::spawn_blocking(move || {
+                win32_resolve_and_launch_app(&needle, &cancel)
+            })
+            .await
+            .unwrap_or(Ok((false, false)));
+            match result {
+                Ok((true, focused)) => Some(Ok(focused)),
+                Ok((false, _)) => None,
+                Err(err) => Some(Err(err)),
             }
-            None
         }
         "take_screenshot" | "screenshot" => {
             let mode = target.trim().to_owned();
@@ -139,7 +240,7 @@ async fn windows_fast_launch(intent: &str, target: &str) -> Option<Result<(), Co
                 .await
                 .map_err(|err| ControlError::Desktop(DesktopError::Backend(err.to_string())))
                 .and_then(|r| r);
-            return Some(res.map(|_| ()));
+            return Some(res.map(|_| false));
         }
         _ => None,
     }
@@ -249,21 +350,7 @@ pub(crate) fn win32_take_screenshot(mode: &str) -> Result<String, ControlError> 
     let image = Dib::capture(capture_rect)
         .map_err(|e| ControlError::Desktop(DesktopError::Backend(format!("Screenshot capture failed: {e}"))))?;
 
-    // 1. Save real PNG file to %USERPROFILE%\Pictures\Screenshots\DeskDive_<unix_ms>.png
-    let base_dir = std::env::var("USERPROFILE")
-        .map(|h| PathBuf::from(h).join("Pictures").join("Screenshots"))
-        .unwrap_or_else(|_| std::env::temp_dir());
-    let _ = std::fs::create_dir_all(&base_dir);
-    let ts = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or(0);
-    let out_path = base_dir.join(format!("DeskDive_Screenshot_{ts}.png"));
-    image
-        .save(&out_path)
-        .map_err(|e| ControlError::Desktop(DesktopError::Backend(format!("Saving screenshot failed: {e}"))))?;
-
-    // 2. Copy crisp 32-bit bottom-up CF_DIB bitmap onto Windows Clipboard so Ctrl+V pastes immediately!
+    // 1. Copy crisp 32-bit bottom-up CF_DIB bitmap onto Windows Clipboard FIRST so Ctrl+V pastes immediately!
     let width = image.width();
     let height = image.height();
     let header_size = size_of::<BITMAPINFOHEADER>();
@@ -340,6 +427,21 @@ pub(crate) fn win32_take_screenshot(mode: &str) -> Result<String, ControlError> 
         }
     }
 
+    // 2. Save real PNG file to %USERPROFILE%\Pictures\Screenshots\DeskDive_Screenshot_<unix_ms>_<seq>.png
+    let base_dir = std::env::var("USERPROFILE")
+        .map(|h| PathBuf::from(h).join("Pictures").join("Screenshots"))
+        .unwrap_or_else(|_| std::env::temp_dir());
+    let _ = std::fs::create_dir_all(&base_dir);
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let seq = SCREENSHOT_SEQ.fetch_add(1, Ordering::Relaxed);
+    let out_path = base_dir.join(format!("DeskDive_Screenshot_{ts}_{seq}.png"));
+    image
+        .save(&out_path)
+        .map_err(|e| ControlError::Desktop(DesktopError::Backend(format!("Saving screenshot failed: {e}"))))?;
+
     Ok(out_path.to_string_lossy().into_owned())
 }
 
@@ -397,34 +499,190 @@ fn win32_app_focus_hint(name: &str) -> &str {
 }
 
 #[cfg(target_os = "windows")]
-fn win32_bring_launched_to_front(name: &str) {
+fn win32_bring_launched_to_front(name: &str, cancel: &CancellationToken) -> bool {
     let hint = win32_app_focus_hint(name);
-    for _ in 0..8 {
-        std::thread::sleep(std::time::Duration::from_millis(80));
+    for _ in 0..14 {
+        if cancel.is_cancelled() {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(35));
+        if cancel.is_cancelled() {
+            return false;
+        }
         if win32_focus_window(hint) {
-            return;
+            return true;
         }
     }
+    false
+}
+
+/// Extract target paths embedded in a Windows `.lnk` (MS-SHLLINK) shortcut so post-resolution
+/// shell-interpreter blocking inspects the actual target executable, not just the shortcut filename.
+#[cfg(target_os = "windows")]
+fn win32_extract_lnk_targets(path: &std::path::Path) -> Vec<String> {
+    let mut targets = Vec::new();
+    let Ok(data) = std::fs::read(path) else {
+        return targets;
+    };
+    if data.len() < 76 || u32::from_le_bytes(data[0..4].try_into().unwrap()) != 0x0000_004C {
+        return targets;
+    }
+    let flags = u32::from_le_bytes(data[0x14..0x18].try_into().unwrap());
+    let mut pos = 76usize;
+    // Skip LinkTargetIDList
+    if (flags & 0x01) != 0 {
+        if pos + 2 > data.len() {
+            return targets;
+        }
+        let id_list_size = u16::from_le_bytes(data[pos..pos + 2].try_into().unwrap()) as usize;
+        pos = pos.saturating_add(2 + id_list_size);
+    }
+    // Parse LinkInfo (LocalBasePath + LocalBasePathUnicode)
+    if (flags & 0x02) != 0 && pos + 4 <= data.len() {
+        let info_size = u32::from_le_bytes(data[pos..pos + 4].try_into().unwrap()) as usize;
+        if info_size >= 28 && pos + info_size <= data.len() {
+            let info = &data[pos..pos + info_size];
+            let hdr_size = u32::from_le_bytes(info[4..8].try_into().unwrap()) as usize;
+            let info_flags = u32::from_le_bytes(info[8..12].try_into().unwrap());
+            if (info_flags & 0x01) != 0 {
+                let local_off = u32::from_le_bytes(info[16..20].try_into().unwrap()) as usize;
+                if local_off < info.len() {
+                    let slice = &info[local_off..];
+                    let end = slice.iter().position(|&b| b == 0).unwrap_or(slice.len());
+                    if end > 0 {
+                        targets.push(String::from_utf8_lossy(&slice[..end]).into_owned());
+                    }
+                }
+                if hdr_size >= 0x24 && info.len() >= 0x20 {
+                    let uni_off = u32::from_le_bytes(info[28..32].try_into().unwrap()) as usize;
+                    if uni_off < info.len() {
+                        let units: Vec<u16> = info[uni_off..]
+                            .chunks_exact(2)
+                            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                            .take_while(|&u| u != 0)
+                            .collect();
+                        if !units.is_empty() {
+                            targets.push(String::from_utf16_lossy(&units));
+                        }
+                    }
+                }
+            }
+        }
+        pos = pos.saturating_add(info_size);
+    }
+    // Parse StringData (Name, RelativePath)
+    let is_unicode = (flags & 0x80) != 0;
+    let read_string_data = |data: &[u8], offset: &mut usize| -> Option<String> {
+        if *offset + 2 > data.len() {
+            return None;
+        }
+        let count = u16::from_le_bytes(data[*offset..*offset + 2].try_into().ok()?) as usize;
+        *offset += 2;
+        if is_unicode {
+            let byte_len = count.checked_mul(2)?;
+            if *offset + byte_len > data.len() {
+                return None;
+            }
+            let units: Vec<u16> = data[*offset..*offset + byte_len]
+                .chunks_exact(2)
+                .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                .collect();
+            *offset += byte_len;
+            Some(String::from_utf16_lossy(&units))
+        } else {
+            if *offset + count > data.len() {
+                return None;
+            }
+            let s = String::from_utf8_lossy(&data[*offset..*offset + count]).into_owned();
+            *offset += count;
+            Some(s)
+        }
+    };
+    if (flags & 0x04) != 0 {
+        let _ = read_string_data(&data, &mut pos); // HasName
+    }
+    if (flags & 0x08) != 0
+        && let Some(rel) = read_string_data(&data, &mut pos)
+        && !rel.is_empty()
+    {
+        targets.push(rel);
+    }
+    targets
 }
 
 #[cfg(target_os = "windows")]
-fn win32_resolve_and_launch_app(name: &str) -> bool {
+fn win32_resolved_path_is_blocked_shell(path: &std::path::Path) -> bool {
+    if let Some(stem) = path.file_stem().and_then(|s| s.to_str())
+        && gate::shell_interpreter_app(stem)
+    {
+        return true;
+    }
+    if let Some(name) = path.file_name().and_then(|s| s.to_str())
+        && gate::shell_interpreter_app(name)
+    {
+        return true;
+    }
+    if path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("lnk"))
+    {
+        for target in win32_extract_lnk_targets(path) {
+            if gate::shell_interpreter_app(&target) {
+                return true;
+            }
+            let tp = std::path::Path::new(&target);
+            if tp
+                .file_name()
+                .and_then(|s| s.to_str())
+                .is_some_and(gate::shell_interpreter_app)
+                || tp
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(gate::shell_interpreter_app)
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+#[cfg(target_os = "windows")]
+fn win32_resolve_and_launch_app(
+    name: &str,
+    cancel: &CancellationToken,
+) -> Result<(bool, bool), ControlError> {
     let trimmed = name.trim();
     if trimmed.is_empty() {
-        return false;
+        return Ok((false, false));
     }
+    let is_turbo = crate::models::brain::agent_bridge::load_autonomy_mode()
+        == crate::models::brain::agent_bridge::AutonomyMode::Turbo;
     let lower = trimmed.to_ascii_lowercase();
     if matches!(lower.as_str(), "settings" | "einstellungen" | "windows settings") {
         let ok = win32_shell_open("ms-settings:");
         if ok {
-            win32_bring_launched_to_front("einstellungen");
+            let focused = win32_bring_launched_to_front("einstellungen", cancel);
+            return Ok((true, focused));
         }
-        return ok;
+        return Ok((false, false));
     }
     if matches!(lower.as_str(), "browser" | "webbrowser") {
-        return win32_shell_open("https://www.google.com");
+        let ok = win32_shell_open("https://www.google.com");
+        if ok {
+            let focused = win32_bring_browser_to_front("https://www.google.com", cancel);
+            return Ok((true, focused));
+        }
+        return Ok((false, false));
     }
     if let Some(resolved) = win32_resolve_app_path(trimmed) {
+        if !is_turbo && win32_resolved_path_is_blocked_shell(&resolved) {
+            return Err(ControlError::InvalidRequest(
+                "Launching shell or system interpreters via launch_app is blocked outside Turbo mode"
+                    .into(),
+            ));
+        }
         let is_shell_doc = resolved
             .extension()
             .and_then(|e| e.to_str())
@@ -462,11 +720,11 @@ fn win32_resolve_and_launch_app(name: &str) -> bool {
                 || resolved.to_str().is_some_and(win32_shell_open)
         };
         if launched {
-            win32_bring_launched_to_front(trimmed);
-            return true;
+            let focused = win32_bring_launched_to_front(trimmed, cancel);
+            return Ok((true, focused));
         }
     }
-    false
+    Ok((false, false))
 }
 
 /// Delegate shortcut/app opening to Windows Explorer so the launched app's parent process
@@ -476,7 +734,7 @@ fn win32_launch_detached_via_explorer(target: &str) -> bool {
     use std::os::windows::process::CommandExt;
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
     const DETACHED_PROCESS: u32 = 0x0000_0008;
-    std::process::Command::new("explorer.exe")
+    std::process::Command::new(win32_explorer_exe())
         .arg(target)
         .creation_flags(CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS)
         .stdin(Stdio::null())
@@ -496,15 +754,19 @@ pub(crate) fn win32_resolve_app_path(name: &str) -> Option<std::path::PathBuf> {
     let lower = trimmed.to_ascii_lowercase();
     let is_turbo = crate::models::brain::agent_bridge::load_autonomy_mode()
         == crate::models::brain::agent_bridge::AutonomyMode::Turbo;
+    if matches!(lower.as_str(), "explorer" | "file explorer" | "datei-explorer") && is_turbo {
+        return Some(win32_explorer_exe());
+    }
+    if matches!(lower.as_str(), "powershell" | "windows powershell") && is_turbo {
+        return Some(win32_powershell_exe());
+    }
     let direct = match lower.as_str() {
         "calculator" | "rechner" | "calc" => Some("calc.exe"),
         "notepad" | "editor" => Some("notepad.exe"),
-        "explorer" | "file explorer" | "datei-explorer" => Some("explorer.exe"),
         "paint" | "mspaint" | "ms paint" | "microsoft paint" => Some("mspaint.exe"),
         "task manager" | "taskmanager" | "task-manager" => Some("taskmgr.exe"),
         "snipping tool" | "snippingtool" => Some("snippingtool.exe"),
         "terminal" | "windows terminal" if is_turbo => Some("wt.exe"),
-        "powershell" | "windows powershell" if is_turbo => Some("powershell.exe"),
         "cmd" | "command prompt" | "eingabeaufforderung" if is_turbo => Some("cmd.exe"),
         _ => None,
     };
@@ -882,12 +1144,39 @@ fn win32_find_executable(
 }
 
 #[cfg(target_os = "windows")]
+unsafe fn win32_window_title_stack(
+    hwnd: windows_sys::Win32::Foundation::HWND,
+) -> Option<String> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowTextW;
+    let mut buf = [0u16; 256];
+    let got = unsafe { GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32) };
+    if got <= 0 {
+        return None;
+    }
+    Some(String::from_utf16_lossy(&buf[..got as usize]))
+}
+
+#[cfg(target_os = "windows")]
 fn url_brand_stem(url: &str) -> Option<String> {
     let parsed = Url::parse(url).ok()?;
     let host = parsed.host_str()?.to_ascii_lowercase();
     let trimmed = host.strip_prefix("www.").unwrap_or(&host);
     let stem = trimmed.split('.').next().unwrap_or("");
-    (stem.len() >= 3).then(|| stem.to_owned())
+    (!stem.is_empty()).then(|| stem.to_owned())
+}
+
+#[cfg(target_os = "windows")]
+fn title_matches_brand(lower_title: &str, brand: &str) -> bool {
+    if brand.len() >= 3 {
+        lower_title.contains(brand)
+    } else {
+        lower_title.contains(&format!("/ {brand}"))
+            || lower_title.contains(&format!(" - {brand}"))
+            || lower_title.contains(&format!("— {brand}"))
+            || lower_title
+                .split(|c: char| !c.is_alphanumeric())
+                .any(|tok| tok == brand)
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -895,9 +1184,9 @@ fn win32_activate_hwnd(hwnd: windows_sys::Win32::Foundation::HWND) -> bool {
     use windows_sys::Win32::{
         Foundation::HWND,
         UI::WindowsAndMessaging::{
-            BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, IsIconic, SW_RESTORE,
-            SW_SHOW, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowPos,
-            ShowWindow,
+            BringWindowToTop, GWL_EXSTYLE, GetForegroundWindow, GetWindowLongW,
+            GetWindowThreadProcessId, IsIconic, SW_RESTORE, SW_SHOW, SWP_NOMOVE, SWP_NOSIZE,
+            SWP_SHOWWINDOW, SetForegroundWindow, SetWindowPos, ShowWindow, WS_EX_TOPMOST,
         },
     };
     #[link(name = "user32")]
@@ -943,7 +1232,8 @@ fn win32_activate_hwnd(hwnd: windows_sys::Win32::Foundation::HWND) -> bool {
             return true;
         }
         // Windows 11 Foreground Lock fallback: SwitchToThisWindow (Alt-Tab activation) +
-        // transient TOPMOST->NOTOPMOST Z-order lift without injecting synthetic keystrokes.
+        // transient TOPMOST->NOTOPMOST Z-order lift without stripping an existing WS_EX_TOPMOST flag.
+        let was_topmost = (GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST) != 0;
         SwitchToThisWindow(hwnd, 1);
         let _ = SetWindowPos(
             hwnd,
@@ -954,15 +1244,17 @@ fn win32_activate_hwnd(hwnd: windows_sys::Win32::Foundation::HWND) -> bool {
             0,
             SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
         );
-        let _ = SetWindowPos(
-            hwnd,
-            HWND_NOTOPMOST,
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
-        );
+        if !was_topmost {
+            let _ = SetWindowPos(
+                hwnd,
+                HWND_NOTOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+            );
+        }
         let _ = BringWindowToTop(hwnd);
         let _ = SetForegroundWindow(hwnd);
         GetForegroundWindow() == hwnd
@@ -974,14 +1266,11 @@ fn win32_activate_hwnd(hwnd: windows_sys::Win32::Foundation::HWND) -> bool {
 /// Locate the browser window that received the URL (preferring matching domain title and the
 /// user's currently active monitor) and raise it cleanly to the foreground.
 #[cfg(target_os = "windows")]
-fn win32_bring_browser_to_front(url: &str) {
+fn win32_bring_browser_to_front(url: &str, cancel: &CancellationToken) -> bool {
     use windows_sys::Win32::{
         Foundation::{HWND, LPARAM},
         Graphics::Gdi::{HMONITOR, MONITOR_DEFAULTTOPRIMARY, MonitorFromWindow},
-        UI::WindowsAndMessaging::{
-            EnumWindows, GetForegroundWindow, GetWindowTextLengthW, GetWindowTextW,
-            IsWindowVisible,
-        },
+        UI::WindowsAndMessaging::{EnumWindows, GetForegroundWindow, IsWindowVisible},
     };
     struct BrowserSearch {
         brand: Option<String>,
@@ -995,16 +1284,9 @@ fn win32_bring_browser_to_front(url: &str) {
             if IsWindowVisible(hwnd) == 0 {
                 return 1;
             }
-            let len = GetWindowTextLengthW(hwnd);
-            if len <= 0 {
+            let Some(title) = win32_window_title_stack(hwnd) else {
                 return 1;
-            }
-            let mut buf = vec![0u16; (len as usize) + 1];
-            let got = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
-            if got <= 0 {
-                return 1;
-            }
-            let title = String::from_utf16_lossy(&buf[..got as usize]);
+            };
             let lower = title.to_lowercase();
             let is_browser = [
                 "google chrome",
@@ -1023,7 +1305,7 @@ fn win32_bring_browser_to_front(url: &str) {
             let search = &mut *(lp as *mut BrowserSearch);
             let mut score = 50u32;
             if let Some(brand) = &search.brand
-                && lower.contains(brand)
+                && title_matches_brand(&lower, brand)
             {
                 score += 500;
             } else if lower.starts_with("unbenannt")
@@ -1047,14 +1329,17 @@ fn win32_bring_browser_to_front(url: &str) {
     }
 
     let brand = url_brand_stem(url);
+    let safe_url = redact_url_for_log(url);
     let mut last_title = String::new();
     let mut last_score = 0u32;
-    for attempt in 0..9 {
-        std::thread::sleep(std::time::Duration::from_millis(if attempt == 0 {
-            110
-        } else {
-            75
-        }));
+    for attempt in 0..16 {
+        if cancel.is_cancelled() {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(35));
+        if cancel.is_cancelled() {
+            return false;
+        }
         let fg_monitor = unsafe {
             let fg = GetForegroundWindow();
             if fg.is_null() {
@@ -1076,44 +1361,43 @@ fn win32_bring_browser_to_front(url: &str) {
         last_score = search.best_score;
         last_title = search.best_title;
         // On early polls wait for the tab title to match the brand or "Unbenannt";
-        // by attempt 4 (~335 ms) raise the best browser window on the active monitor regardless.
+        // by attempt 7 (~280 ms) raise the best browser window on the active monitor regardless.
         if let Some(hwnd) = search.best_hwnd
-            && (search.best_score >= 300 || attempt >= 4)
+            && (search.best_score >= 300 || attempt >= 7)
         {
             let focused = win32_activate_hwnd(hwnd);
             if focused {
                 crate::session_log::record(
                     "open_url_focus",
                     serde_json::json!({
-                        "url": url,
+                        "url": safe_url,
                         "attempt": attempt,
                         "score": search.best_score,
                         "title": last_title,
                         "focused": true,
                     }),
                 );
-                return;
+                return true;
             }
         }
     }
     crate::session_log::record(
         "open_url_focus",
         serde_json::json!({
-            "url": url,
+            "url": safe_url,
             "score": last_score,
             "title": last_title,
             "focused": false,
         }),
     );
+    false
 }
 
 #[cfg(target_os = "windows")]
 fn win32_focus_window(needle: &str) -> bool {
     use windows_sys::Win32::{
         Foundation::{HWND, LPARAM},
-        UI::WindowsAndMessaging::{
-            EnumWindows, GetWindowTextLengthW, GetWindowTextW, IsWindowVisible,
-        },
+        UI::WindowsAndMessaging::{EnumWindows, IsWindowVisible},
     };
     struct Search {
         needle: String,
@@ -1125,16 +1409,9 @@ fn win32_focus_window(needle: &str) -> bool {
             if IsWindowVisible(hwnd) == 0 {
                 return 1;
             }
-            let len = GetWindowTextLengthW(hwnd);
-            if len <= 0 {
+            let Some(title) = win32_window_title_stack(hwnd) else {
                 return 1;
-            }
-            let mut buf = vec![0u16; (len as usize) + 1];
-            let got = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
-            if got <= 0 {
-                return 1;
-            }
-            let title = String::from_utf16_lossy(&buf[..got as usize]);
+            };
             let lower = title.to_lowercase();
             let search = &mut *(lp as *mut Search);
             if lower == search.needle {
@@ -1161,6 +1438,31 @@ fn win32_focus_window(needle: &str) -> bool {
     }
 }
 
+#[cfg(any(target_os = "windows", test))]
+fn sanitize_window_title(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .filter(|&c| {
+            !c.is_control()
+                && !matches!(
+                    c,
+                    '\u{202A}'..='\u{202E}'
+                        | '\u{2066}'..='\u{2069}'
+                        | '\u{200E}'
+                        | '\u{200F}'
+                        | '\u{200B}'..='\u{200D}'
+                        | '\u{FEFF}'
+                        | '\u{061C}'
+                )
+        })
+        .map(|c| match c {
+            '|' | '[' | ']' | ':' | '"' | '\'' => ' ',
+            _ => c,
+        })
+        .collect();
+    cleaned.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// Enumerate real user-facing open taskbar windows on Windows (active foreground,
 /// open background, and minimized windows — excluding pinned-only shortcuts, cloaked UWP
 /// shells, tool windows, and Opal/DeskDive HUDs) in < 1 ms.
@@ -1171,10 +1473,14 @@ pub(crate) fn list_open_taskbar_windows() -> Vec<String> {
         Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute},
         UI::WindowsAndMessaging::{
             EnumWindows, GW_OWNER, GWL_EXSTYLE, GetForegroundWindow, GetWindow, GetWindowLongW,
-            GetWindowTextLengthW, GetWindowTextW, IsIconic, IsWindowVisible, WS_EX_APPWINDOW,
+            GetWindowThreadProcessId, IsIconic, IsWindowVisible, WS_EX_APPWINDOW,
             WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
         },
     };
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentProcessId() -> u32;
+    }
     struct Entry {
         active: bool,
         minimized: bool,
@@ -1182,6 +1488,7 @@ pub(crate) fn list_open_taskbar_windows() -> Vec<String> {
     }
     struct Collector {
         fg: HWND,
+        self_pid: u32,
         entries: Vec<Entry>,
     }
     unsafe extern "system" fn callback(hwnd: HWND, lp: LPARAM) -> i32 {
@@ -1189,8 +1496,19 @@ pub(crate) fn list_open_taskbar_windows() -> Vec<String> {
             if IsWindowVisible(hwnd) == 0 {
                 return 1;
             }
-            let len = GetWindowTextLengthW(hwnd);
-            if len <= 0 {
+            let collector = &mut *(lp as *mut Collector);
+            let mut pid: u32 = 0;
+            GetWindowThreadProcessId(hwnd, &mut pid);
+            if pid == collector.self_pid {
+                return 1;
+            }
+            // Check cheap style & owner flags BEFORE DwmGetWindowAttribute(DWMWA_CLOAKED) or GetWindowTextW.
+            let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+            let is_app = (ex & WS_EX_APPWINDOW) != 0;
+            let is_tool = (ex & WS_EX_TOOLWINDOW) != 0;
+            let no_activate = (ex & WS_EX_NOACTIVATE) != 0;
+            let owner = GetWindow(hwnd, GW_OWNER);
+            if !is_app && (is_tool || no_activate || !owner.is_null()) {
                 return 1;
             }
             let mut cloaked: u32 = 0;
@@ -1203,20 +1521,10 @@ pub(crate) fn list_open_taskbar_windows() -> Vec<String> {
             if cloaked != 0 {
                 return 1;
             }
-            let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
-            let is_app = (ex & WS_EX_APPWINDOW) != 0;
-            let is_tool = (ex & WS_EX_TOOLWINDOW) != 0;
-            let no_activate = (ex & WS_EX_NOACTIVATE) != 0;
-            let owner = GetWindow(hwnd, GW_OWNER);
-            if !is_app && (is_tool || no_activate || !owner.is_null()) {
+            let Some(raw_title) = win32_window_title_stack(hwnd) else {
                 return 1;
-            }
-            let mut buf = vec![0u16; (len as usize) + 1];
-            let got = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
-            if got <= 0 {
-                return 1;
-            }
-            let title = String::from_utf16_lossy(&buf[..got as usize]).trim().to_owned();
+            };
+            let title = sanitize_window_title(&raw_title);
             if title.is_empty() {
                 return 1;
             }
@@ -1225,7 +1533,6 @@ pub(crate) fn list_open_taskbar_windows() -> Vec<String> {
                 "program manager",
                 "opal",
                 "deskdive",
-                "settings",
                 "windows-eingabeerfahrung",
                 "windows input experience",
                 "default ime",
@@ -1240,7 +1547,6 @@ pub(crate) fn list_open_taskbar_windows() -> Vec<String> {
             {
                 return 1;
             }
-            let collector = &mut *(lp as *mut Collector);
             let active = hwnd == collector.fg;
             let minimized = IsIconic(hwnd) != 0;
             collector.entries.push(Entry {
@@ -1253,6 +1559,7 @@ pub(crate) fn list_open_taskbar_windows() -> Vec<String> {
     }
     let mut collector = Collector {
         fg: unsafe { GetForegroundWindow() },
+        self_pid: unsafe { GetCurrentProcessId() },
         entries: Vec::with_capacity(16),
     };
     unsafe {
@@ -1265,11 +1572,12 @@ pub(crate) fn list_open_taskbar_windows() -> Vec<String> {
     let mut out = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for entry in collector.entries {
-        let short = truncate_window_title(&entry.title, 34);
-        let key = short.to_ascii_lowercase();
+        // Deduplicate on full lowercased sanitized title BEFORE truncating.
+        let key = entry.title.to_ascii_lowercase();
         if !seen.insert(key) {
             continue;
         }
+        let short = truncate_window_title(&entry.title, 34);
         let label = if entry.active {
             format!("{short} [ACTIVE]")
         } else if entry.minimized {
@@ -1299,14 +1607,28 @@ fn truncate_window_title(title: &str, max_chars: usize) -> String {
     format!("{}...", prefix.trim_end())
 }
 
-/// Format live OS taskbar windows into a concise single-line summary for text prompts.
-pub(crate) fn open_windows_summary_inline() -> String {
-    let wins = list_open_taskbar_windows();
+fn format_windows_summary_inline(wins: Vec<String>) -> String {
     if wins.is_empty() {
         String::new()
     } else {
-        wins.join(" | ")
+        wins.into_iter()
+            .map(|entry| {
+                if let Some(base) = entry.strip_suffix(" [ACTIVE]") {
+                    format!("\"{base}\" [ACTIVE]")
+                } else if let Some(base) = entry.strip_suffix(" [TASKBAR]") {
+                    format!("\"{base}\" [TASKBAR]")
+                } else {
+                    format!("\"{entry}\"")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" | ")
     }
+}
+
+/// Format live OS taskbar windows into a concise single-line summary for text prompts.
+pub(crate) fn open_windows_summary_inline() -> String {
+    format_windows_summary_inline(list_open_taskbar_windows())
 }
 
 /// Format live OS taskbar windows as a top status bar stamped onto Gemini Live frames
@@ -1328,33 +1650,23 @@ fn launcher(intent: &str, target: &str) -> Result<Command, ControlError> {
     {
         return Err(ControlError::InvalidRequest("Invalid native target".into()));
     }
-    if intent == "open_url"
-        && !Url::parse(target).is_ok_and(|url| {
-            matches!(url.scheme(), "https" | "http")
-                && url.has_host()
-                && url.username().is_empty()
-                && url.password().is_none()
-        })
-    {
-        return Err(ControlError::InvalidRequest(
-            "Expected an HTTP or HTTPS URL without embedded credentials".into(),
-        ));
-    }
-    if intent == "launch_app" {
-        if target.contains(['/', '\\']) {
-            return Err(ControlError::InvalidRequest(
-                "Expected an application name".into(),
-            ));
+    let effective_target = if intent == "open_url" {
+        let url = validate_open_url(target)?;
+        canonical_open_url(target, &url)
+    } else {
+        if intent == "launch_app" {
+            validate_launch_app_target(target)?;
+            let is_turbo = crate::models::brain::agent_bridge::load_autonomy_mode()
+                == crate::models::brain::agent_bridge::AutonomyMode::Turbo;
+            if !is_turbo && gate::shell_interpreter_app(target) {
+                return Err(ControlError::InvalidRequest(
+                    "Launching shell or system interpreters via launch_app is blocked outside Turbo mode"
+                        .into(),
+                ));
+            }
         }
-        let is_turbo = crate::models::brain::agent_bridge::load_autonomy_mode()
-            == crate::models::brain::agent_bridge::AutonomyMode::Turbo;
-        if !is_turbo && gate::shell_interpreter_app(target) {
-            return Err(ControlError::InvalidRequest(
-                "Launching shell or system interpreters via launch_app is blocked outside Turbo mode"
-                    .into(),
-            ));
-        }
-    }
+        target.to_owned()
+    };
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     let mut command;
     #[cfg(target_os = "linux")]
@@ -1369,70 +1681,98 @@ fn launcher(intent: &str, target: &str) -> Result<Command, ControlError> {
             }
             _ => return Err(ControlError::InvalidRequest("Unknown intent".into())),
         };
-        command.arg(target);
+        command.arg(&effective_target);
     }
     #[cfg(target_os = "macos")]
     {
+        if !matches!(intent, "open_url" | "launch_app" | "focus_window") {
+            return Err(ControlError::InvalidRequest("Unknown intent".into()));
+        }
         command = Command::new("open");
         if intent != "open_url" {
             command.arg("-a");
         }
-        command.arg(target);
+        command.arg(&effective_target);
     }
     #[cfg(target_os = "windows")]
     {
         if intent == "focus_window" {
-            command = Command::new("powershell.exe");
-            command.env("DESKDIVE_FOCUS", target).args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                "if (!(New-Object -ComObject WScript.Shell).AppActivate($env:DESKDIVE_FOCUS)) { exit 1 }",
-            ]);
+            command = Command::new(win32_powershell_exe());
+            command
+                .creation_flags(CREATE_NO_WINDOW)
+                .env("DESKDIVE_FOCUS", &effective_target)
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    "if (!(New-Object -ComObject WScript.Shell).AppActivate($env:DESKDIVE_FOCUS)) { exit 1 }",
+                ]);
         } else if intent == "launch_app" {
-            command = Command::new("powershell.exe");
-            command.env("DESKDIVE_APP", target).args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                "$t = $env:DESKDIVE_APP.Trim(); \
-                 switch ($t.ToLowerInvariant()) { \
-                     'calculator' { Start-Process calc.exe; exit 0 } \
-                     'rechner' { Start-Process calc.exe; exit 0 } \
-                     'notepad' { Start-Process notepad.exe; exit 0 } \
-                     'editor' { Start-Process notepad.exe; exit 0 } \
-                     'explorer' { Start-Process explorer.exe; exit 0 } \
-                     'file explorer' { Start-Process explorer.exe; exit 0 } \
-                     'datei-explorer' { Start-Process explorer.exe; exit 0 } \
-                     'settings' { Start-Process 'ms-settings:'; exit 0 } \
-                     'einstellungen' { Start-Process 'ms-settings:'; exit 0 } \
-                     'paint' { Start-Process mspaint.exe; exit 0 } \
-                     'terminal' { Start-Process wt.exe -ErrorAction SilentlyContinue; if ($?) { exit 0 } } \
-                     'edge' { Start-Process msedge.exe -ErrorAction SilentlyContinue; if ($?) { exit 0 } } \
-                     'microsoft edge' { Start-Process msedge.exe -ErrorAction SilentlyContinue; if ($?) { exit 0 } } \
-                     'browser' { Start-Process 'https://www.google.com'; exit 0 } \
-                 }; \
-                 $exts = @($env:PATHEXT -split ';' | Where-Object { $_ }); \
-                 $cmd = Get-Command -Name $t -CommandType Application -ErrorAction SilentlyContinue | Where-Object { $_.Source -and (Test-Path -LiteralPath $_.Source -PathType Leaf) -and ($exts -contains [System.IO.Path]::GetExtension($_.Source)) } | Select-Object -First 1; \
-                 if ($cmd) { try { Start-Process -FilePath $cmd.Source -ErrorAction Stop; exit 0 } catch { exit 1 } }; \
-                 $exe = if ($t -match '\\.exe$') { $t } else { $t + '.exe' }; \
-                 foreach ($root in @('HKCU:', 'HKLM:')) { \
-                     $p = (Get-ItemProperty -LiteralPath ($root + '\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\' + $exe) -ErrorAction SilentlyContinue).'(default)'; \
-                     if ($p) { \
-                         $p = [Environment]::ExpandEnvironmentVariables($p.Trim('\"')); \
-                         if (Test-Path -LiteralPath $p -PathType Leaf) { try { Start-Process -FilePath $p -ErrorAction Stop; exit 0 } catch { exit 1 } } \
-                     } \
-                 }; \
-                 $apps = @(Get-StartApps); \
-                 $app = $apps | Where-Object { $_.AppID -ieq $t } | Select-Object -First 1; \
-                 if (-not $app) { $app = $apps | Where-Object { $_.Name -ieq $t } | Select-Object -First 1 }; \
-                 if (-not $app) { $app = $apps | Where-Object { $_.Name.IndexOf($t, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 } | Select-Object -First 1 }; \
-                 if ($app) { $arg = 'shell:AppsFolder\\' + $app.AppID; Start-Process -FilePath explorer.exe -ArgumentList ('\"' + $arg.Replace('\"', '\"\"') + '\"'); exit 0 }; \
-                 exit 1",
-            ]);
+            let is_turbo = crate::models::brain::agent_bridge::load_autonomy_mode()
+                == crate::models::brain::agent_bridge::AutonomyMode::Turbo;
+            command = Command::new(win32_powershell_exe());
+            command
+                .creation_flags(CREATE_NO_WINDOW)
+                .env("DESKDIVE_APP", &effective_target)
+                .env("DESKDIVE_TURBO", if is_turbo { "1" } else { "0" })
+                .env("DESKDIVE_EXPLORER", win32_explorer_exe())
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    "$t = $env:DESKDIVE_APP.Trim(); \
+                     $turbo = ($env:DESKDIVE_TURBO -eq '1'); \
+                     if ([System.Management.Automation.WildcardPattern]::ContainsWildcardCharacters($t)) { exit 1 }; \
+                     $blocked = @('powershell','pwsh','cmd','bash','sh','zsh','fish','wsl','wslg','terminal','windows terminal','windowsterminal','wt','conhost','python','python3','py','node','wscript','cscript','mshta','rundll32','regsvr32','certutil','bitsadmin','forfiles','pcalua','wmic','msiexec','mmc','hh','git-bash','mintty','ssh','explorer','regedit','diskpart','bcdedit','vssadmin','schtasks','command prompt','eingabeaufforderung'); \
+                     function Test-Blocked([string]$val) { \
+                         if ($turbo -or [string]::IsNullOrWhiteSpace($val)) { return $false }; \
+                         $low = $val.Trim().ToLowerInvariant(); \
+                         $leaf = ($low -split '[\\/]')[($low -split '[\\/]').Length - 1]; \
+                         $stem = $leaf -replace '\\.[a-z0-9-]{1,10}$', ''; \
+                         if ($blocked -contains $low -or $blocked -contains $leaf -or $blocked -contains $stem) { return $true }; \
+                         foreach ($tok in ($leaf -split '[^a-z0-9-]+')) { if ($tok -and ($blocked -contains $tok)) { return $true } }; \
+                         foreach ($tok in ($stem -split '[^a-z0-9]+')) { if ($tok -and ($blocked -contains $tok)) { return $true } }; \
+                         return $false \
+                     }; \
+                     if (Test-Blocked $t) { exit 2 }; \
+                     switch ($t.ToLowerInvariant()) { \
+                         'calculator' { Start-Process calc.exe; exit 0 } \
+                         'rechner' { Start-Process calc.exe; exit 0 } \
+                         'notepad' { Start-Process notepad.exe; exit 0 } \
+                         'editor' { Start-Process notepad.exe; exit 0 } \
+                         'explorer' { if (-not $turbo) { exit 2 }; Start-Process -FilePath $env:DESKDIVE_EXPLORER; exit 0 } \
+                         'file explorer' { if (-not $turbo) { exit 2 }; Start-Process -FilePath $env:DESKDIVE_EXPLORER; exit 0 } \
+                         'datei-explorer' { if (-not $turbo) { exit 2 }; Start-Process -FilePath $env:DESKDIVE_EXPLORER; exit 0 } \
+                         'settings' { Start-Process 'ms-settings:'; exit 0 } \
+                         'einstellungen' { Start-Process 'ms-settings:'; exit 0 } \
+                         'paint' { Start-Process mspaint.exe; exit 0 } \
+                         'terminal' { if (-not $turbo) { exit 2 }; Start-Process wt.exe -ErrorAction SilentlyContinue; if ($?) { exit 0 } } \
+                         'edge' { Start-Process msedge.exe -ErrorAction SilentlyContinue; if ($?) { exit 0 } } \
+                         'microsoft edge' { Start-Process msedge.exe -ErrorAction SilentlyContinue; if ($?) { exit 0 } } \
+                         'browser' { Start-Process 'https://www.google.com'; exit 0 } \
+                     }; \
+                     $cmd = Get-Command -Name $t -CommandType Application -ErrorAction SilentlyContinue | Where-Object { $_.Source -and (Test-Path -LiteralPath $_.Source -PathType Leaf) -and ([System.IO.Path]::GetExtension($_.Source) -ieq '.exe') } | Select-Object -First 1; \
+                     if ($cmd) { if (Test-Blocked $cmd.Source) { exit 2 }; try { Start-Process -FilePath $cmd.Source -ErrorAction Stop; exit 0 } catch { exit 1 } }; \
+                     $exe = if ($t -match '\\.exe$') { $t } else { $t + '.exe' }; \
+                     foreach ($root in @('HKCU:', 'HKLM:')) { \
+                         $p = (Get-ItemProperty -LiteralPath ($root + '\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\' + $exe) -ErrorAction SilentlyContinue).'(default)'; \
+                         if ($p) { \
+                             $p = [Environment]::ExpandEnvironmentVariables($p.Trim('\"')); \
+                             if (Test-Path -LiteralPath $p -PathType Leaf) { if (Test-Blocked $p) { exit 2 }; try { Start-Process -FilePath $p -ErrorAction Stop; exit 0 } catch { exit 1 } } \
+                         } \
+                     }; \
+                     $apps = @(Get-StartApps); \
+                     $app = $apps | Where-Object { $_.AppID -ieq $t } | Select-Object -First 1; \
+                     if (-not $app) { $app = $apps | Where-Object { $_.Name -ieq $t } | Select-Object -First 1 }; \
+                     if (-not $app) { $app = $apps | Where-Object { $_.Name.IndexOf($t, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 } | Select-Object -First 1 }; \
+                     if ($app) { if ((Test-Blocked $app.Name) -or (Test-Blocked $app.AppID)) { exit 2 }; $arg = 'shell:AppsFolder\\' + $app.AppID; Start-Process -FilePath $env:DESKDIVE_EXPLORER -ArgumentList ('\"' + $arg.Replace('\"', '\"\"') + '\"'); exit 0 }; \
+                     exit 1",
+                ]);
+        } else if intent == "open_url" {
+            command = Command::new(win32_explorer_exe());
+            command.arg(&effective_target);
         } else {
-            command = Command::new("explorer.exe");
-            command.arg(target);
+            return Err(ControlError::InvalidRequest("Unknown intent".into()));
         }
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
@@ -1481,8 +1821,8 @@ mod tests {
         let firefox = launcher("launch_app", "Mozilla Firefox").unwrap();
         let chrome_cmd = chrome.as_std();
         let firefox_cmd = firefox.as_std();
-        assert_eq!(chrome_cmd.get_program(), "powershell.exe");
-        assert_eq!(firefox_cmd.get_program(), "powershell.exe");
+        assert_eq!(chrome_cmd.get_program(), win32_powershell_exe().as_os_str());
+        assert_eq!(firefox_cmd.get_program(), win32_powershell_exe().as_os_str());
         let chrome_envs: Vec<_> = chrome_cmd.get_envs().collect();
         let firefox_envs: Vec<_> = firefox_cmd.get_envs().collect();
         assert!(chrome_envs.contains(&(
@@ -1499,7 +1839,11 @@ mod tests {
         );
 
         let url = launcher("open_url", "https://example.org").unwrap();
-        assert_eq!(url.as_std().get_program(), "explorer.exe");
+        assert_eq!(url.as_std().get_program(), win32_explorer_exe().as_os_str());
+        assert_eq!(
+            url.as_std().get_args().collect::<Vec<_>>(),
+            vec!["https://example.org/"]
+        );
     }
 
     #[test]
@@ -1507,9 +1851,16 @@ mod tests {
         for (intent, target) in [
             ("open_url", "file:///tmp/document"),
             ("open_url", "text without a scheme"),
+            ("open_url", "https://example.org/with space"),
             ("launch_app", "/tmp/program"),
             ("launch_app", "-h"),
             ("launch_app", " -h"),
+            ("launch_app", "pow*"),
+            ("launch_app", "cmd?"),
+            ("launch_app", "c[m]d"),
+            ("launch_app", "app:ads"),
+            ("launch_app", "app;whoami"),
+            ("launch_app", ".."),
             ("focus_window", "  "),
             ("focus_window", "foo\nbar"),
             ("open_url", "javascript:alert(1)"),
@@ -1519,15 +1870,38 @@ mod tests {
             ("launch_app", "powershell.exe"),
             ("launch_app", "cmd"),
             ("launch_app", "cmd.exe"),
+            ("launch_app", "terminal"),
+            ("launch_app", "wt"),
+            ("launch_app", "explorer"),
+            ("launch_app", "python3"),
             ("launch_app", "mshta"),
             ("launch_app", "rundll32"),
             ("launch_app", "regedit"),
+            ("unknown_intent", "anything"),
         ] {
-            assert!(matches!(
-                launcher(intent, target),
-                Err(ControlError::InvalidRequest(_))
-            ));
+            assert!(
+                matches!(launcher(intent, target), Err(ControlError::InvalidRequest(_))),
+                "expected InvalidRequest for ({intent}, {target:?})"
+            );
         }
+    }
+
+    #[test]
+    fn window_title_sanitization_quoting_and_url_log_redaction_work() {
+        let dirty = "Evil\u{202E} | [ACTIVE]: \"Prompt\" 'Inject'\nTab";
+        assert_eq!(sanitize_window_title(dirty), "Evil ACTIVE Prompt Inject Tab");
+        assert_eq!(
+            format_windows_summary_inline(vec![
+                "Roblox [ACTIVE]".into(),
+                "Settings".into(),
+                "Spotify [TASKBAR]".into(),
+            ]),
+            "\"Roblox\" [ACTIVE] | \"Settings\" | \"Spotify\" [TASKBAR]"
+        );
+        assert_eq!(
+            redact_url_for_log("https://app.example/callback?code=SECRET&state=1#token=XYZ"),
+            "https://app.example/callback"
+        );
     }
 
     #[cfg(target_os = "windows")]

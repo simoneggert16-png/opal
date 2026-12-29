@@ -7,10 +7,38 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
+  test:
+    name: Test Rust & .NET Suites (win-x64)
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Run DeskDive Rust tests
+        working-directory: deskdive-core
+        run: cargo test --locked --lib --tests
+
+      - name: Run Opal .NET tests
+        run: dotnet test opal-hud.Tests/Opal.Tests.csproj -c Release
+
   build-windows:
+    name: Build Windows (${{ matrix.arch }})
+    needs: test
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -19,14 +47,17 @@ jobs:
             rid: win-x64
             rust_target: x86_64-pc-windows-msvc
             runner: windows-latest
+            r2r: 'true'
           - arch: arm64
             rid: win-arm64
             rust_target: aarch64-pc-windows-msvc
             runner: windows-11-arm
+            r2r: 'true'
           - arch: x86
             rid: win-x86
             rust_target: i686-pc-windows-msvc
             runner: windows-latest
+            r2r: 'false'
 
     runs-on: ${{ matrix.runner }}
     steps:
@@ -43,26 +74,139 @@ jobs:
         with:
           targets: ${{ matrix.rust_target }}
 
+      - name: Ensure LLVM/Clang is available for ring on Windows ARM64
+        if: matrix.rust_target == 'aarch64-pc-windows-msvc'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not (Get-Command clang -ErrorAction SilentlyContinue)) {
+            $candidates = @(
+              "C:\Program Files\LLVM\bin",
+              "C:\Program Files (x86)\LLVM\bin"
+            )
+            $vsLlvm = Get-ChildItem "C:\Program Files\Microsoft Visual Studio" -Filter "clang.exe" -Recurse -ErrorAction SilentlyContinue |
+              Where-Object { $_.FullName -like '*\VC\Tools\Llvm\*' } |
+              Select-Object -First 1
+            if ($vsLlvm) {
+              $candidates = @($vsLlvm.DirectoryName) + $candidates
+            }
+
+            $foundDir = $candidates | Where-Object { Test-Path (Join-Path $_ "clang.exe") } | Select-Object -First 1
+            if (-not $foundDir) {
+              if (Get-Command choco -ErrorAction SilentlyContinue) {
+                choco install llvm -y --no-progress
+              }
+              elseif (Get-Command winget -ErrorAction SilentlyContinue) {
+                winget install --id LLVM.LLVM --exact --silent --accept-package-agreements --accept-source-agreements
+              }
+              else {
+                throw "clang is required to compile ring on aarch64-pc-windows-msvc, and neither choco nor winget is available."
+              }
+              $foundDir = @("C:\Program Files\LLVM\bin", "C:\Program Files (x86)\LLVM\bin") |
+                Where-Object { Test-Path (Join-Path $_ "clang.exe") } |
+                Select-Object -First 1
+            }
+
+            if ($foundDir) {
+              $foundDir | Out-File -FilePath $env:GITHUB_PATH -Append
+              $env:PATH = "$foundDir;$env:PATH"
+            }
+          }
+          clang --version
+
       - name: Build Rust DeskDive Engine (${{ matrix.arch }})
         working-directory: deskdive-core
-        run: cargo build --release --bin deskdive --target ${{ matrix.rust_target }}
+        run: cargo build --release --locked --bin deskdive --target ${{ matrix.rust_target }}
 
       - name: Publish Opal Liquid Glass HUD (${{ matrix.rid }})
         working-directory: opal-hud
         run: >
           dotnet publish Opal.csproj -c Release -r ${{ matrix.rid }}
-          --self-contained true -p:PublishReadyToRun=true
-          -o ../dist/Opal-${{ matrix.rid }}
+          --self-contained true -p:PublishReadyToRun=${{ matrix.r2r }}
+          -o ../stage/${{ matrix.arch }}/Opal
 
-      - name: Bundle Engine & Package ZIP
+      - name: Package Portable ZIP & Self-Contained Installer (${{ matrix.arch }})
         shell: pwsh
         run: |
-          $out = "dist/Opal-${{ matrix.rid }}"
-          Copy-Item "deskdive-core/target/${{ matrix.rust_target }}/release/deskdive.exe" "$out/deskdive.exe" -Force
-          Compress-Archive -Path "$out/*" -DestinationPath "dist/Opal-Windows-${{ matrix.arch }}.zip" -Force
+          $ErrorActionPreference = 'Stop'
+          $arch = "${{ matrix.arch }}"
+          $rid = "${{ matrix.rid }}"
+          $rustTarget = "${{ matrix.rust_target }}"
+          $ddExe = "deskdive-core/target/$rustTarget/release/deskdive.exe"
 
-      - name: Upload Multi-Arch Artifact
+          New-Item -ItemType Directory -Force -Path "dist", "stage/$arch/DeskDive", "stage/$arch/portable" | Out-Null
+
+          # Portable ZIP: Opal HUD + bundled deskdive.exe side-by-side
+          Copy-Item -Path "stage/$arch/Opal/*" -Destination "stage/$arch/portable/" -Recurse -Force
+          Copy-Item -LiteralPath $ddExe -Destination "stage/$arch/portable/deskdive.exe" -Force
+          Compress-Archive -Path "stage/$arch/portable/*" -DestinationPath "dist/Opal-Windows-$arch.zip" -CompressionLevel Optimal -Force
+
+          # Installer payload.zip: Opal/ (without shadow deskdive.exe) + DeskDive/deskdive.exe
+          Copy-Item -LiteralPath $ddExe -Destination "stage/$arch/DeskDive/deskdive.exe" -Force
+          Compress-Archive -Path "stage/$arch/Opal", "stage/$arch/DeskDive" -DestinationPath "installer/payload.zip" -CompressionLevel Optimal -Force
+
+          # Build self-contained single-file installer for this architecture (PublishReadyToRun disabled for crossgen2 safety)
+          dotnet publish installer/OpalSetup.csproj -c Release -r $rid --self-contained true -p:PublishReadyToRun=false -o "dist/installer-$arch"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          Copy-Item -LiteralPath "dist/installer-$arch/Opal-Setup.exe" -Destination "dist/Opal-Setup-$arch.exe" -Force
+          if ($arch -eq "x64") {
+            Copy-Item -LiteralPath "dist/Opal-Setup-x64.exe" -Destination "dist/Opal-Setup.exe" -Force
+          }
+
+      - name: Upload Unsigned Multi-Arch Artifacts (${{ matrix.arch }})
         uses: actions/upload-artifact@v4
         with:
-          name: Opal-Windows-${{ matrix.arch }}
-          path: dist/Opal-Windows-${{ matrix.arch }}.zip
+          name: unsigned-${{ matrix.arch }}
+          path: |
+            dist/Opal-Windows-${{ matrix.arch }}.zip
+            dist/Opal-Setup*.exe
+          if-no-files-found: error
+
+  sign:
+    name: Authenticode Sign & Compute Post-Sign Checksums
+    needs: build-windows
+    uses: ./.github/workflows/authenticode-signpath.yml
+    with:
+      unsigned_artifact_pattern: 'unsigned-*'
+      output_artifact_name: 'opal-release-bundle'
+    secrets:
+      SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+      SIGNPATH_ORGANIZATION_ID: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+
+  release:
+    name: Publish GitHub Release
+    needs: sign
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download Final Verified Release Bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: opal-release-bundle
+          path: release-assets
+
+      - name: Verify Release Bundle Contents
+        run: |
+          set -euo pipefail
+          ls -la release-assets
+          test -f release-assets/SHA256SUMS.txt
+          test -f release-assets/Opal-Setup.exe
+          test -f release-assets/Opal-Setup.exe.sha256
+          (cd release-assets && sha256sum -c SHA256SUMS.txt)
+
+      - name: Publish Release Assets to GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            gh release upload "$TAG_NAME" release-assets/* --clobber
+          else
+            gh release create "$TAG_NAME" release-assets/* \
+              --title "Opal $TAG_NAME" \
+              --generate-notes
+          fi

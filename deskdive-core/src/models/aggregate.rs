@@ -22,7 +22,12 @@ use super::{
         transport::{Records, Transport, invalid_response, output, receive, send},
     },
 };
-use crate::{control::Envelope, desktop::Observation};
+use crate::{
+    control::Envelope,
+    desktop::{Observation, Rect},
+};
+
+const MAX_GATEWAY_EDGE: u32 = 1920;
 
 #[derive(Clone)]
 struct Gateway {
@@ -98,7 +103,7 @@ impl Gateway {
                 return Ok(());
             }
 
-            let mut socket = client.transport.connect(path).await?;
+            let mut socket = client.transport.connect_with_retry(path, true).await?;
             let mut sending = true;
             loop {
                 tokio::select! {
@@ -123,8 +128,15 @@ fn read<T: DeserializeOwned>(value: Value) -> Result<T, ModelError> {
     serde_json::from_value(value).map_err(|_| invalid_response())
 }
 
+fn valid_rect(rect: Rect) -> bool {
+    rect.width > 0
+        && rect.height > 0
+        && rect.x.checked_add_unsigned(rect.width - 1).is_some()
+        && rect.y.checked_add_unsigned(rect.height - 1).is_some()
+}
+
 async fn observation(o: Observation) -> Result<Value, ModelError> {
-    let image = jpeg(o.frame, u32::MAX).await?;
+    let image = jpeg(o.frame, MAX_GATEWAY_EDGE).await?;
     Ok(json!({
         "observation_id":o.observation_id, "bounds":o.bounds, "monitors":o.monitors,
         "active_window":o.active_window, "pointer":o.pointer, "jpeg":image
@@ -220,7 +232,9 @@ impl Motor for Gateway {
                 _ => return Err(invalid_response()),
             };
             match &event {
-                MotorEvent::Target { point, .. } if !valid_point(*point) => {
+                MotorEvent::Target { point, bounds, .. }
+                    if !valid_point(*point) || bounds.is_some_and(|r| !valid_rect(r)) =>
+                {
                     return Err(invalid_response());
                 }
                 MotorEvent::Samples {
@@ -242,9 +256,11 @@ impl Motor for Gateway {
 impl Verify for Gateway {
     fn assess(&self, ctx: Ctx, check: Check) -> BoxFuture<'static, Result<Verdict, ModelError>> {
         let inputs = stream::once(async move {
+            let (before, after) =
+                tokio::try_join!(observation(check.before), observation(check.after))?;
             let mut input = json!({
-                "before": observation(check.before).await?,
-                "after": observation(check.after).await?,
+                "before": before,
+                "after": after,
                 "expected_effect": check.expected_effect,
                 "stop_condition": check.stop_condition
             });

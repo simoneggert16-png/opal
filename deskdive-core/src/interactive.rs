@@ -1,12 +1,74 @@
 use std::io::{self, BufRead, Write};
 
+use base64::{Engine, engine::general_purpose::STANDARD};
 use deskdive::{
     control::{ControlError, ControlHandle, SessionEvent, SessionState},
     ui_copy::*,
 };
-use tokio::sync::mpsc;
+use tokio::sync::{broadcast::error::RecvError, mpsc};
 
 use super::Error;
+
+const MAX_STDIN_LINE_BYTES: usize = 1024 * 1024;
+const MAX_CAMERA_B64_BYTES: usize = 512 * 1024;
+
+fn read_bounded_stdin_line(
+    reader: &mut impl BufRead,
+    buf: &mut Vec<u8>,
+) -> io::Result<Option<Result<String, &'static str>>> {
+    buf.clear();
+    let mut oversized = false;
+    loop {
+        let chunk = reader.fill_buf()?;
+        if chunk.is_empty() {
+            if oversized {
+                return Ok(Some(Err("Input line exceeded 1 MiB limit; ignored.")));
+            }
+            if buf.is_empty() {
+                return Ok(None);
+            }
+            break;
+        }
+        if let Some(nl) = chunk.iter().position(|&b| b == b'\n') {
+            let take = nl + 1;
+            if oversized || buf.len().saturating_add(take) > MAX_STDIN_LINE_BYTES {
+                reader.consume(take);
+                buf.clear();
+                return Ok(Some(Err("Input line exceeded 1 MiB limit; ignored.")));
+            }
+            buf.extend_from_slice(&chunk[..take]);
+            reader.consume(take);
+            break;
+        }
+        let len = chunk.len();
+        if oversized || buf.len().saturating_add(len) > MAX_STDIN_LINE_BYTES {
+            oversized = true;
+            buf.clear();
+        } else {
+            buf.extend_from_slice(chunk);
+        }
+        reader.consume(len);
+    }
+    if buf.last() == Some(&b'\n') {
+        buf.pop();
+        if buf.last() == Some(&b'\r') {
+            buf.pop();
+        }
+    }
+    match std::str::from_utf8(buf) {
+        Ok(s) => Ok(Some(Ok(s.to_owned()))),
+        Err(_) => Ok(Some(Err("Input line was not valid UTF-8; ignored."))),
+    }
+}
+
+fn is_valid_camera_jpeg_b64(b64: &str) -> bool {
+    if b64.is_empty() || b64.len() > MAX_CAMERA_B64_BYTES || !b64.starts_with("/9j/") {
+        return false;
+    }
+    STANDARD
+        .decode(b64)
+        .is_ok_and(|bytes| bytes.starts_with(&[0xFF, 0xD8, 0xFF]))
+}
 
 // A pending Tokio stdin read can keep runtime shutdown waiting for Enter
 // after Stop or double-Escape. The console reader owns no session resources.
@@ -15,10 +77,23 @@ fn console() -> io::Result<mpsc::Receiver<io::Result<String>>> {
     std::thread::Builder::new()
         .name("deskdive-stdin".into())
         .spawn(move || {
-            for line in io::stdin().lock().lines() {
-                let failed = line.is_err();
-                if tx.blocking_send(line).is_err() || failed {
-                    break;
+            let mut stdin = io::stdin().lock();
+            let mut buf = Vec::new();
+            loop {
+                match read_bounded_stdin_line(&mut stdin, &mut buf) {
+                    Ok(None) => break,
+                    Ok(Some(Ok(line))) => {
+                        if tx.blocking_send(Ok(line)).is_err() {
+                            break;
+                        }
+                    }
+                    Ok(Some(Err(warning))) => {
+                        eprintln!("{warning}");
+                    }
+                    Err(err) => {
+                        let _ = tx.blocking_send(Err(err));
+                        break;
+                    }
                 }
             }
         })?;
@@ -73,8 +148,8 @@ pub async fn run(
         tokio::select! {
             biased;
             _ = tokio::signal::ctrl_c() => break,
-            event = events.recv() => match event? {
-                SessionEvent::State(state) => {
+            event = events.recv() => match event {
+                Ok(SessionEvent::State(state)) => {
                     if writing {
                         println!();
                         writing = false;
@@ -87,16 +162,21 @@ pub async fn run(
                         pending = false;
                     }
                 }
-                SessionEvent::Text(delta) => {
+                Ok(SessionEvent::Text(delta)) => {
                     let mut stdout = io::stdout().lock();
                     stdout.write_all(delta.as_bytes())?;
                     stdout.flush()?;
                     writing = true;
                 }
-                SessionEvent::Error(reason) => {
+                Ok(SessionEvent::Error(reason)) => {
                     eprintln!("{reason}");
                     failed = true;
                 }
+                Err(RecvError::Lagged(skipped)) => {
+                    tracing::warn!("Interactive event stream lagged; skipped {skipped} events");
+                    continue;
+                }
+                Err(RecvError::Closed) => break,
             },
             line = lines.recv(), if !eof => {
                 let Some(line) = line else {
@@ -137,7 +217,14 @@ pub async fn run(
                     continue;
                 }
                 if let Some(b64) = text.strip_prefix("/camera-frame ") {
-                    deskdive::models::brain::live_media::push_camera_frame(b64.trim().to_owned());
+                    let trimmed = b64.trim();
+                    if is_valid_camera_jpeg_b64(trimmed) {
+                        deskdive::models::brain::live_media::push_camera_frame(trimmed.to_owned());
+                    } else {
+                        tracing::warn!(
+                            "Ignoring invalid /camera-frame payload (expected base64 JPEG)"
+                        );
+                    }
                     continue;
                 }
                 if text.eq_ignore_ascii_case("/mute on")

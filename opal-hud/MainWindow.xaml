@@ -5,6 +5,7 @@
         Width="484"
         Height="590"
         WindowStyle="None"
+        WindowStartupLocation="Manual"
         AllowsTransparency="True"
         Background="Transparent"
         Topmost="True"
@@ -54,7 +55,7 @@
                         </RadialGradientBrush>
                     </Rectangle.Fill>
                 </Rectangle>
-                <Border x:Name="MainShadowContact" IsHitTestVisible="False" Margin="0,2,0,-3" CornerRadius="19" Background="#44000000"/>
+                <Border x:Name="MainShadowContact" IsHitTestVisible="False" Margin="0,2,0,-3" CornerRadius="15" Background="#44000000"/>
 
                 <Border x:Name="MainCapsule"
                         Width="100"
@@ -78,7 +79,7 @@
 
                 <Grid x:Name="MainInnerGrid" ClipToBounds="True">
                     <Grid.Clip>
-                        <RectangleGeometry x:Name="MainInnerClip" Rect="0,0,170,36" RadiusX="18" RadiusY="18"/>
+                        <RectangleGeometry x:Name="MainInnerClip" Rect="0,0,97.5,27.5" RadiusX="13.75" RadiusY="13.75"/>
                     </Grid.Clip>
 
                     <!-- OPTICAL LAYER 0: Pre-Blurred Off-Thread Refracted Desktop Backdrop (0 ms GPU Blur per frame!) -->
@@ -151,7 +152,7 @@
 
                     <!-- OPTICAL LAYER 4: Subtle Inner Crystal Frost Bevel -->
                     <Border x:Name="MainInnerBevel"
-                            CornerRadius="18"
+                            CornerRadius="13.75"
                             BorderThickness="1"
                             IsHitTestVisible="False">
                         <Border.BorderBrush>
@@ -164,7 +165,7 @@
                     </Border>
 
                     <!-- ==================== COMPACT LAYER ==================== -->
-                    <Grid x:Name="CompactLayer" Opacity="1" VerticalAlignment="Center" Height="38">
+                    <Grid x:Name="CompactLayer" Opacity="1" VerticalAlignment="Center">
 
                         <!-- 1. COMPACT IDLE: Ultra-Minimal Apple Dynamic Island (Zero Self-Glaze · Customizable!) -->
                         <Grid x:Name="CompactIdleView" Visibility="Visible" Margin="11,0,5,0">
@@ -174,10 +175,10 @@
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
 
-                            <!-- Subtle Ambient Status Dot (zero logo / zero "Opal" branding!) -->
+                            <!-- Subtle Ambient Status Dot (crisp monochrome white) -->
                             <Ellipse x:Name="IdlePulseDot"
                                      Width="6" Height="6"
-                                     Fill="#D830D158"
+                                     Fill="#D8FFFFFF"
                                      VerticalAlignment="Center"
                                      Margin="0,0,7,0"/>
 
@@ -198,7 +199,7 @@
                                     Width="22" Height="22"
                                     Opacity="0.80"
                                     Style="{StaticResource GlassCircleButton}"
-                                    ToolTip="Voice starten (Ctrl+Alt+Space · Hintere Maustaste)"
+                                    ToolTip="Start Opal Voice (Ctrl+Alt+Space · Rear mouse button)"
                                     Click="OnVoiceToggleClick">
                                 <Path Data="M6,1 A2,2 0 0 1 8,3 V6 A2,2 0 0 1 4,6 V3 A2,2 0 0 1 6,1 Z M2.5,6 A3.5,3.5 0 0 0 9.5,6 M6,9.5 V11.5 M4.2,11.5 H7.8"
                                       Stroke="#FFFFFFFF" StrokeThickness="1.35" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
@@ -238,16 +239,16 @@
                                        VerticalAlignment="Center"/>
 
                             <StackPanel x:Name="CompactEqPanel" Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,8,0">
-                                <Border x:Name="CEq0" Width="2.5" Height="8" CornerRadius="1.25" Background="#FF30D158" Margin="0,0,2,0" VerticalAlignment="Center"/>
-                                <Border x:Name="CEq1" Width="2.5" Height="14" CornerRadius="1.25" Background="#FF30D158" Margin="0,0,2,0" VerticalAlignment="Center"/>
-                                <Border x:Name="CEq2" Width="2.5" Height="10" CornerRadius="1.25" Background="#FF30D158" Margin="0,0,2,0" VerticalAlignment="Center"/>
-                                <Border x:Name="CEq3" Width="2.5" Height="6" CornerRadius="1.25" Background="#FF30D158" VerticalAlignment="Center"/>
+                                <Border x:Name="CEq0" Width="2.5" Height="8" CornerRadius="1.25" Background="#E6FFFFFF" Margin="0,0,2,0" VerticalAlignment="Center"/>
+                                <Border x:Name="CEq1" Width="2.5" Height="14" CornerRadius="1.25" Background="#E6FFFFFF" Margin="0,0,2,0" VerticalAlignment="Center"/>
+                                <Border x:Name="CEq2" Width="2.5" Height="10" CornerRadius="1.25" Background="#E6FFFFFF" Margin="0,0,2,0" VerticalAlignment="Center"/>
+                                <Border x:Name="CEq3" Width="2.5" Height="6" CornerRadius="1.25" Background="#E6FFFFFF" VerticalAlignment="Center"/>
                             </StackPanel>
 
                             <Button Grid.Column="3"
                                     Width="26" Height="26"
                                     Style="{StaticResource GlassCircleButton}"
-                                    ToolTip="Opal Voice starten (Ctrl+Alt+Space)"
+                                    ToolTip="Start Opal Voice (Ctrl+Alt+Space)"
                                     Click="OnVoiceToggleClick">
                                 <Path Data="M6,1 A2,2 0 0 1 8,3 V6 A2,2 0 0 1 4,6 V3 A2,2 0 0 1 6,1 Z M2.5,6 A3.5,3.5 0 0 0 9.5,6 M6,9.5 V11.5 M4.2,11.5 H7.8"
                                       Stroke="#FFFFFFFF" StrokeThickness="1.35" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
@@ -269,7 +270,7 @@
                                 <Canvas Width="20" Height="20">
                                     <Path x:Name="CompactAgRingArc" Stroke="#FFFFFFFF" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
                                 </Canvas>
-                                <Border x:Name="CompactAgDoneCircle" Width="18" Height="18" CornerRadius="9" Background="#FF30D158" Visibility="Collapsed">
+                                <Border x:Name="CompactAgDoneCircle" Width="18" Height="18" CornerRadius="9" Background="#FFF5F5F7" Visibility="Collapsed">
                                     <Path Data="M4,9.5 L7.5,13 L14,6" Stroke="#FF080A0E" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
                                           Width="10" Height="10" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                                 </Border>
@@ -298,7 +299,7 @@
                             <Button Grid.Column="3"
                                     Width="26" Height="26"
                                     Style="{StaticResource GlassCircleButton}"
-                                    ToolTip="Opal Voice starten"
+                                    ToolTip="Start Opal Voice"
                                     Click="OnVoiceToggleClick">
                                 <Path Data="M6,1 A2,2 0 0 1 8,3 V6 A2,2 0 0 1 4,6 V3 A2,2 0 0 1 6,1 Z M2.5,6 A3.5,3.5 0 0 0 9.5,6 M6,9.5 V11.5 M4.2,11.5 H7.8"
                                       Stroke="#FFFFFFFF" StrokeThickness="1.35" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
@@ -316,7 +317,7 @@
                             </Grid.ColumnDefinitions>
 
                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                <Ellipse x:Name="CompactLiveMediaDot" Width="6" Height="6" Fill="#FF30D158" Margin="0,0,7,0" VerticalAlignment="Center" Visibility="Collapsed"/>
+                                <Ellipse x:Name="CompactLiveMediaDot" Width="6" Height="6" Fill="#FF38BDF8" Margin="0,0,7,0" VerticalAlignment="Center" Visibility="Collapsed"/>
                                 <Border x:Name="SV0" Width="2.6" Height="6" CornerRadius="1.3" Background="#FFFFFFFF" Margin="0,0,2.5,0" VerticalAlignment="Center"/>
                                 <Border x:Name="SV1" Width="2.6" Height="14" CornerRadius="1.3" Background="#FFFFFFFF" Margin="0,0,2.5,0" VerticalAlignment="Center"/>
                                 <Border x:Name="SV2" Width="2.6" Height="18" CornerRadius="1.3" Background="#FFFFFFFF" Margin="0,0,2.5,0" VerticalAlignment="Center"/>
@@ -341,7 +342,7 @@
                                     Style="{StaticResource GlassCircleButton}"
                                     Background="#24FFFFFF"
                                     BorderBrush="#42FFFFFF"
-                                    ToolTip="Mikrofon stummschalten — Opal arbeitet weiter während du redest"
+                                    ToolTip="Mute microphone — Opal keeps working while you talk"
                                     Click="OnMuteToggleClick">
                                 <Grid Width="12" Height="12">
                                     <Path x:Name="CompactMuteIconOn"
@@ -432,7 +433,7 @@
                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                 <Ellipse x:Name="HeaderStatusDot"
                                          Width="7" Height="7"
-                                         Fill="#FF30D158"
+                                         Fill="#D8FFFFFF"
                                          Margin="0,0,8,0"
                                          VerticalAlignment="Center"/>
                                 <TextBlock x:Name="HeaderModeText"
@@ -460,7 +461,7 @@
                                     BorderBrush="#36FFFFFF"
                                     Foreground="#EAFFFFFF"
                                     Visibility="Collapsed"
-                                    ToolTip="Mikrofon stummschalten — Opal arbeitet weiter während du redest"
+                                    ToolTip="Mute microphone — Opal keeps working while you talk"
                                     Click="OnMuteToggleClick">
                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                     <Path x:Name="ExpandedMuteIconOn"
@@ -556,10 +557,10 @@
                                 </StackPanel>
 
                                 <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Top" Margin="0,4,0,0">
-                                    <Border x:Name="EEq0" Width="3" Height="10" CornerRadius="1.5" Background="#FF30D158" Margin="0,0,2.5,0" VerticalAlignment="Center"/>
-                                    <Border x:Name="EEq1" Width="3" Height="16" CornerRadius="1.5" Background="#FF30D158" Margin="0,0,2.5,0" VerticalAlignment="Center"/>
-                                    <Border x:Name="EEq2" Width="3" Height="12" CornerRadius="1.5" Background="#FF30D158" Margin="0,0,2.5,0" VerticalAlignment="Center"/>
-                                    <Border x:Name="EEq3" Width="3" Height="8" CornerRadius="1.5" Background="#FF30D158" VerticalAlignment="Center"/>
+                                    <Border x:Name="EEq0" Width="3" Height="10" CornerRadius="1.5" Background="#E6FFFFFF" Margin="0,0,2.5,0" VerticalAlignment="Center"/>
+                                    <Border x:Name="EEq1" Width="3" Height="16" CornerRadius="1.5" Background="#E6FFFFFF" Margin="0,0,2.5,0" VerticalAlignment="Center"/>
+                                    <Border x:Name="EEq2" Width="3" Height="12" CornerRadius="1.5" Background="#E6FFFFFF" Margin="0,0,2.5,0" VerticalAlignment="Center"/>
+                                    <Border x:Name="EEq3" Width="3" Height="8" CornerRadius="1.5" Background="#E6FFFFFF" VerticalAlignment="Center"/>
                                 </StackPanel>
                             </Grid>
 
@@ -613,7 +614,7 @@
                                     <Canvas Width="18" Height="18">
                                         <Path x:Name="ExpandedAgRingArc" Stroke="#FFFFFFFF" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
                                     </Canvas>
-                                    <Border x:Name="ExpandedAgDoneCircle" Width="16" Height="16" CornerRadius="8" Background="#FF30D158" Visibility="Collapsed">
+                                    <Border x:Name="ExpandedAgDoneCircle" Width="16" Height="16" CornerRadius="8" Background="#FFF5F5F7" Visibility="Collapsed">
                                         <Path Data="M3.5,8.5 L6.5,11.5 L12.5,5" Stroke="#FF050507" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
                                               Width="9" Height="9" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                                     </Border>
@@ -627,7 +628,7 @@
                                 <TextBlock x:Name="ExpandedAgStepCount" Grid.Column="2" Text="3 / 5" Foreground="#E0FFFFFF" FontSize="11.5" FontWeight="SemiBold" Typography.NumeralAlignment="Tabular" VerticalAlignment="Center"/>
                             </Grid>
 
-                            <TextBlock x:Name="ExpandedAgFocusText" Margin="0,5,0,0" Text="Baut Opal Liquid Glass..." Foreground="#EAFFFFFF" FontSize="12" TextTrimming="CharacterEllipsis"/>
+                            <TextBlock x:Name="ExpandedAgFocusText" Margin="0,5,0,0" Text="Building Opal Liquid Glass..." Foreground="#EAFFFFFF" FontSize="12" TextTrimming="CharacterEllipsis"/>
 
                             <Grid Margin="0,8,0,0" Height="4">
                                 <Border Background="#38FFFFFF" CornerRadius="2"/>
@@ -684,11 +685,11 @@
                                 <!-- Live Controls: Flow Dictation (Whisper Flow) + Live Screen + Webcam -->
                                 <Grid Margin="0,8,0,0">
                                     <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="1.25*"/>
                                         <ColumnDefinition Width="6"/>
-                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="1*"/>
                                         <ColumnDefinition Width="6"/>
-                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="0.85*"/>
                                     </Grid.ColumnDefinitions>
 
                                     <Grid Grid.Column="0">
@@ -723,7 +724,7 @@
                                                 Style="{StaticResource GlassCircleButton}"
                                                 Background="#18FFFFFF"
                                                 BorderBrush="#2EFFFFFF"
-                                                ToolTip="Opal Flow Studio: Dictionary (Wörterbibliothek), Snippets, Voice Text Editing &amp; History"
+                                                ToolTip="Opal Flow Studio: Dictionary, Snippets, Voice Text Editing &amp; History"
                                                 Click="OnOpenFlowStudioClick">
                                             <Path Data="M2,4 H12 M2,8 H12 M2,12 H12 M5,2.5 V5.5 M9.5,6.5 V9.5 M4.5,10.5 V13.5"
                                                   Stroke="#D8FFFFFF" StrokeThickness="1.35" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
@@ -739,10 +740,10 @@
                                             Background="#18FFFFFF"
                                             BorderBrush="#2EFFFFFF"
                                             Foreground="#D8FFFFFF"
-                                            ToolTip="Echter 1-FPS-Bildschirm-Livestream an Gemini Live (Aus = Smart-Modus mit 0 Idle-Tokens)"
+                                            ToolTip="Live 1 FPS screen stream to Gemini Live (Off = Smart mode, 0 idle tokens)"
                                             Click="OnLiveScreenStreamToggleClick">
                                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                            <Ellipse x:Name="LiveScreenStreamDot" Width="5.5" Height="5.5" Fill="#FF30D158" Margin="0,0,5,0" VerticalAlignment="Center" Visibility="Collapsed"/>
+                                            <Ellipse x:Name="LiveScreenStreamDot" Width="5.5" Height="5.5" Fill="#FF38BDF8" Margin="0,0,5,0" VerticalAlignment="Center" Visibility="Collapsed"/>
                                             <Path Data="M1.5,2.5 H12.5 V9.5 H1.5 Z M5,11.5 H9 M7,9.5 V11.5"
                                                   Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
                                                   StrokeThickness="1.35" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
@@ -759,7 +760,7 @@
                                             Background="#18FFFFFF"
                                             BorderBrush="#2EFFFFFF"
                                             Foreground="#D8FFFFFF"
-                                            ToolTip="Windows-Webcam (1 FPS) live mit Gemini teilen (Kamera-LED geht beim Ausschalten sofort aus)"
+                                            ToolTip="Share Windows webcam (1 FPS) live with Gemini (LED turns off immediately on stop)"
                                             Click="OnLiveCameraStreamToggleClick">
                                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                             <Ellipse x:Name="LiveCameraStreamDot" Width="5.5" Height="5.5" Fill="#FFFF453A" Margin="0,0,5,0" VerticalAlignment="Center" Visibility="Collapsed"/>
@@ -783,7 +784,7 @@
                                         Visibility="Collapsed">
                                     <Grid ClipToBounds="True">
                                         <Grid.Clip>
-                                            <RectangleGeometry Rect="0,0,372,146" RadiusX="13" RadiusY="13"/>
+                                            <RectangleGeometry Rect="0,0,366,146" RadiusX="13" RadiusY="13"/>
                                         </Grid.Clip>
                                         <Image x:Name="LiveCameraImage"
                                                Stretch="UniformToFill"
@@ -807,7 +808,7 @@
                                                 Style="{StaticResource GlassCircleButton}"
                                                 Background="#B807090F"
                                                 BorderBrush="#40FFFFFF"
-                                                ToolTip="Kamera ausschalten"
+                                                ToolTip="Turn off camera"
                                                 Click="OnLiveCameraStreamToggleClick">
                                             <Path Data="M3,3 L9,9 M9,3 L3,9" Stroke="#FFFFFFFF" StrokeThickness="1.5" StrokeStartLineCap="Round" Width="9" Height="9" Stretch="Uniform"/>
                                         </Button>
@@ -873,15 +874,15 @@
                                         Margin="0,0,4,0"
                                         Padding="8,0"
                                         Style="{StaticResource GlassPillButton}"
-                                        Background="#2630D158"
-                                        BorderBrush="#6630D158"
+                                        Background="#2638BDF8"
+                                        BorderBrush="#6638BDF8"
                                         Foreground="#FFFFFFFF"
                                         FontSize="10.5"
                                         FontWeight="SemiBold"
                                         ToolTip="Isolated 1920x1080 background screen — your clicks never disturb Opal"
                                         Click="OnSelectVirtualScreenClick">
                                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                        <Ellipse x:Name="VScreenActiveDot" Width="5.5" Height="5.5" Fill="#FF30D158" Margin="0,0,5,0" VerticalAlignment="Center"/>
+                                        <Ellipse x:Name="VScreenActiveDot" Width="5.5" Height="5.5" Fill="#FF38BDF8" Margin="0,0,5,0" VerticalAlignment="Center"/>
                                         <TextBlock Text="Virtual Screen" VerticalAlignment="Center"/>
                                     </StackPanel>
                                 </Button>
@@ -952,6 +953,17 @@
 
             <!-- ==================== DETACHED DARK LIQUID GLASS SATELLITE (APPLE DUAL-ISLAND SPLIT) ==================== -->
             <Grid x:Name="SplitCapsuleHost">
+                <!-- Fitts's Law Top-Edge Hit Bridge on detached satellite (eliminates 12px top dead zone) -->
+                <Border x:Name="SplitTopHitBridge"
+                        VerticalAlignment="Top"
+                        Height="14"
+                        Margin="0,-12,0,0"
+                        Background="#01000000"
+                        Visibility="Collapsed"
+                        MouseEnter="OnIslandMouseEnter"
+                        MouseLeave="OnIslandMouseLeave"
+                        MouseLeftButtonDown="OnMainCapsuleMouseDown"/>
+
                 <Ellipse x:Name="SplitShadowGlow"
                          IsHitTestVisible="False"
                          Width="0"
@@ -984,14 +996,14 @@
                     <Border.BorderBrush>
                         <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
                             <GradientStop Color="#92FFFFFF" Offset="0.00"/>
-                            <GradientStop Color="#3EB8DCFF" Offset="0.38"/>
+                            <GradientStop Color="#48FFFFFF" Offset="0.38"/>
                             <GradientStop Color="#36FFFFFF" Offset="1.00"/>
                         </LinearGradientBrush>
                     </Border.BorderBrush>
 
                 <Grid ClipToBounds="True">
                     <Grid.Clip>
-                        <EllipseGeometry Center="18,18" RadiusX="18" RadiusY="18"/>
+                        <EllipseGeometry Center="17.75,17.75" RadiusX="17.75" RadiusY="17.75"/>
                     </Grid.Clip>
                     <Canvas IsHitTestVisible="False">
                         <Image x:Name="SplitBackdropImage" Width="484" Height="590" Stretch="Fill" RenderOptions.BitmapScalingMode="Linear">

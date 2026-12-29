@@ -1,4 +1,5 @@
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using Windows.Media.Control;
@@ -22,9 +23,10 @@ public sealed record MediaSnapshot(
 public sealed class MediaMonitor
 {
     private static readonly TimeSpan WinRtTimeout = TimeSpan.FromMilliseconds(1200);
+    private const int MaxThumbnailBytes = 4 * 1024 * 1024;
 
-    private GlobalSystemMediaTransportControlsSessionManager? _manager;
-    private GlobalSystemMediaTransportControlsSession? _currentSession;
+    private volatile GlobalSystemMediaTransportControlsSessionManager? _manager;
+    private volatile GlobalSystemMediaTransportControlsSession? _currentSession;
     private string _lastArtKey = string.Empty;
     private BitmapSource? _cachedArt;
     private Color _cachedAccent = Color.FromRgb(48, 209, 88);
@@ -36,25 +38,55 @@ public sealed class MediaMonitor
 
     private static async Task<(bool Ok, T? Value)> WithTimeoutAsync<T>(Task<T> task, TimeSpan timeout)
     {
-        var completed = await Task.WhenAny(task, Task.Delay(timeout)).ConfigureAwait(false);
-        if (completed != task) return (false, default);
+        using var cts = new CancellationTokenSource();
+        var delayTask = Task.Delay(timeout, cts.Token);
+        var completed = await Task.WhenAny(task, delayTask).ConfigureAwait(false);
+        if (completed != task)
+        {
+            // Observe any fault and safely dispose timed-out WinRT stream/handles if they arrive later
+            _ = task.ContinueWith(static t =>
+            {
+                if (t.IsCompletedSuccessfully)
+                {
+                    if (t.Result is IDisposable disp)
+                    {
+                        try { disp.Dispose(); } catch { }
+                    }
+                }
+                else
+                {
+                    _ = t.Exception;
+                }
+            }, TaskScheduler.Default);
+            return (false, default);
+        }
+
+        cts.Cancel();
         return (true, await task.ConfigureAwait(false));
+    }
+
+    private void ResetManagerState()
+    {
+        _manager = null;
+        _currentSession = null;
     }
 
     public async Task<MediaSnapshot> PollAsync()
     {
         try
         {
-            if (_manager is null)
+            var mgr = _manager;
+            if (mgr is null)
             {
                 var mgrRes = await WithTimeoutAsync(
                     GlobalSystemMediaTransportControlsSessionManager.RequestAsync().AsTask(),
                     WinRtTimeout).ConfigureAwait(false);
                 if (!mgrRes.Ok || mgrRes.Value is null) return _lastGood;
-                _manager = mgrRes.Value;
+                mgr = mgrRes.Value;
+                _manager = mgr;
             }
 
-            var session = PickBestSession(_manager);
+            var session = PickBestSession(mgr);
             _currentSession = session;
             if (session is null) { _lastGood = Empty; return Empty; }
 
@@ -75,15 +107,24 @@ public sealed class MediaMonitor
             string sourceApp = FormatSourceApp(session.SourceAppUserModelId);
             string artKey = $"{sourceApp}|{title}|{artist}";
 
-            if (artKey != _lastArtKey)
-            {
-                _lastArtKey = artKey;
-                _cachedArt = null;
-                _cachedAccent = sourceApp.Equals("Spotify", StringComparison.OrdinalIgnoreCase)
-                    ? Color.FromRgb(48, 214, 108)
-                    : Color.FromRgb(235, 235, 245);
+            bool trackChanged = artKey != _lastArtKey;
+            bool needsArtRetry = !trackChanged && _cachedArt is null && props.Thumbnail is not null;
 
-                if (props.Thumbnail is not null)
+            if (trackChanged || needsArtRetry)
+            {
+                if (trackChanged)
+                {
+                    _cachedArt = null;
+                    _cachedAccent = sourceApp.Equals("Spotify", StringComparison.OrdinalIgnoreCase)
+                        ? Color.FromRgb(48, 214, 108)
+                        : Color.FromRgb(235, 235, 245);
+                }
+
+                if (props.Thumbnail is null)
+                {
+                    _lastArtKey = artKey;
+                }
+                else
                 {
                     try
                     {
@@ -92,20 +133,22 @@ public sealed class MediaMonitor
                         {
                             using var stream = thumbRes.Value;
                             using var netStream = stream.AsStreamForRead();
-                            using var ms = new MemoryStream();
-                            await netStream.CopyToAsync(ms).ConfigureAwait(false);
-                            ms.Position = 0;
+                            using var ms = await ReadBoundedStreamAsync(netStream, MaxThumbnailBytes, WinRtTimeout).ConfigureAwait(false);
+                            if (ms is not null && ms.Length > 0)
+                            {
+                                ms.Position = 0;
+                                var bmp = new BitmapImage();
+                                bmp.BeginInit();
+                                bmp.CacheOption = BitmapCacheOption.OnLoad;
+                                bmp.DecodePixelWidth = 128;
+                                bmp.StreamSource = ms;
+                                bmp.EndInit();
+                                bmp.Freeze();
 
-                            var bmp = new BitmapImage();
-                            bmp.BeginInit();
-                            bmp.CacheOption = BitmapCacheOption.OnLoad;
-                            bmp.DecodePixelWidth = 128;
-                            bmp.StreamSource = ms;
-                            bmp.EndInit();
-                            bmp.Freeze();
-
-                            _cachedArt = bmp;
-                            _cachedAccent = ExtractVibrantAccent(bmp, _cachedAccent);
+                                _cachedArt = bmp;
+                                _cachedAccent = ExtractVibrantAccent(bmp, _cachedAccent);
+                                _lastArtKey = artKey;
+                            }
                         }
                     }
                     catch { }
@@ -129,16 +172,61 @@ public sealed class MediaMonitor
             _lastGood = new MediaSnapshot(true, isPlaying, title, artist, sourceApp, _cachedArt, _cachedAccent, position, duration, canNext, canPrev);
             return _lastGood;
         }
-        catch { return _lastGood; }
+        catch (COMException)
+        {
+            ResetManagerState();
+            return _lastGood;
+        }
+        catch (ObjectDisposedException)
+        {
+            ResetManagerState();
+            return _lastGood;
+        }
+        catch
+        {
+            return _lastGood;
+        }
+    }
+
+    private static async Task<MemoryStream?> ReadBoundedStreamAsync(Stream source, int maxBytes, TimeSpan timeout)
+    {
+        using var cts = new CancellationTokenSource(timeout);
+        var ms = new MemoryStream(16 * 1024);
+        byte[] chunk = new byte[16 * 1024];
+        int total = 0;
+        try
+        {
+            while (true)
+            {
+                int read = await source.ReadAsync(chunk, 0, chunk.Length, cts.Token).ConfigureAwait(false);
+                if (read <= 0) break;
+                total += read;
+                if (total > maxBytes)
+                {
+                    ms.Dispose();
+                    return null;
+                }
+                ms.Write(chunk, 0, read);
+            }
+            return ms;
+        }
+        catch
+        {
+            ms.Dispose();
+            return null;
+        }
     }
 
     public Task TogglePlayPauseAsync() => Task.Run(async () =>
     {
         try
         {
-            var s = _currentSession ?? (_manager is not null ? PickBestSession(_manager) : null);
+            var mgr = _manager;
+            var s = _currentSession ?? (mgr is not null ? PickBestSession(mgr) : null);
             if (s is not null) await WithTimeoutAsync(s.TryTogglePlayPauseAsync().AsTask(), WinRtTimeout).ConfigureAwait(false);
         }
+        catch (COMException) { ResetManagerState(); }
+        catch (ObjectDisposedException) { ResetManagerState(); }
         catch { }
     });
 
@@ -146,9 +234,12 @@ public sealed class MediaMonitor
     {
         try
         {
-            var s = _currentSession ?? (_manager is not null ? PickBestSession(_manager) : null);
+            var mgr = _manager;
+            var s = _currentSession ?? (mgr is not null ? PickBestSession(mgr) : null);
             if (s is not null) await WithTimeoutAsync(s.TrySkipNextAsync().AsTask(), WinRtTimeout).ConfigureAwait(false);
         }
+        catch (COMException) { ResetManagerState(); }
+        catch (ObjectDisposedException) { ResetManagerState(); }
         catch { }
     });
 
@@ -156,9 +247,12 @@ public sealed class MediaMonitor
     {
         try
         {
-            var s = _currentSession ?? (_manager is not null ? PickBestSession(_manager) : null);
+            var mgr = _manager;
+            var s = _currentSession ?? (mgr is not null ? PickBestSession(mgr) : null);
             if (s is not null) await WithTimeoutAsync(s.TrySkipPreviousAsync().AsTask(), WinRtTimeout).ConfigureAwait(false);
         }
+        catch (COMException) { ResetManagerState(); }
+        catch (ObjectDisposedException) { ResetManagerState(); }
         catch { }
     });
 

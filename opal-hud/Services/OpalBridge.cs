@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Text;
 using System.Text.Json;
+using System.Threading.Channels;
 
 namespace Opal.Services;
 
@@ -32,16 +33,113 @@ public sealed record OpalHighlightEvent(
 
 /// <summary>
 /// Connects Opal's Liquid Glass HUD to the native Rust DeskDive engine (created by @lymvista).
-/// Runs with DESKDIVE_NO_OVERLAY=1 and safe non-tree-killing teardown so user apps never close.
+/// Runs with DESKDIVE_NO_OVERLAY=1, serialized per-process Channel stdin writes, byte-accurate
+/// session.jsonl tailing with FileSystemWatcher low-latency wake, and safe non-tree-killing teardown.
 /// </summary>
 public sealed class OpalBridge : IDisposable
 {
-    private readonly string _exePath;
+    private static readonly string CameraFrameSentinel = "\0__CAMERA_FRAME__";
+
+    private sealed class ProcessSession
+    {
+        public readonly Process Process;
+        private readonly Channel<string> _stdinChannel;
+        private readonly CancellationTokenSource _writerCts = new();
+        private readonly Task _writerTask;
+        private string? _pendingCameraFrame;
+        private int _closed;
+
+        public bool PendingLiveReapply;
+
+        public ProcessSession(Process process, bool pendingLiveReapply)
+        {
+            Process = process;
+            PendingLiveReapply = pendingLiveReapply;
+            _stdinChannel = Channel.CreateBounded<string>(new BoundedChannelOptions(64)
+            {
+                SingleReader = true,
+                SingleWriter = false,
+                FullMode = BoundedChannelFullMode.DropOldest
+            });
+            _writerTask = Task.Run(DrainStdinAsync);
+        }
+
+        public bool EnqueueLine(string line) =>
+            Volatile.Read(ref _closed) == 0 && _stdinChannel.Writer.TryWrite(line);
+
+        public void EnqueueCameraFrame(string base64Jpeg)
+        {
+            if (Volatile.Read(ref _closed) != 0) return;
+            string frameLine = $"/camera-frame {base64Jpeg}";
+            // Latest-frame-wins 1-slot coalescing: drops older frames without ever evicting control commands.
+            string? prev = Interlocked.Exchange(ref _pendingCameraFrame, frameLine);
+            if (prev is null)
+                _stdinChannel.Writer.TryWrite(CameraFrameSentinel);
+        }
+
+        private async Task DrainStdinAsync()
+        {
+            var ct = _writerCts.Token;
+            try
+            {
+                await foreach (string item in _stdinChannel.Reader.ReadAllAsync(ct).ConfigureAwait(false))
+                {
+                    if (SafeHasExited(Process)) break;
+                    string? toWrite = ReferenceEquals(item, CameraFrameSentinel)
+                        ? Interlocked.Exchange(ref _pendingCameraFrame, null)
+                        : item;
+                    if (string.IsNullOrEmpty(toWrite)) continue;
+                    await Process.StandardInput.WriteLineAsync(toWrite.AsMemory(), ct).ConfigureAwait(false);
+                    await Process.StandardInput.FlushAsync(ct).ConfigureAwait(false);
+                }
+            }
+            catch { }
+        }
+
+        public void Shutdown()
+        {
+            if (Interlocked.Exchange(ref _closed, 1) != 0) return;
+            try
+            {
+                if (!SafeHasExited(Process))
+                {
+                    _stdinChannel.Writer.TryWrite("quit");
+                    _stdinChannel.Writer.TryComplete();
+                    try { _writerTask.Wait(150); } catch { }
+                    try { _writerCts.Cancel(); } catch { }
+                    try { Process.StandardInput.Close(); } catch { }
+                    if (!Process.WaitForExit(400) && !SafeHasExited(Process))
+                    {
+                        Process.Kill(entireProcessTree: false);
+                        try { Process.WaitForExit(200); } catch { }
+                    }
+                }
+                else
+                {
+                    _stdinChannel.Writer.TryComplete();
+                    try { _writerCts.Cancel(); } catch { }
+                }
+            }
+            catch { }
+            finally
+            {
+                try { _writerCts.Dispose(); } catch { }
+                try { Process.Dispose(); } catch { }
+            }
+        }
+    }
+
+    private string _exePath;
     private readonly string _configPath;
     private readonly string _sessionLogPath;
     private readonly object _gate = new();
+    private readonly object _notifyGate = new();
 
-    private Process? _process;
+    private ProcessSession? _session;
+    private FileSystemWatcher? _logWatcher;
+    private int _watcherWakeQueued;
+    private int _disposed;
+
     private long _logOffset;
     private VoicePhase _phase = VoicePhase.Stopped;
     private string _statusText = "Opal ready";
@@ -53,7 +151,6 @@ public sealed class OpalBridge : IDisposable
     private bool _liveScreenEnabled;
     private bool _liveCameraEnabled;
     private bool _isMuted;
-    private int _cameraFrameBusy;
 
     public bool IsLiveScreenEnabled { get { lock (_gate) { return _liveScreenEnabled; } } }
     public bool IsLiveCameraEnabled { get { lock (_gate) { return _liveCameraEnabled; } } }
@@ -62,81 +159,129 @@ public sealed class OpalBridge : IDisposable
     public event Action<OpalHighlightEvent>? ScreenHighlightReceived;
     public event Action? ScreenHighlightCleared;
 
-    private void RaiseCursorAction(string kind, int? px, int? py, string label)
+    private void QueueCursorAction(ref List<Action>? queue, string kind, int? px, int? py, string label)
     {
         var handler = CursorActionReceived;
         if (handler is null) return;
         var ev = new OpalCursorActionEvent(kind, px, py, label, DateTime.UtcNow);
-        _ = Task.Run(() => { try { handler(ev); } catch { } });
+        (queue ??= new List<Action>(4)).Add(() => handler(ev));
     }
 
-    private void RaiseScreenHighlight(int px, int py, int w, int h, string label, int durationMs)
+    private void QueueScreenHighlight(ref List<Action>? queue, int px, int py, int w, int h, string label, int durationMs)
     {
         var handler = ScreenHighlightReceived;
         if (handler is null) return;
         var ev = new OpalHighlightEvent(px, py, w, h, label, durationMs, DateTime.UtcNow);
-        _ = Task.Run(() => { try { handler(ev); } catch { } });
+        (queue ??= new List<Action>(4)).Add(() => handler(ev));
     }
 
-    private void RaiseScreenHighlightCleared()
+    private void QueueScreenHighlightCleared(ref List<Action>? queue)
     {
         var handler = ScreenHighlightCleared;
         if (handler is null) return;
-        _ = Task.Run(() => { try { handler(); } catch { } });
+        (queue ??= new List<Action>(4)).Add(() => handler());
+    }
+
+    private void DispatchNotificationsFifo(List<Action>? queue)
+    {
+        if (queue is null || queue.Count == 0) return;
+        lock (_notifyGate)
+        {
+            foreach (var action in queue)
+            {
+                try { action(); } catch { }
+            }
+        }
     }
 
     private static int? GetInt(JsonElement obj, string prop) =>
-        obj.ValueKind == JsonValueKind.Object && obj.TryGetProperty(prop, out var el) && el.TryGetInt32(out int v)
+        obj.ValueKind == JsonValueKind.Object
+        && obj.TryGetProperty(prop, out var el)
+        && el.ValueKind == JsonValueKind.Number
+        && el.TryGetInt32(out int v)
             ? v : null;
+
+    private static string ResolveExePath()
+    {
+        string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        string localEngine = Path.Combine(localAppData, "DeskDive", "bin", "deskdive.exe");
+        string bundledEngine = Path.Combine(AppContext.BaseDirectory, "deskdive.exe");
+        return File.Exists(bundledEngine)
+            ? bundledEngine
+            : (File.Exists(localEngine) ? localEngine : bundledEngine);
+    }
 
     public OpalBridge()
     {
-        string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        string localEngine = Path.Combine(localAppData, "DeskDive", "bin", "deskdive.exe");
-        string bundledEngine = Path.Combine(AppContext.BaseDirectory, "deskdive.exe");
-        _exePath = File.Exists(bundledEngine)
-            ? bundledEngine
-            : (File.Exists(localEngine) ? localEngine : bundledEngine);
+        _exePath = ResolveExePath();
         _configPath = Path.Combine(home, ".config", "deskdive", "config.toml");
         _sessionLogPath = Path.Combine(home, ".config", "deskdive", "logs", "session.jsonl");
+        EnsureLogWatcher();
+    }
+
+    private void EnsureLogWatcher()
+    {
+        if (_logWatcher is not null || Volatile.Read(ref _disposed) != 0) return;
+        try
+        {
+            string? dir = Path.GetDirectoryName(_sessionLogPath);
+            string file = Path.GetFileName(_sessionLogPath);
+            if (string.IsNullOrEmpty(dir) || string.IsNullOrEmpty(file) || !Directory.Exists(dir)) return;
+
+            var watcher = new FileSystemWatcher(dir, file)
+            {
+                NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.FileName | NotifyFilters.CreationTime,
+                IncludeSubdirectories = false,
+                EnableRaisingEvents = true
+            };
+            FileSystemEventHandler onChange = (_, _) => ScheduleFastLogPoll();
+            watcher.Changed += onChange;
+            watcher.Created += onChange;
+            watcher.Renamed += (_, _) => ScheduleFastLogPoll();
+            _logWatcher = watcher;
+        }
+        catch { }
+    }
+
+    private void ScheduleFastLogPoll()
+    {
+        if (Volatile.Read(ref _disposed) != 0) return;
+        if (Interlocked.Exchange(ref _watcherWakeQueued, 1) != 0) return;
+        ThreadPool.UnsafeQueueUserWorkItem(_ =>
+        {
+            Interlocked.Exchange(ref _watcherWakeQueued, 0);
+            if (Volatile.Read(ref _disposed) == 0 && IsRunning)
+            {
+                try { _ = Poll(); } catch { }
+            }
+        }, null);
     }
 
     public bool IsRunning
     {
-        get { lock (_gate) { return _process is not null && !SafeHasExited(_process); } }
+        get { lock (_gate) { return _session is not null && !SafeHasExited(_session.Process); } }
     }
 
     public void Toggle() { if (IsRunning) Stop(); else Start(); }
 
     public void InterruptOrToggle()
     {
-        Process? targetToInterrupt = null;
+        ProcessSession? target = null;
         lock (_gate)
         {
-            if (_process is not null && !SafeHasExited(_process)
+            if (_session is not null && !SafeHasExited(_session.Process)
                 && (_phase == VoicePhase.Speaking || _phase == VoicePhase.Agent || _phase == VoicePhase.Executing))
             {
-                targetToInterrupt = _process;
+                target = _session;
                 _phase = VoicePhase.Listening;
-                _statusText = "Interrupted · Listening";
-                _detailText = "Keep talking";
+                _statusText = _isMuted ? "Interrupted · Mic muted" : "Interrupted · Listening";
+                _detailText = _isMuted ? "Mic muted" : "Keep talking";
             }
         }
-        if (targetToInterrupt is not null)
+        if (target is not null)
         {
-            _ = Task.Run(async () =>
-            {
-                try
-                {
-                    if (!SafeHasExited(targetToInterrupt))
-                    {
-                        await targetToInterrupt.StandardInput.WriteLineAsync("/interrupt").ConfigureAwait(false);
-                        await targetToInterrupt.StandardInput.FlushAsync().ConfigureAwait(false);
-                    }
-                }
-                catch { }
-            });
+            target.EnqueueLine("/interrupt");
             return;
         }
         Toggle();
@@ -146,7 +291,12 @@ public sealed class OpalBridge : IDisposable
     {
         lock (_gate)
         {
-            if (_process is not null && !SafeHasExited(_process)) return;
+            if (Volatile.Read(ref _disposed) != 0) return;
+            if (_session is not null && !SafeHasExited(_session.Process)) return;
+
+            if (!File.Exists(_exePath))
+                _exePath = ResolveExePath();
+
             if (!File.Exists(_exePath))
             {
                 _phase = VoicePhase.Error;
@@ -155,7 +305,18 @@ public sealed class OpalBridge : IDisposable
                 return;
             }
 
-            _logOffset = File.Exists(_sessionLogPath) ? new FileInfo(_sessionLogPath).Length : 0;
+            EnsureLogWatcher();
+
+            try
+            {
+                using var initFs = new FileStream(_sessionLogPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                _logOffset = initFs.Length;
+            }
+            catch
+            {
+                _logOffset = 0;
+            }
+
             _phase = VoicePhase.Starting;
             _statusText = "Connecting";
             _detailText = "Starting Gemini 4 Live";
@@ -185,15 +346,28 @@ public sealed class OpalBridge : IDisposable
             try
             {
                 var proc = new Process { StartInfo = psi, EnableRaisingEvents = true };
-                proc.OutputDataReceived += (_, e) => HandleConsoleLine(proc, e.Data);
-                proc.ErrorDataReceived += (_, e) => HandleConsoleLine(proc, e.Data);
+                proc.OutputDataReceived += (_, e) => HandleConsoleLine(proc, e.Data, isStderr: false);
+                proc.ErrorDataReceived += (_, e) => HandleConsoleLine(proc, e.Data, isStderr: true);
+                proc.Start();
+                proc.BeginOutputReadLine();
+                proc.BeginErrorReadLine();
+
+                bool hasPendingToggles = _liveScreenEnabled || _liveCameraEnabled || _isMuted;
+                var session = new ProcessSession(proc, hasPendingToggles);
+                _session = session;
+
                 proc.Exited += (_, _) =>
                 {
+                    ProcessSession? toDispose = null;
                     lock (_gate)
                     {
-                        if (_process == proc)
+                        if (_session == session)
                         {
-                            _process = null;
+                            toDispose = _session;
+                            _session = null;
+                            _liveScreenEnabled = false;
+                            _liveCameraEnabled = false;
+                            _isMuted = false;
                             if (_phase != VoicePhase.Error)
                             {
                                 _phase = VoicePhase.Stopped;
@@ -202,29 +376,23 @@ public sealed class OpalBridge : IDisposable
                             }
                         }
                     }
+                    if (toDispose is not null)
+                        _ = Task.Run(toDispose.Shutdown);
                 };
-                proc.Start();
-                proc.BeginOutputReadLine();
-                proc.BeginErrorReadLine();
-                _process = proc;
 
-                // Re-apply active live screen/camera/mute toggles after fresh engine start
-                bool wantScreen = _liveScreenEnabled;
-                bool wantCamera = _liveCameraEnabled;
-                bool wantMuted = _isMuted;
-                if (wantScreen || wantCamera || wantMuted)
+                // Fallback re-apply timer if gemini_live_ready isn't observed within 1200ms;
+                // always re-reads current flags under _gate so user toggles off are never reverted!
+                if (hasPendingToggles)
                 {
                     _ = Task.Run(async () =>
                     {
                         try
                         {
-                            await Task.Delay(750).ConfigureAwait(false);
-                            if (!SafeHasExited(proc))
+                            await Task.Delay(1200).ConfigureAwait(false);
+                            lock (_gate)
                             {
-                                if (wantScreen) await proc.StandardInput.WriteLineAsync("/live-screen on").ConfigureAwait(false);
-                                if (wantCamera) await proc.StandardInput.WriteLineAsync("/live-camera on").ConfigureAwait(false);
-                                if (wantMuted) await proc.StandardInput.WriteLineAsync("/mute on").ConfigureAwait(false);
-                                await proc.StandardInput.FlushAsync().ConfigureAwait(false);
+                                if (_session == session && session.PendingLiveReapply)
+                                    ApplyPendingLiveTogglesLocked(session);
                             }
                         }
                         catch { }
@@ -240,134 +408,123 @@ public sealed class OpalBridge : IDisposable
         }
     }
 
+    private void ApplyPendingLiveTogglesLocked(ProcessSession session)
+    {
+        session.PendingLiveReapply = false;
+        if (SafeHasExited(session.Process)) return;
+        if (_liveScreenEnabled) session.EnqueueLine("/live-screen on");
+        if (_liveCameraEnabled) session.EnqueueLine("/live-camera on");
+        if (_isMuted) session.EnqueueLine("/mute on");
+    }
+
     public void SendTextCommand(string command)
     {
         if (string.IsNullOrWhiteSpace(command)) return;
+
+        // Sanitize: flatten newlines, strip leading '/' so external text cannot invoke internal slash commands,
+        // and block bare "quit".
+        string flat = command.Replace('\r', ' ').Replace('\n', ' ').Trim().TrimStart('/').Trim();
+        if (string.IsNullOrEmpty(flat) || string.Equals(flat, "quit", StringComparison.OrdinalIgnoreCase))
+            return;
+
         bool freshStart = false;
-        Process? target;
+        ProcessSession? target;
         lock (_gate)
         {
-            if (_process is null || SafeHasExited(_process)) { freshStart = true; Start(); }
-            target = _process;
+            if (_session is null || SafeHasExited(_session.Process)) { freshStart = true; Start(); }
+            target = _session;
             if (target is not null)
             {
                 _phase = VoicePhase.Executing;
-                _statusText = Truncate(command.Trim(), 32);
+                _statusText = Truncate(flat, 32);
                 _detailText = freshStart ? "Starting Opal" : "Sent to Gemini 4 Live";
             }
         }
         if (target is not null)
         {
-            string trimmed = command.Trim();
-            _ = Task.Run(async () =>
+            if (freshStart)
             {
-                try
+                var capturedSession = target;
+                _ = Task.Run(async () =>
                 {
-                    if (freshStart) await Task.Delay(900).ConfigureAwait(false);
-                    if (!SafeHasExited(target))
+                    try
                     {
-                        await target.StandardInput.WriteLineAsync(trimmed).ConfigureAwait(false);
-                        await target.StandardInput.FlushAsync().ConfigureAwait(false);
+                        await Task.Delay(900).ConfigureAwait(false);
+                        lock (_gate)
+                        {
+                            if (_session == capturedSession && !SafeHasExited(capturedSession.Process))
+                                capturedSession.EnqueueLine(flat);
+                        }
                     }
-                }
-                catch { }
-            });
+                    catch { }
+                });
+            }
+            else
+            {
+                target.EnqueueLine(flat);
+            }
         }
     }
 
     public void SetLiveScreen(bool enabled)
     {
-        Process? target;
+        ProcessSession? target;
         bool freshStart = false;
         lock (_gate)
         {
             _liveScreenEnabled = enabled;
-            if (enabled && (_process is null || SafeHasExited(_process)))
+            if (enabled && (_session is null || SafeHasExited(_session.Process)))
             {
                 freshStart = true;
                 Start();
             }
-            target = _process;
+            target = _session;
         }
         if (target is not null && !freshStart)
         {
-            string line = enabled ? "/live-screen on" : "/live-screen off";
-            WriteStdinAsync(target, line);
+            target.EnqueueLine(enabled ? "/live-screen on" : "/live-screen off");
         }
     }
 
     public void SetLiveCamera(bool enabled)
     {
-        Process? target;
+        ProcessSession? target;
         bool freshStart = false;
         lock (_gate)
         {
             _liveCameraEnabled = enabled;
-            if (enabled && (_process is null || SafeHasExited(_process)))
+            if (enabled && (_session is null || SafeHasExited(_session.Process)))
             {
                 freshStart = true;
                 Start();
             }
-            target = _process;
+            target = _session;
         }
         if (target is not null && !freshStart)
         {
-            string line = enabled ? "/live-camera on" : "/live-camera off";
-            WriteStdinAsync(target, line);
+            target.EnqueueLine(enabled ? "/live-camera on" : "/live-camera off");
         }
     }
 
     public void SendCameraFrame(string base64Jpeg)
     {
         if (string.IsNullOrWhiteSpace(base64Jpeg)) return;
-        Process? target;
+        ProcessSession? target;
         lock (_gate)
         {
-            if (!_liveCameraEnabled || _process is null || SafeHasExited(_process)) return;
-            target = _process;
+            if (!_liveCameraEnabled || _session is null || SafeHasExited(_session.Process)) return;
+            target = _session;
         }
-        if (Interlocked.Exchange(ref _cameraFrameBusy, 1) != 0) return;
-        _ = Task.Run(async () =>
-        {
-            try
-            {
-                if (!SafeHasExited(target))
-                {
-                    await target.StandardInput.WriteLineAsync($"/camera-frame {base64Jpeg}").ConfigureAwait(false);
-                    await target.StandardInput.FlushAsync().ConfigureAwait(false);
-                }
-            }
-            catch { }
-            finally
-            {
-                Interlocked.Exchange(ref _cameraFrameBusy, 0);
-            }
-        });
-    }
-
-    private static void WriteStdinAsync(Process target, string line)
-    {
-        _ = Task.Run(async () =>
-        {
-            try
-            {
-                if (!SafeHasExited(target))
-                {
-                    await target.StandardInput.WriteLineAsync(line).ConfigureAwait(false);
-                    await target.StandardInput.FlushAsync().ConfigureAwait(false);
-                }
-            }
-            catch { }
-        });
+        target.EnqueueCameraFrame(base64Jpeg);
     }
 
     public void SetMuted(bool muted)
     {
-        Process? target;
+        ProcessSession? target;
         lock (_gate)
         {
             _isMuted = muted;
-            target = _process is not null && !SafeHasExited(_process) ? _process : null;
+            target = _session is not null && !SafeHasExited(_session.Process) ? _session : null;
             if (target is not null && _phase == VoicePhase.Listening)
             {
                 _statusText = muted ? "Mic muted" : "Listening";
@@ -376,7 +533,7 @@ public sealed class OpalBridge : IDisposable
         }
         if (target is not null)
         {
-            WriteStdinAsync(target, muted ? "/mute on" : "/mute off");
+            target.EnqueueLine(muted ? "/mute on" : "/mute off");
         }
     }
 
@@ -388,13 +545,13 @@ public sealed class OpalBridge : IDisposable
         return next;
     }
 
-    public void Stop()
+    public void Stop(bool synchronous = false)
     {
-        Process? procToKill;
+        ProcessSession? sessionToKill;
         lock (_gate)
         {
-            procToKill = _process;
-            _process = null;
+            sessionToKill = _session;
+            _session = null;
             _liveScreenEnabled = false;
             _liveCameraEnabled = false;
             _isMuted = false;
@@ -402,101 +559,131 @@ public sealed class OpalBridge : IDisposable
             _statusText = "Opal ready";
             _detailText = "Gemini 4 Live · DeskDive Core (@lymvista)";
         }
-        if (procToKill is not null)
+        if (sessionToKill is not null)
         {
-            _ = Task.Run(() =>
-            {
-                try
-                {
-                    if (!SafeHasExited(procToKill))
-                    {
-                        try { procToKill.StandardInput.WriteLine("quit"); procToKill.StandardInput.Flush(); } catch { }
-                        if (!procToKill.WaitForExit(500) && !SafeHasExited(procToKill))
-                            procToKill.Kill(entireProcessTree: false);
-                    }
-                }
-                catch { }
-                try { procToKill.Dispose(); } catch { }
-            });
+            if (synchronous)
+                sessionToKill.Shutdown();
+            else
+                _ = Task.Run(sessionToKill.Shutdown);
         }
     }
 
     public VoiceSnapshot Poll()
     {
+        List<Action>? pendingNotifications = null;
+        VoiceSnapshot snapshot;
         lock (_gate)
         {
-            bool running = _process is not null && !SafeHasExited(_process);
+            bool running = _session is not null && !SafeHasExited(_session.Process);
             if (!running)
             {
-                _process = null;
+                var deadSession = _session;
+                _session = null;
+                if (deadSession is not null)
+                {
+                    _liveScreenEnabled = false;
+                    _liveCameraEnabled = false;
+                    _isMuted = false;
+                    _ = Task.Run(deadSession.Shutdown);
+                }
                 if (_phase != VoicePhase.Error) _phase = VoicePhase.Stopped;
                 return new VoiceSnapshot(false, _phase, _statusText, _detailText, _lastReplyText);
             }
-            PollSessionLogLocked();
+
+            PollSessionLogLocked(ref pendingNotifications);
+
             if (_phase == VoicePhase.Speaking)
             {
                 DateTime now = DateTime.UtcNow;
                 bool expectedDone = _speakExpectedEndUtc != DateTime.MinValue && now >= _speakExpectedEndUtc;
-                bool fallbackExpired = (now - _lastSpeakUtc) > TimeSpan.FromSeconds(10);
+                bool fallbackExpired = _speakExpectedEndUtc == DateTime.MinValue && (now - _lastSpeakUtc) > TimeSpan.FromSeconds(15);
                 if (expectedDone || fallbackExpired)
                 {
                     _speakExpectedEndUtc = DateTime.MinValue;
                     _phase = VoicePhase.Listening;
-                    _statusText = "Listening";
-                    _detailText = "Gemini 4 Live";
+                    _statusText = _isMuted ? "Mic muted" : "Listening";
+                    _detailText = _isMuted ? "You can talk freely · tasks keep running" : "Gemini 4 Live";
                 }
             }
-            return new VoiceSnapshot(true, _phase, _statusText, _detailText, _lastReplyText);
+            snapshot = new VoiceSnapshot(true, _phase, _statusText, _detailText, _lastReplyText);
         }
+
+        DispatchNotificationsFifo(pendingNotifications);
+        return snapshot;
     }
 
     private static bool SafeHasExited(Process p) { try { return p.HasExited; } catch { return true; } }
 
-    private void HandleConsoleLine(Process owner, string? line)
+    private void HandleConsoleLine(Process owner, string? line, bool isStderr)
     {
         if (string.IsNullOrWhiteSpace(line)) return;
         lock (_gate)
         {
-            if (_process != owner) return;
+            if (_session?.Process != owner) return;
             string trimmed = line.Trim();
-            if (trimmed.Contains("Missing environment variable", StringComparison.OrdinalIgnoreCase) ||
-                trimmed.Contains("Error:", StringComparison.OrdinalIgnoreCase))
+
+            // Only parse fatal error indicators from stderr — never from Gemini's spoken stdout replies!
+            if (isStderr &&
+                (trimmed.Contains("Missing environment variable", StringComparison.OrdinalIgnoreCase) ||
+                 trimmed.Contains("Error:", StringComparison.OrdinalIgnoreCase)))
             {
-                _phase = VoicePhase.Error; _statusText = "API key error"; _detailText = Truncate(trimmed, 46);
+                _phase = VoicePhase.Error;
+                _statusText = "API key error";
+                _detailText = Truncate(trimmed, 46);
             }
             else if (string.Equals(trimmed, "Listening", StringComparison.OrdinalIgnoreCase) ||
                      string.Equals(trimmed, "Running", StringComparison.OrdinalIgnoreCase))
             {
                 if (_phase == VoicePhase.Starting)
                 {
-                    _phase = VoicePhase.Listening; _statusText = "Listening"; _detailText = "Gemini 4 Live";
+                    _phase = VoicePhase.Listening;
+                    _statusText = _isMuted ? "Mic muted" : "Listening";
+                    _detailText = _isMuted ? "You can talk freely · tasks keep running" : "Gemini 4 Live";
                 }
             }
             else if (trimmed.StartsWith("[Antigravity", StringComparison.OrdinalIgnoreCase))
             {
-                _phase = VoicePhase.Agent; _statusText = Truncate(trimmed, 34); _detailText = "Obsidian Vault / Web (Headless)";
+                _phase = VoicePhase.Agent;
+                _statusText = Truncate(trimmed, 34);
+                _detailText = "Obsidian Vault / Web (Headless)";
             }
             else if (trimmed.StartsWith("[Skydive]", StringComparison.OrdinalIgnoreCase))
             {
-                _phase = VoicePhase.Executing; _statusText = Truncate(trimmed["[Skydive]".Length..].Trim(), 34); _detailText = "Controlling desktop";
+                _phase = VoicePhase.Executing;
+                _statusText = Truncate(trimmed["[Skydive]".Length..].Trim(), 34);
+                _detailText = "Controlling desktop";
             }
         }
     }
 
-    private void PollSessionLogLocked()
+    private void PollSessionLogLocked(ref List<Action>? pendingNotifications)
     {
         try
         {
-            if (!File.Exists(_sessionLogPath)) return;
-            var fi = new FileInfo(_sessionLogPath);
-            if (fi.Length < _logOffset) _logOffset = 0;
-            if (fi.Length == _logOffset) return;
-
+            // Open FileStream directly (do NOT trust FileInfo.Length beforehand due to NTFS metadata caching).
             using var fs = new FileStream(_sessionLogPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            long len = fs.Length;
+            if (len < _logOffset) _logOffset = 0;
+            if (len == _logOffset) return;
+
+            int toRead = (int)Math.Min(len - _logOffset, 2 * 1024 * 1024);
+            byte[] buf = new byte[toRead];
             fs.Seek(_logOffset, SeekOrigin.Begin);
-            using var sr = new StreamReader(fs, Encoding.UTF8);
-            string chunk = sr.ReadToEnd();
-            _logOffset = fs.Position;
+            int bytesRead = 0;
+            while (bytesRead < toRead)
+            {
+                int n = fs.Read(buf, bytesRead, toRead - bytesRead);
+                if (n <= 0) break;
+                bytesRead += n;
+            }
+            if (bytesRead <= 0) return;
+
+            // Advance strictly up to the last complete '\n' so partial JSON lines are never dropped or corrupted.
+            int lastLf = Array.LastIndexOf(buf, (byte)'\n', bytesRead - 1);
+            if (lastLf < 0) return;
+
+            string chunk = Encoding.UTF8.GetString(buf, 0, lastLf);
+            _logOffset += lastLf + 1;
 
             foreach (var raw in chunk.Split('\n', StringSplitOptions.RemoveEmptyEntries))
             {
@@ -506,13 +693,16 @@ public sealed class OpalBridge : IDisposable
                 {
                     using var doc = JsonDocument.Parse(line);
                     var root = doc.RootElement;
-                    string ev = root.TryGetProperty("event", out var eEl) ? eEl.GetString() ?? string.Empty : string.Empty;
+                    string ev = root.TryGetProperty("event", out var eEl) && eEl.ValueKind == JsonValueKind.String
+                        ? eEl.GetString() ?? string.Empty : string.Empty;
                     JsonElement payload = default;
                     if (!root.TryGetProperty("details", out payload)) root.TryGetProperty("data", out payload);
 
                     switch (ev)
                     {
                         case "gemini_live_ready":
+                            if (_session is not null && _session.PendingLiveReapply)
+                                ApplyPendingLiveTogglesLocked(_session);
                             _phase = VoicePhase.Listening;
                             _statusText = _isMuted ? "Mic muted" : "Listening";
                             _detailText = _isMuted ? "You can talk freely · tasks keep running" : "Gemini 4 Live";
@@ -597,32 +787,53 @@ public sealed class OpalBridge : IDisposable
                                 string lbl = string.Equals(btn, "Right", StringComparison.OrdinalIgnoreCase)
                                     ? "Right Click"
                                     : (cnt > 1 ? "Double Click" : "Clicking");
-                                RaiseCursorAction("click", px, py, lbl);
+                                QueueCursorAction(ref pendingNotifications, "click", px, py, lbl);
                             }
                             break;
                         case "screen_highlight":
                             {
-                                int px = GetInt(payload, "pixel_x") ?? 0;
-                                int py = GetInt(payload, "pixel_y") ?? 0;
-                                int w = GetInt(payload, "width") ?? 140;
-                                int h = GetInt(payload, "height") ?? 52;
+                                int? pxOpt = GetInt(payload, "pixel_x");
+                                int? pyOpt = GetInt(payload, "pixel_y");
+                                if (!pxOpt.HasValue || !pyOpt.HasValue) break;
+                                int px = pxOpt.Value;
+                                int py = pyOpt.Value;
+                                int w = Math.Max(36, GetInt(payload, "width") ?? 140);
+                                int h = Math.Max(28, GetInt(payload, "height") ?? 52);
                                 int dur = GetInt(payload, "duration_ms") ?? 6500;
                                 string lbl = GetStr(payload, "label");
                                 if (string.IsNullOrWhiteSpace(lbl)) lbl = "Here";
                                 _statusText = $"Showing: {Truncate(lbl, 24)}";
                                 _detailText = "Opal Live Spotlight";
-                                RaiseScreenHighlight(px, py, w, h, lbl, dur);
-                                RaiseCursorAction("locate", px + w / 2, py + h / 2, lbl);
+                                QueueScreenHighlight(ref pendingNotifications, px, py, w, h, lbl, dur);
+                                QueueCursorAction(ref pendingNotifications, "locate", px + w / 2, py + h / 2, lbl);
                             }
                             break;
                         case "screen_highlight_clear":
-                            RaiseScreenHighlightCleared();
+                            QueueScreenHighlightCleared(ref pendingNotifications);
                             break;
                         case "grounder_locate":
                             {
-                                int? px = GetInt(payload, "pixel_x") ?? GetInt(payload, "x");
-                                int? py = GetInt(payload, "pixel_y") ?? GetInt(payload, "y");
-                                RaiseCursorAction("locate", px, py, "Targeting");
+                                if (payload.ValueKind == JsonValueKind.Object
+                                    && payload.TryGetProperty("found", out var foundEl)
+                                    && foundEl.ValueKind == JsonValueKind.False)
+                                    break;
+
+                                int? px = null;
+                                int? py = null;
+                                if (payload.ValueKind == JsonValueKind.Object
+                                    && payload.TryGetProperty("final_px", out var fpEl)
+                                    && fpEl.ValueKind == JsonValueKind.Array
+                                    && fpEl.GetArrayLength() >= 2
+                                    && fpEl[0].ValueKind == JsonValueKind.Number && fpEl[0].TryGetInt32(out int fpx)
+                                    && fpEl[1].ValueKind == JsonValueKind.Number && fpEl[1].TryGetInt32(out int fpy))
+                                {
+                                    px = fpx;
+                                    py = fpy;
+                                }
+                                px ??= GetInt(payload, "pixel_x") ?? GetInt(payload, "x");
+                                py ??= GetInt(payload, "pixel_y") ?? GetInt(payload, "y");
+                                if (px.HasValue && py.HasValue)
+                                    QueueCursorAction(ref pendingNotifications, "locate", px, py, "Targeting");
                             }
                             break;
                         case "skydive_quick_action_start":
@@ -640,30 +851,31 @@ public sealed class OpalBridge : IDisposable
                                 _ => "Quick Action"
                             };
                             _detailText = "Instant Rust · < 50 ms";
-                            RaiseCursorAction(qaKind == "click" ? "click" : "action", GetInt(payload, "pixel_x"), GetInt(payload, "pixel_y"), _statusText);
+                            QueueCursorAction(ref pendingNotifications, qaKind == "click" ? "click" : "action",
+                                GetInt(payload, "pixel_x"), GetInt(payload, "pixel_y"), _statusText);
                             break;
                         case "skydive_quick_action_complete":
                         case "skydive_instant_action":
                             _phase = VoicePhase.Speaking; _lastSpeakUtc = DateTime.UtcNow;
                             _statusText = "Done";
                             _detailText = "Instant · Gemini 4 Live";
-                            RaiseCursorAction("idle", null, null, "");
+                            QueueCursorAction(ref pendingNotifications, "idle", null, null, "");
                             break;
                         case "skydive_task_start":
                             string goal = GetStr(payload, "goal");
                             _phase = VoicePhase.Executing;
                             _statusText = string.IsNullOrWhiteSpace(goal) ? "Working on it" : Truncate(goal, 32);
                             _detailText = "DeskDive Rust Control";
-                            RaiseCursorAction("active", null, null, "Working");
+                            QueueCursorAction(ref pendingNotifications, "active", null, null, "Working");
                             break;
                         case "skydive_fast_launch":
                             string target = GetStr(payload, "target");
                             _phase = VoicePhase.Executing; _statusText = $"Opening {Truncate(target, 24)}"; _detailText = "Fast-Launch < 15 ms";
-                            RaiseCursorAction("active", null, null, "Opening");
+                            QueueCursorAction(ref pendingNotifications, "active", null, null, "Opening");
                             break;
                         case "skydive_task_complete":
                             _phase = VoicePhase.Speaking; _lastSpeakUtc = DateTime.UtcNow; _statusText = "Done"; _detailText = "Gemini 4 Live · replying";
-                            RaiseCursorAction("idle", null, null, "");
+                            QueueCursorAction(ref pendingNotifications, "idle", null, null, "");
                             break;
                         case "gemini_live_barge_in":
                             _phase = VoicePhase.Listening; _statusText = "Interrupted · Listening"; _detailText = "Barge-in";
@@ -678,15 +890,22 @@ public sealed class OpalBridge : IDisposable
                             string genSpoken = GetStr(payload, "spoken_reply");
                             if (!string.IsNullOrWhiteSpace(genSpoken)) _lastReplyText = genSpoken.Trim();
                             long ms = 1200;
-                            if (payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty("audio_out_ms", out var msEl) && msEl.TryGetInt64(out long parsedMs))
-                                ms = Math.Clamp(parsedMs, 300, 12000);
+                            if (payload.ValueKind == JsonValueKind.Object
+                                && payload.TryGetProperty("audio_out_ms", out var msEl)
+                                && msEl.ValueKind == JsonValueKind.Number
+                                && msEl.TryGetInt64(out long parsedMs))
+                            {
+                                ms = Math.Clamp(parsedMs, 300, 60000);
+                            }
                             _speakExpectedEndUtc = _lastSpeakUtc == DateTime.MinValue
                                 ? DateTime.UtcNow.AddMilliseconds(600)
                                 : _lastSpeakUtc.AddMilliseconds(ms + 300);
                             break;
                         case "manual_speech_interrupt":
                             _speakExpectedEndUtc = DateTime.MinValue;
-                            _phase = VoicePhase.Listening; _statusText = "Interrupted · Listening"; _detailText = "Gemini 4 Live · ready";
+                            _phase = VoicePhase.Listening;
+                            _statusText = _isMuted ? "Interrupted · Mic muted" : "Interrupted · Listening";
+                            _detailText = "Gemini 4 Live · ready";
                             break;
                         case "gemini_live_turn_complete":
                             _speakExpectedEndUtc = DateTime.MinValue;
@@ -723,5 +942,19 @@ public sealed class OpalBridge : IDisposable
     private static string Truncate(string text, int max) =>
         string.IsNullOrEmpty(text) || text.Length <= max ? text : text[..(max - 1)].TrimEnd() + "…";
 
-    public void Dispose() => Stop();
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        try
+        {
+            if (_logWatcher is not null)
+            {
+                _logWatcher.EnableRaisingEvents = false;
+                _logWatcher.Dispose();
+                _logWatcher = null;
+            }
+        }
+        catch { }
+        Stop(synchronous: true);
+    }
 }

@@ -230,6 +230,7 @@ impl Transport {
         });
     }
 
+    #[allow(dead_code)]
     pub async fn connect(&self, path: &str) -> Result<Socket, ModelError> {
         self.connect_with_retry(path, false).await
     }
@@ -441,7 +442,9 @@ impl Records {
                 Ok(resp) if resp.status().is_success() => break resp,
                 Ok(resp) => {
                     let code = resp.status().as_u16();
-                    let retryable = matches!(code, 429 | 500 | 502 | 503 | 504);
+                    let retryable = matches!(code, 429 | 500 | 502 | 503 | 504)
+                        && !is_loopback_host(resp.url())
+                        && !resp.url().path().ends_with("/audio/transcriptions");
                     if retryable && attempt < backoffs.len() {
                         tokio::time::sleep(backoffs[attempt]).await;
                         attempt += 1;

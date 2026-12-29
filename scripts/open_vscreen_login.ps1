@@ -1,10 +1,53 @@
 ﻿<#
 .SYNOPSIS
-  Opens Opal's isolated 1920x1080 Virtual Browser profile ONCE so you can sign into
-  Google Search Console, TikTok, Instagram, Meta Business, SignPath & Microsoft WDSI.
-  Close the window when done — from then on Opal/Antigravity runs 100% invisibly
-  on its Virtual Screen at 20x speed while your real screen & mouse stay completely free.
+  Opens Opal's isolated Virtual Browser profile so you can sign into web services interactively.
+  Close the browser window when done — from then on Opal/Antigravity can reuse the authenticated
+  profile in background Virtual Screen mode without stealing your screen or mouse.
 #>
+param(
+    [string]$Url = "https://opalbridge.ch/"
+)
+
+$ErrorActionPreference = "Stop"
+
+if ($Url -notmatch '^https?://[^\s"''`]+$') {
+    throw "Invalid URL '$Url'. Only http:// and https:// URLs are allowed."
+}
+
 $Daemon = Join-Path $PSScriptRoot "opal_vscreen_daemon.py"
-Start-Process -FilePath "python" -ArgumentList "`"$Daemon`" login --url https://search.google.com/search-console/welcome" -WindowStyle Hidden
-Write-Host "Opal Virtual Browser login window opened (6 tabs ready). Close it once signed in." -ForegroundColor Green
+if (-not (Test-Path -LiteralPath $Daemon)) {
+    throw "Virtual Screen daemon script not found at '$Daemon'."
+}
+
+function Resolve-RealPython {
+    $pyLauncher = Get-Command py -All -ErrorAction SilentlyContinue |
+        Where-Object { $_.Source -and ($_.Source -notlike '*\WindowsApps\*') } |
+        Select-Object -First 1
+    if ($pyLauncher) {
+        & $pyLauncher.Source -3 --version *> $null
+        if ($LASTEXITCODE -eq 0) {
+            return @{ Exe = $pyLauncher.Source; Prefix = @("-3") }
+        }
+    }
+
+    foreach ($name in @("python", "python3")) {
+        $candidates = Get-Command $name -All -ErrorAction SilentlyContinue |
+            Where-Object { $_.Source -and ($_.Source -notlike '*\WindowsApps\*') }
+        foreach ($cand in $candidates) {
+            & $cand.Source --version *> $null
+            if ($LASTEXITCODE -eq 0) {
+                return @{ Exe = $cand.Source; Prefix = @() }
+            }
+        }
+    }
+
+    throw "No real Python 3 interpreter found (skipped WindowsApps Store stubs). Install Python 3 and retry."
+}
+
+$py = Resolve-RealPython
+$argList = @()
+$argList += $py.Prefix
+$argList += @("`"$Daemon`"", "login", "--url", $Url)
+
+Start-Process -FilePath $py.Exe -ArgumentList $argList -WindowStyle Hidden
+Write-Host "Opal Virtual Browser login window opened at $Url. Close the window once signed in." -ForegroundColor Green

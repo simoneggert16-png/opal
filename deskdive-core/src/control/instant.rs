@@ -31,11 +31,15 @@ pub(super) async fn execute(
                 .await?
         }
         Update::SemanticAction { intent, target, .. } if intent == "open_url" => {
-            let before = work.before().await?;
+            let observation_id = work
+                .last
+                .as_ref()
+                .map(|o| o.observation_id)
+                .unwrap_or_default();
             let started_at = Instant::now();
             work.wait(native::launch(&intent, &target)).await?;
             Receipt {
-                observation_id: before.observation_id,
+                observation_id,
                 started_at,
                 completed_at: Instant::now(),
             }
@@ -120,7 +124,11 @@ fn open_url(target: &str) -> Option<Update> {
         return None;
     }
     let url = Url::parse(target).ok()?;
-    (matches!(url.scheme(), "http" | "https") && url.has_host()).then(|| Update::SemanticAction {
+    (matches!(url.scheme(), "http" | "https")
+        && url.has_host()
+        && url.username().is_empty()
+        && url.password().is_none())
+    .then(|| Update::SemanticAction {
         intent: "open_url".into(),
         target: target.into(),
         expected_effect: "Open URL".into(),
@@ -367,6 +375,10 @@ mod tests {
             "open https://example.com/ next please",
             "open https://exam\tple.com",
             "open https://example.com/\0abc",
+            "open https://user:pass@evil.test/",
+            "open javascript:alert(1)",
+            "open ms-msdt:/id",
+            "open data:text/html,x",
         ] {
             assert_eq!(parse(text), None, "{text:?}");
         }

@@ -1,11 +1,14 @@
 """HTTP adapter for a loaded VLX-Decide model."""
 
+import hmac
+import os
 from threading import Lock
 from time import perf_counter_ns
 from typing import Protocol
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import JSONResponse
 from PIL import Image
 from pydantic import ValidationError
@@ -19,7 +22,17 @@ class Decider(Protocol):
 
 def create_app(model: Decider) -> FastAPI:
     app = FastAPI(title="DeskDive SystemOne")
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
     lock = Lock()
+
+    @app.middleware("http")
+    async def require_worker_token(request: Request, call_next):
+        token = os.environ.get("DESKDIVE_WORKER_TOKEN", "").strip()
+        if token and request.url.path != "/healthz":
+            auth = request.headers.get("authorization", "")
+            if not hmac.compare_digest(auth, f"Bearer {token}"):
+                return JSONResponse(status_code=401, content={"detail": "Unauthorized"})
+        return await call_next(request)
 
     @app.exception_handler(RequestValidationError)
     async def invalid_request(request, exc):

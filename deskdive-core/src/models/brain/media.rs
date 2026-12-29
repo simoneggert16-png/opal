@@ -12,19 +12,13 @@ use crate::{
 
 /// Fast zero-clone single-pass RGBA->RGB bilinear downscaler (~6-10 ms on 3440x1440 vs ~140 ms
 /// for `Arc::unwrap_or_clone` + `DynamicImage::resize(Triangle)`).
-fn fast_downscale_rgb(frame: &RgbaImage, limit: u32) -> RgbImage {
+pub(in crate::models) fn fast_downscale_rgb(frame: &RgbaImage, limit: u32) -> RgbImage {
     let sw = frame.width();
     let sh = frame.height();
-    let max_dim = sw.max(sh);
-    let (dw, dh) = if max_dim > limit {
-        let scale = f64::from(limit) / f64::from(max_dim);
-        (
-            (f64::from(sw) * scale).round().max(1.0) as u32,
-            (f64::from(sh) * scale).round().max(1.0) as u32,
-        )
-    } else {
-        (sw, sh)
-    };
+    if sw == 0 || sh == 0 {
+        return RgbImage::new(0, 0);
+    }
+    let (dw, dh) = scaled_dimensions(sw, sh, limit);
     let src = frame.as_raw();
     let mut dst = vec![0u8; (dw as usize) * (dh as usize) * 3];
     if dw == sw && dh == sh {
@@ -45,38 +39,40 @@ fn fast_downscale_rgb(frame: &RgbaImage, limit: u32) -> RgbImage {
     let half_x = (step_x >> 2).min(1 << 16);
     let half_y = (step_y >> 2).min(1 << 16);
 
-    for y in 0..dh_us {
-        let sy_c = y * step_y + (step_y >> 1);
-        let y0 = (sy_c.saturating_sub(half_y) >> 16).min(sh_us - 1);
-        let y1 = ((sy_c + half_y) >> 16).min(sh_us - 1);
-        let row0 = y0 * sw_us * 4;
-        let row1 = y1 * sw_us * 4;
-        let dst_row = y * dw_us * 3;
-        for x in 0..dw_us {
+    let xs: Vec<(usize, usize)> = (0..dw_us)
+        .map(|x| {
             let sx_c = x * step_x + (step_x >> 1);
             let x0 = ((sx_c.saturating_sub(half_x) >> 16).min(sw_us - 1)) * 4;
             let x1 = (((sx_c + half_x) >> 16).min(sw_us - 1)) * 4;
-            let i00 = row0 + x0;
-            let i01 = row0 + x1;
-            let i10 = row1 + x0;
-            let i11 = row1 + x1;
-            let di = dst_row + x * 3;
-            dst[di] = ((u16::from(src[i00])
-                + u16::from(src[i01])
-                + u16::from(src[i10])
-                + u16::from(src[i11])
+            (x0, x1)
+        })
+        .collect();
+
+    let src_stride = sw_us * 4;
+    let dst_stride = dw_us * 3;
+    for (y, dst_row) in dst.chunks_exact_mut(dst_stride).enumerate() {
+        let sy_c = y * step_y + (step_y >> 1);
+        let y0 = (sy_c.saturating_sub(half_y) >> 16).min(sh_us - 1);
+        let y1 = ((sy_c + half_y) >> 16).min(sh_us - 1);
+        let row0 = &src[y0 * src_stride..(y0 + 1) * src_stride];
+        let row1 = &src[y1 * src_stride..(y1 + 1) * src_stride];
+        for (&(x0, x1), out) in xs.iter().zip(dst_row.chunks_exact_mut(3)) {
+            out[0] = ((u16::from(row0[x0])
+                + u16::from(row0[x1])
+                + u16::from(row1[x0])
+                + u16::from(row1[x1])
                 + 2)
                 >> 2) as u8;
-            dst[di + 1] = ((u16::from(src[i00 + 1])
-                + u16::from(src[i01 + 1])
-                + u16::from(src[i10 + 1])
-                + u16::from(src[i11 + 1])
+            out[1] = ((u16::from(row0[x0 + 1])
+                + u16::from(row0[x1 + 1])
+                + u16::from(row1[x0 + 1])
+                + u16::from(row1[x1 + 1])
                 + 2)
                 >> 2) as u8;
-            dst[di + 2] = ((u16::from(src[i00 + 2])
-                + u16::from(src[i01 + 2])
-                + u16::from(src[i10 + 2])
-                + u16::from(src[i11 + 2])
+            out[2] = ((u16::from(row0[x0 + 2])
+                + u16::from(row0[x1 + 2])
+                + u16::from(row1[x0 + 2])
+                + u16::from(row1[x1 + 2])
                 + 2)
                 >> 2) as u8;
         }
@@ -117,7 +113,7 @@ pub async fn jpeg_for_live(
     .map_err(|_| ModelError::Unavailable("Image encoder".into()))?
 }
 
-fn sanitize_banner_ascii(text: &str) -> String {
+fn sanitize_banner_segment(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 8);
     for ch in text.chars() {
         match ch {
@@ -126,8 +122,56 @@ fn sanitize_banner_ascii(text: &str) -> String {
             'ü' | 'Ü' => out.push_str("UE"),
             'ß' => out.push_str("SS"),
             '–' | '—' | '•' | '·' => out.push('-'),
-            c if c.is_ascii() => out.push(c.to_ascii_uppercase()),
+            // Neutralize structural delimiters in untrusted window titles.
+            '|' | '[' | ']' => out.push(' '),
+            c if c.is_ascii_graphic() || c == ' ' => out.push(c.to_ascii_uppercase()),
+            // Strip non-printable control characters and non-ASCII symbols.
+            c if c.is_control() => {}
             _ => out.push(' '),
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn sanitize_banner_ascii(text: &str) -> String {
+    const PREFIX: &str = "OPEN TASKBAR APPS (LIVE OS):";
+    let (header, body) = if let Some(rest) = text.strip_prefix(PREFIX) {
+        (Some(PREFIX), rest)
+    } else {
+        (None, text)
+    };
+    let mut out = String::with_capacity(text.len() + 8);
+    if let Some(h) = header {
+        out.push_str(h);
+        out.push(' ');
+    }
+    let mut first_item = true;
+    for raw_item in body.split(" | ") {
+        let trimmed = raw_item.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let (title_part, tag) = if let Some(t) = trimmed.strip_suffix("[ACTIVE]") {
+            (t.trim(), Some("[ACTIVE]"))
+        } else if let Some(t) = trimmed.strip_suffix("[TASKBAR]") {
+            (t.trim(), Some("[TASKBAR]"))
+        } else {
+            (trimmed, None)
+        };
+        let clean_title = sanitize_banner_segment(title_part);
+        if clean_title.is_empty() && tag.is_none() {
+            continue;
+        }
+        if !first_item {
+            out.push_str(" | ");
+        }
+        first_item = false;
+        out.push_str(&clean_title);
+        if let Some(tag) = tag {
+            if !clean_title.is_empty() {
+                out.push(' ');
+            }
+            out.push_str(tag);
         }
     }
     out
@@ -407,15 +451,55 @@ fn draw_cursor_crosshair(img: &mut RgbImage, point: NormPoint) {
     }
 }
 
+fn sanitize_inline_text(text: &str, max_chars: usize) -> String {
+    let mut out = String::with_capacity(text.len().min(max_chars));
+    let mut count = 0usize;
+    let mut prev_space = false;
+    for ch in text.chars() {
+        let mapped = if ch.is_control() {
+            if matches!(ch, '\n' | '\r' | '\t') {
+                Some(' ')
+            } else {
+                None
+            }
+        } else {
+            Some(ch)
+        };
+        let Some(c) = mapped else {
+            continue;
+        };
+        if c == ' ' {
+            if prev_space || count == 0 {
+                continue;
+            }
+            prev_space = true;
+        } else {
+            prev_space = false;
+        }
+        if count >= max_chars {
+            break;
+        }
+        out.push(c);
+        count += 1;
+    }
+    out.trim_end().to_owned()
+}
+
 /// Concise desktop metadata injected alongside each Gemini screenshot so the agent
 /// always knows which window currently has keyboard focus and where the mouse sits.
 pub fn screen_context(obs: &Observation, step: Option<(usize, usize)>) -> String {
     let window = obs
         .active_window
         .as_ref()
-        .map(|w| match &w.app {
-            Some(app) if !app.is_empty() => format!("{:?} (app: {})", w.title, app),
-            _ => format!("{:?}", w.title),
+        .map(|w| {
+            let title = sanitize_inline_text(&w.title, 120);
+            match &w.app {
+                Some(app) if !app.trim().is_empty() => {
+                    let app_clean = sanitize_inline_text(app, 64);
+                    format!("{title:?} (app: {app_clean})")
+                }
+                _ => format!("{title:?}"),
+            }
         })
         .unwrap_or_else(|| "unknown".into());
     let cursor = obs
@@ -434,7 +518,7 @@ pub fn screen_context(obs: &Observation, step: Option<(usize, usize)>) -> String
         Some((cur, max)) => format!(" | Step {cur}/{max}"),
         None => String::new(),
     };
-    let open_apps = crate::control::native::open_windows_summary_inline();
+    let open_apps = sanitize_inline_text(&crate::control::native::open_windows_summary_inline(), 320);
     let apps_note = if open_apps.is_empty() {
         String::new()
     } else {

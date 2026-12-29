@@ -1,15 +1,19 @@
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Windows.Threading;
 using Opal.Services;
 using Brushes = System.Windows.Media.Brushes;
 using Button = System.Windows.Controls.Button;
 using Clipboard = System.Windows.Clipboard;
 using Color = System.Windows.Media.Color;
 using KeyEventArgs = System.Windows.Input.KeyEventArgs;
+using TextBoxBase = System.Windows.Controls.Primitives.TextBoxBase;
 
 namespace Opal;
 
@@ -17,10 +21,15 @@ public partial class FlowSettingsWindow : Window
 {
     private readonly FlowDictationService? _flowService;
     private readonly MainWindow? _hostWindow;
+    private readonly DispatcherTimer _groqSaveTimer;
     private FlowSettings _settings;
     private OpalInputBindings _bindings;
     private string? _recordingHotkeyTag;
+    private bool _hotkeysPaused;
     private bool _loading = true;
+    private bool _syncingGroqInputs;
+    private bool _groqKeyDirty;
+    private bool _groqRevealed;
     private string _activeTab = "General";
 
     private static readonly SolidColorBrush BrushActiveTabBg = Freeze(Color.FromArgb(46, 255, 255, 255));
@@ -37,14 +46,30 @@ public partial class FlowSettingsWindow : Window
     {
         _flowService = flowService;
         _hostWindow = hostWindow;
-        _settings = FlowSettings.Load();
+        // Share live settings instance from FlowDictationService instead of a detached FlowSettings.Load() copy
+        _settings = flowService?.Settings ?? FlowSettings.Load();
         _bindings = hostWindow?.CurrentInputBindings ?? OpalInputBindings.Load();
+
+        _groqSaveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) };
+        _groqSaveTimer.Tick += (_, _) => FlushPendingGroqKeySave();
+
         InitializeComponent();
+        ClampToWorkArea();
+
+        SourceInitialized += (_, _) =>
+        {
+            IntPtr hwnd = new WindowInteropHelper(this).Handle;
+            if (hwnd != IntPtr.Zero)
+                NativeMethods.SetWindowDisplayAffinity(hwnd, NativeMethods.WDA_EXCLUDEFROMCAPTURE);
+        };
+
         PopulateControls();
         SwitchTab(initialTab);
         _loading = false;
 
         PreviewKeyDown += OnWindowPreviewKeyDown;
+        PreviewGotKeyboardFocus += OnWindowPreviewGotKeyboardFocus;
+        Deactivated += (_, _) => CancelHotkeyRecording();
 
         if (_flowService is not null)
         {
@@ -52,10 +77,29 @@ public partial class FlowSettingsWindow : Window
         }
         Closed += (_, _) =>
         {
+            _groqSaveTimer.Stop();
+            FlushPendingGroqKeySave();
+            CancelHotkeyRecording();
             _hostWindow?.InputMouseHook?.CancelCapture();
             if (_flowService is not null)
                 _flowService.HistoryUpdated -= OnHistoryUpdatedFromService;
         };
+    }
+
+    private void ClampToWorkArea()
+    {
+        try
+        {
+            var wa = SystemParameters.WorkArea;
+            if (wa.Width > 200 && wa.Height > 200)
+            {
+                Width = Math.Min(712, Math.Max(560, wa.Width - 24));
+                Height = Math.Min(854, Math.Max(520, wa.Height - 24));
+                Left = wa.Left + Math.Max(0, (wa.Width - Width) / 2);
+                Top = wa.Top + Math.Max(0, (wa.Height - Height) / 2);
+            }
+        }
+        catch { }
     }
 
     public void SelectTab(string tab) => SwitchTab(tab);
@@ -70,113 +114,242 @@ public partial class FlowSettingsWindow : Window
 
     private void PopulateControls()
     {
-        ChkVoiceEdit.IsChecked = _settings.VoiceEditEnabled;
-        ChkSmartCleanup.IsChecked = _settings.SmartCleanup;
-        ChkSwissDe.IsChecked = _settings.SwissGermanToHighGerman;
-        ChkSwissSs.IsChecked = _settings.SwissOrthographySs;
-        ChkTranslateEn.IsChecked = _settings.TranslateToEnglish;
-        ChkWhisperBoost.IsChecked = _settings.WhisperQuietBoost;
-        ChkPreserveClip.IsChecked = _settings.PreserveClipboard;
-        TxtGroqKey.Text = _settings.GroqApiKey ?? "";
-
-        // Provider dropdown
-        string prov = _settings.Provider ?? "Auto";
-        foreach (ComboBoxItem item in CmbProvider.Items)
+        bool prevLoading = _loading;
+        _loading = true;
+        try
         {
-            if (string.Equals(item.Tag?.ToString(), prov, StringComparison.OrdinalIgnoreCase))
+            ChkVoiceEdit.IsChecked = _settings.VoiceEditEnabled;
+            ChkSmartCleanup.IsChecked = _settings.SmartCleanup;
+            ChkSwissDe.IsChecked = _settings.SwissGermanToHighGerman;
+            ChkSwissSs.IsChecked = _settings.SwissOrthographySs;
+            ChkTranslateEn.IsChecked = _settings.TranslateToEnglish;
+            ChkWhisperBoost.IsChecked = _settings.WhisperQuietBoost;
+            ChkPreserveClip.IsChecked = _settings.PreserveClipboard;
+
+            string groqKey = _settings.GroqApiKey ?? "";
+            _syncingGroqInputs = true;
+            try
             {
-                CmbProvider.SelectedItem = item;
-                break;
+                PwdGroqKey.Password = groqKey;
+                TxtGroqKeyReveal.Text = groqKey;
+                GroqKeyPlaceholder.Visibility = string.IsNullOrEmpty(groqKey) ? Visibility.Visible : Visibility.Collapsed;
             }
+            finally
+            {
+                _syncingGroqInputs = false;
+            }
+
+            // Provider dropdown
+            string prov = _settings.Provider ?? "Auto";
+            foreach (ComboBoxItem item in CmbProvider.Items)
+            {
+                if (string.Equals(item.Tag?.ToString(), prov, StringComparison.OrdinalIgnoreCase))
+                {
+                    CmbProvider.SelectedItem = item;
+                    break;
+                }
+            }
+            if (CmbProvider.SelectedIndex < 0) CmbProvider.SelectedIndex = 0;
+
+            // Local Whisper model dropdown
+            string model = _settings.LocalWhisperModel ?? "small";
+            foreach (ComboBoxItem item in CmbWhisperModel.Items)
+            {
+                if (string.Equals(item.Tag?.ToString(), model, StringComparison.OrdinalIgnoreCase))
+                {
+                    CmbWhisperModel.SelectedItem = item;
+                    break;
+                }
+            }
+            if (CmbWhisperModel.SelectedIndex < 0) CmbWhisperModel.SelectedIndex = 2; // small
+
+            // Microphones dropdown (match persisted device name first so USB index shifts stay locked)
+            var mics = FlowDictationService.GetInputDevices();
+            CmbMic.ItemsSource = mics;
+            FlowMicDevice? chosenMic = null;
+            if (!string.IsNullOrWhiteSpace(_settings.MicDeviceName))
+            {
+                chosenMic = mics.FirstOrDefault(m =>
+                    string.Equals(m.Name, _settings.MicDeviceName, StringComparison.OrdinalIgnoreCase));
+            }
+            chosenMic ??= mics.FirstOrDefault(m => m.DeviceId == _settings.MicDeviceId) ?? mics[0];
+            CmbMic.SelectedItem = chosenMic;
+
+            RefreshToneButtons();
+            RefreshDictionaryUi();
+            RefreshCorrectionsUi();
+            RefreshSnippetsUi();
+            RefreshControlsUi();
+            RefreshHistoryUi();
         }
-        if (CmbProvider.SelectedIndex < 0) CmbProvider.SelectedIndex = 0;
-
-        // Microphones dropdown
-        var mics = FlowDictationService.GetInputDevices();
-        CmbMic.ItemsSource = mics;
-        var chosenMic = mics.FirstOrDefault(m => m.DeviceId == _settings.MicDeviceId) ?? mics[0];
-        CmbMic.SelectedItem = chosenMic;
-
-        RefreshToneButtons();
-        RefreshDictionaryUi();
-        RefreshCorrectionsUi();
-        RefreshSnippetsUi();
-        RefreshControlsUi();
-        RefreshHistoryUi();
+        finally
+        {
+            _loading = prevLoading;
+        }
     }
 
     private void RefreshControlsUi()
     {
-        LblVoiceMouse.Text = OpalInputBindings.FormatTriggerLabel(_bindings.VoiceMouseTrigger);
-        LblFlowMouse.Text = OpalInputBindings.FormatTriggerLabel(_bindings.FlowMouseTrigger);
-        BtnHkIsland.Content = _bindings.ToggleIslandHotkey;
-        BtnHkVoice.Content = _bindings.ToggleVoiceHotkey;
-        BtnHkFlow.Content = _bindings.ToggleFlowHotkey;
-        BtnHkCursor.Content = _bindings.ToggleCursorHotkey;
-        BtnHkVScreen.Content = _bindings.ToggleVirtualScreenHotkey;
-        ChkObsidianCursor.IsChecked = _hostWindow?.CursorOverlay?.Settings.Enabled ?? OpalCursorSettings.Load().Enabled;
-        BadgeArchText.Text = OpalSecurity.GetArchitectureLabel();
-
-        foreach (var b in new[] { BtnHkIsland, BtnHkVoice, BtnHkFlow, BtnHkCursor, BtnHkVScreen })
+        bool prevLoading = _loading;
+        _loading = true;
+        try
         {
-            bool rec = _recordingHotkeyTag is not null && string.Equals(b.Tag?.ToString(), _recordingHotkeyTag, StringComparison.Ordinal);
-            b.Background = rec ? Freeze(Color.FromArgb(42, 56, 189, 248)) : Freeze(Color.FromArgb(18, 255, 255, 255));
-            b.BorderBrush = rec ? BrushCyan : Freeze(Color.FromArgb(36, 255, 255, 255));
-            b.Foreground = rec ? BrushCyan : BrushWhite;
-            if (rec) b.Content = "Press keys…";
+            LblVoiceMouse.Text = OpalInputBindings.FormatTriggerLabel(_bindings.VoiceMouseTrigger);
+            LblFlowMouse.Text = OpalInputBindings.FormatTriggerLabel(_bindings.FlowMouseTrigger);
+            BadgeFlowHotkey.Text = string.IsNullOrWhiteSpace(_bindings.ToggleFlowHotkey) ? "Ctrl+Shift+D" : _bindings.ToggleFlowHotkey;
+            BtnHkIsland.Content = _bindings.ToggleIslandHotkey;
+            BtnHkVoice.Content = _bindings.ToggleVoiceHotkey;
+            BtnHkFlow.Content = _bindings.ToggleFlowHotkey;
+            BtnHkCursor.Content = _bindings.ToggleCursorHotkey;
+            BtnHkVScreen.Content = _bindings.ToggleVirtualScreenHotkey;
+            ChkObsidianCursor.IsChecked = _hostWindow?.CursorOverlay?.Settings.Enabled ?? OpalCursorSettings.Load().Enabled;
+            BadgeArchText.Text = OpalSecurity.GetArchitectureLabel();
+
+            foreach (var b in new[] { BtnHkIsland, BtnHkVoice, BtnHkFlow, BtnHkCursor, BtnHkVScreen })
+            {
+                bool rec = _recordingHotkeyTag is not null && string.Equals(b.Tag?.ToString(), _recordingHotkeyTag, StringComparison.Ordinal);
+                b.Background = rec ? Freeze(Color.FromArgb(42, 56, 189, 248)) : Freeze(Color.FromArgb(18, 255, 255, 255));
+                b.BorderBrush = rec ? BrushCyan : Freeze(Color.FromArgb(36, 255, 255, 255));
+                b.Foreground = rec ? BrushCyan : BrushWhite;
+                if (rec) b.Content = "Press keys…";
+            }
+        }
+        finally
+        {
+            _loading = prevLoading;
+        }
+    }
+
+    private void ResetDetectButtons()
+    {
+        BtnDetectVoiceMouse.Content = "Detect Button";
+        BtnDetectFlowMouse.Content = "Detect Button";
+    }
+
+    private void CancelHotkeyRecording(string? statusNote = null)
+    {
+        bool wasRecording = _recordingHotkeyTag is not null;
+        _recordingHotkeyTag = null;
+        if (_hotkeysPaused)
+        {
+            _hotkeysPaused = false;
+            _hostWindow?.ResumeGlobalHotkeys();
+        }
+        if (wasRecording && IsLoaded)
+        {
+            RefreshControlsUi();
+            if (!string.IsNullOrWhiteSpace(statusNote))
+                FooterStatusText.Text = statusNote;
         }
     }
 
     private void PersistBindings(string note)
     {
+        if (_hotkeysPaused)
+        {
+            _hotkeysPaused = false;
+            _hostWindow?.ResumeGlobalHotkeys();
+        }
+
+        IReadOnlyList<string>? failed = null;
         if (_hostWindow is not null)
-            _hostWindow.ApplyInputBindings(_bindings);
+            failed = _hostWindow.ApplyInputBindings(_bindings);
         else
             _bindings.Save();
+
+        _flowService?.SetHotkeyLabel(_bindings.ToggleFlowHotkey);
         RefreshControlsUi();
-        FooterStatusText.Text = note;
+
+        if (failed is not null && failed.Count > 0)
+        {
+            FooterStatusText.Text = $"Saved, but Windows couldn't register: {string.Join(", ", failed)} (already in use)";
+        }
+        else
+        {
+            FooterStatusText.Text = note;
+        }
     }
 
     private void OnDetectVoiceMouseClick(object sender, RoutedEventArgs e)
     {
+        CancelHotkeyRecording();
         var hook = _hostWindow?.InputMouseHook;
         if (hook is null) { FooterStatusText.Text = "Launch live Opal to auto-detect mouse buttons."; return; }
+
+        hook.CancelCapture();
+        ResetDetectButtons();
         BtnDetectVoiceMouse.Content = "Press mouse btn…";
         FooterStatusText.Text = "Press ANY side/middle mouse button (or software-mapped key) · Esc to cancel";
-        hook.BeginCapture(token =>
-        {
-            _bindings.VoiceMouseTrigger = token;
-            BtnDetectVoiceMouse.Content = "Detect Button";
-            PersistBindings($"Voice trigger bound to {OpalInputBindings.FormatTriggerLabel(token)} ✓");
-        });
+
+        hook.BeginCapture(
+            onCaptured: token =>
+            {
+                if (!IsLoaded) return;
+                ResetDetectButtons();
+                string note = $"Voice trigger bound to {OpalInputBindings.FormatTriggerLabel(token)} ✓";
+                if (!string.Equals(token, "None", StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(_bindings.FlowMouseTrigger, token, StringComparison.OrdinalIgnoreCase))
+                {
+                    _bindings.FlowMouseTrigger = "None";
+                    note = $"Voice trigger bound to {OpalInputBindings.FormatTriggerLabel(token)} (cleared duplicate Flow trigger) ✓";
+                }
+                _bindings.VoiceMouseTrigger = token;
+                PersistBindings(note);
+            },
+            onCancelled: () =>
+            {
+                if (!IsLoaded) return;
+                ResetDetectButtons();
+                FooterStatusText.Text = "Mouse button detection cancelled";
+            });
     }
 
     private void OnDisableVoiceMouseClick(object sender, RoutedEventArgs e)
     {
         _hostWindow?.InputMouseHook?.CancelCapture();
-        BtnDetectVoiceMouse.Content = "Detect Button";
+        ResetDetectButtons();
         _bindings.VoiceMouseTrigger = "None";
         PersistBindings("Voice mouse trigger disabled ✓");
     }
 
     private void OnDetectFlowMouseClick(object sender, RoutedEventArgs e)
     {
+        CancelHotkeyRecording();
         var hook = _hostWindow?.InputMouseHook;
         if (hook is null) { FooterStatusText.Text = "Launch live Opal to auto-detect mouse buttons."; return; }
+
+        hook.CancelCapture();
+        ResetDetectButtons();
         BtnDetectFlowMouse.Content = "Press mouse btn…";
         FooterStatusText.Text = "Press ANY side/middle mouse button (or software-mapped key) · Esc to cancel";
-        hook.BeginCapture(token =>
-        {
-            _bindings.FlowMouseTrigger = token;
-            BtnDetectFlowMouse.Content = "Detect Button";
-            PersistBindings($"Flow trigger bound to {OpalInputBindings.FormatTriggerLabel(token)} ✓");
-        });
+
+        hook.BeginCapture(
+            onCaptured: token =>
+            {
+                if (!IsLoaded) return;
+                ResetDetectButtons();
+                string note = $"Flow trigger bound to {OpalInputBindings.FormatTriggerLabel(token)} ✓";
+                if (!string.Equals(token, "None", StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(_bindings.VoiceMouseTrigger, token, StringComparison.OrdinalIgnoreCase))
+                {
+                    _bindings.VoiceMouseTrigger = "None";
+                    note = $"Flow trigger bound to {OpalInputBindings.FormatTriggerLabel(token)} (cleared duplicate Voice trigger) ✓";
+                }
+                _bindings.FlowMouseTrigger = token;
+                PersistBindings(note);
+            },
+            onCancelled: () =>
+            {
+                if (!IsLoaded) return;
+                ResetDetectButtons();
+                FooterStatusText.Text = "Mouse button detection cancelled";
+            });
     }
 
     private void OnDisableFlowMouseClick(object sender, RoutedEventArgs e)
     {
         _hostWindow?.InputMouseHook?.CancelCapture();
-        BtnDetectFlowMouse.Content = "Detect Button";
+        ResetDetectButtons();
         _bindings.FlowMouseTrigger = "None";
         PersistBindings("Flow mouse trigger disabled ✓");
     }
@@ -185,10 +358,44 @@ public partial class FlowSettingsWindow : Window
     {
         if (sender is Button b && b.Tag is string tag)
         {
+            _hostWindow?.InputMouseHook?.CancelCapture();
+            ResetDetectButtons();
+
             _recordingHotkeyTag = tag;
+            if (!_hotkeysPaused)
+            {
+                _hotkeysPaused = true;
+                _hostWindow?.PauseGlobalHotkeys();
+            }
             RefreshControlsUi();
             FooterStatusText.Text = "Press your desired key combo (e.g. Ctrl+Alt+Space) · Esc to cancel";
         }
+    }
+
+    private void OnWindowPreviewGotKeyboardFocus(object sender, KeyboardFocusChangedEventArgs e)
+    {
+        if (_recordingHotkeyTag is not null && (e.NewFocus is TextBoxBase || e.NewFocus is PasswordBox))
+        {
+            CancelHotkeyRecording("Shortcut recording cancelled");
+        }
+    }
+
+    private string? FindDuplicateHotkeyOwner(string chord, string excludeTag)
+    {
+        (string tag, string label, string val)[] entries =
+        {
+            ("Island", "Show / Hide Island", _bindings.ToggleIslandHotkey),
+            ("Voice", "Toggle Opal Voice", _bindings.ToggleVoiceHotkey),
+            ("Flow", "Toggle Flow Dictation", _bindings.ToggleFlowHotkey),
+            ("Cursor", "Toggle Obsidian Cursor", _bindings.ToggleCursorHotkey),
+            ("VScreen", "Toggle Virtual Screen", _bindings.ToggleVirtualScreenHotkey)
+        };
+        foreach (var (tag, label, val) in entries)
+        {
+            if (string.Equals(tag, excludeTag, StringComparison.Ordinal)) continue;
+            if (string.Equals(val, chord, StringComparison.OrdinalIgnoreCase)) return label;
+        }
+        return null;
     }
 
     private void OnWindowPreviewKeyDown(object sender, KeyEventArgs e)
@@ -197,14 +404,28 @@ public partial class FlowSettingsWindow : Window
         Key key = e.Key == Key.System ? e.SystemKey : e.Key;
         if (key == Key.Escape)
         {
-            _recordingHotkeyTag = null;
-            RefreshControlsUi();
-            FooterStatusText.Text = "Shortcut recording cancelled";
+            CancelHotkeyRecording("Shortcut recording cancelled");
             e.Handled = true;
             return;
         }
+
         string chord = OpalInputBindings.FormatKeyChord(Keyboard.Modifiers, key);
         if (string.IsNullOrEmpty(chord)) return;
+
+        if (!OpalInputBindings.TryParseHotkey(chord, out _, out _))
+        {
+            FooterStatusText.Text = $"'{chord}' needs a modifier (Ctrl/Alt/Win) and cannot use reserved keys";
+            e.Handled = true;
+            return;
+        }
+
+        string? dupOwner = FindDuplicateHotkeyOwner(chord, _recordingHotkeyTag);
+        if (dupOwner is not null)
+        {
+            FooterStatusText.Text = $"'{chord}' is already assigned to {dupOwner} — choose a different shortcut";
+            e.Handled = true;
+            return;
+        }
 
         switch (_recordingHotkeyTag)
         {
@@ -221,10 +442,9 @@ public partial class FlowSettingsWindow : Window
 
     private void OnResetBindingsClick(object sender, RoutedEventArgs e)
     {
-        _recordingHotkeyTag = null;
+        CancelHotkeyRecording();
         _hostWindow?.InputMouseHook?.CancelCapture();
-        BtnDetectVoiceMouse.Content = "Detect Button";
-        BtnDetectFlowMouse.Content = "Detect Button";
+        ResetDetectButtons();
         _bindings = new OpalInputBindings();
         PersistBindings("Mouse buttons & shortcuts reset to defaults ✓");
     }
@@ -247,14 +467,26 @@ public partial class FlowSettingsWindow : Window
     private void PersistNow(string? statusNote = null)
     {
         if (_loading) return;
-        _settings.Save();
-        _flowService?.UpdateSettings(_settings);
-        if (!string.IsNullOrWhiteSpace(statusNote))
-            FooterStatusText.Text = statusNote;
+        try
+        {
+            // Single persistence path: FlowDictationService.UpdateSettings already calls Save()
+            if (_flowService is not null)
+                _flowService.UpdateSettings(_settings);
+            else
+                _settings.Save();
+
+            if (!string.IsNullOrWhiteSpace(statusNote))
+                FooterStatusText.Text = statusNote;
+        }
+        catch (Exception ex)
+        {
+            FooterStatusText.Text = $"Could not save settings: {ex.Message}";
+        }
     }
 
     private void SwitchTab(string tab)
     {
+        CancelHotkeyRecording();
         _activeTab = tab;
         PanelGeneral.Visibility = tab == "General" ? Visibility.Visible : Visibility.Collapsed;
         PanelDictionary.Visibility = tab == "Dictionary" ? Visibility.Visible : Visibility.Collapsed;
@@ -363,6 +595,7 @@ public partial class FlowSettingsWindow : Window
                 Text = "No auto-replace rules yet. Add tricky words that ASR frequently mishears.",
                 Foreground = Freeze(Color.FromRgb(110, 110, 115)),
                 FontSize = 11.5,
+                TextWrapping = TextWrapping.Wrap,
                 Margin = new Thickness(2, 4, 0, 0)
             });
             return;
@@ -480,6 +713,7 @@ public partial class FlowSettingsWindow : Window
                 Text = "Your recent dictations and voice edits will appear here for 1-click re-copying.",
                 Foreground = Freeze(Color.FromRgb(110, 110, 115)),
                 FontSize = 12,
+                TextWrapping = TextWrapping.Wrap,
                 Margin = new Thickness(6, 12, 0, 0)
             });
             return;
@@ -591,7 +825,8 @@ public partial class FlowSettingsWindow : Window
 
     private void OnTitleBarDrag(object sender, MouseButtonEventArgs e)
     {
-        if (e.LeftButton == MouseButtonState.Pressed) DragMove();
+        if (e.LeftButton == MouseButtonState.Pressed)
+            try { DragMove(); } catch { }
     }
 
     private void OnCloseClick(object sender, RoutedEventArgs e) => Close();
@@ -629,16 +864,80 @@ public partial class FlowSettingsWindow : Window
         if (_loading) return;
         if (CmbProvider.SelectedItem is ComboBoxItem ci && ci.Tag is string prov)
             _settings.Provider = prov;
+        if (CmbWhisperModel.SelectedItem is ComboBoxItem wm && wm.Tag is string model)
+            _settings.LocalWhisperModel = model;
         if (CmbMic.SelectedItem is FlowMicDevice mic)
+        {
             _settings.MicDeviceId = mic.DeviceId;
+            _settings.MicDeviceName = mic.DeviceId == -1 ? "" : mic.Name;
+        }
         PersistNow("Engine / microphone updated ✓");
     }
 
-    private void OnGroqKeyChanged(object sender, TextChangedEventArgs e)
+    private void OnGroqPasswordChanged(object sender, RoutedEventArgs e)
     {
-        if (_loading) return;
-        _settings.GroqApiKey = TxtGroqKey.Text.Trim();
-        PersistNow("Groq key saved locally ✓");
+        if (_loading || _syncingGroqInputs) return;
+        string val = PwdGroqKey.Password;
+        GroqKeyPlaceholder.Visibility = string.IsNullOrEmpty(val) ? Visibility.Visible : Visibility.Collapsed;
+        _syncingGroqInputs = true;
+        try { TxtGroqKeyReveal.Text = val; }
+        finally { _syncingGroqInputs = false; }
+        ScheduleDebouncedGroqSave(val);
+    }
+
+    private void OnGroqRevealTextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (_loading || _syncingGroqInputs) return;
+        string val = TxtGroqKeyReveal.Text;
+        GroqKeyPlaceholder.Visibility = string.IsNullOrEmpty(val) ? Visibility.Visible : Visibility.Collapsed;
+        _syncingGroqInputs = true;
+        try { PwdGroqKey.Password = val; }
+        finally { _syncingGroqInputs = false; }
+        ScheduleDebouncedGroqSave(val);
+    }
+
+    private void OnToggleGroqKeyVisibilityClick(object sender, RoutedEventArgs e)
+    {
+        _groqRevealed = !_groqRevealed;
+        if (_groqRevealed)
+        {
+            _syncingGroqInputs = true;
+            try { TxtGroqKeyReveal.Text = PwdGroqKey.Password; }
+            finally { _syncingGroqInputs = false; }
+            PwdGroqKey.Visibility = Visibility.Collapsed;
+            TxtGroqKeyReveal.Visibility = Visibility.Visible;
+            BtnToggleGroqKey.Content = "Hide";
+            TxtGroqKeyReveal.Focus();
+            TxtGroqKeyReveal.CaretIndex = TxtGroqKeyReveal.Text.Length;
+        }
+        else
+        {
+            _syncingGroqInputs = true;
+            try { PwdGroqKey.Password = TxtGroqKeyReveal.Text; }
+            finally { _syncingGroqInputs = false; }
+            TxtGroqKeyReveal.Visibility = Visibility.Collapsed;
+            PwdGroqKey.Visibility = Visibility.Visible;
+            BtnToggleGroqKey.Content = "Show";
+            PwdGroqKey.Focus();
+        }
+    }
+
+    private void ScheduleDebouncedGroqSave(string rawVal)
+    {
+        _settings.GroqApiKey = rawVal.Trim();
+        _groqKeyDirty = true;
+        _groqSaveTimer.Stop();
+        _groqSaveTimer.Start();
+    }
+
+    private void OnGroqKeyLostFocus(object sender, RoutedEventArgs e) => FlushPendingGroqKeySave();
+
+    private void FlushPendingGroqKeySave()
+    {
+        _groqSaveTimer.Stop();
+        if (!_groqKeyDirty) return;
+        _groqKeyDirty = false;
+        PersistNow("Groq key encrypted & saved locally (DPAPI) ✓");
     }
 
     private void OnAddWordClick(object sender, RoutedEventArgs e) => AddWordsFromInput();

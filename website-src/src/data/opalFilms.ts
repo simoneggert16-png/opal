@@ -6,6 +6,33 @@ export type OpalAudience =
   | 'Virtual Screen'
   | '$0 & Security';
 
+export type OpalArch = 'x64' | 'ARM64' | 'x86';
+
+const RELEASE_DOWNLOAD_BASE =
+  'https://github.com/simoneggert16-png/opal/releases/latest/download';
+
+export const RELEASES_FALLBACK_URL =
+  'https://github.com/simoneggert16-png/opal/releases/latest';
+
+export function getDownloadUrls(arch: OpalArch): {
+  exeUrl: string;
+  zipUrl: string;
+  exeName: string;
+  zipName: string;
+  releasesUrl: string;
+} {
+  const suffix = arch.toLowerCase();
+  const exeName = `Opal-Setup-${suffix}.exe`;
+  const zipName = `Opal-Windows-${suffix}.zip`;
+  return {
+    exeUrl: `${RELEASE_DOWNLOAD_BASE}/${exeName}`,
+    zipUrl: `${RELEASE_DOWNLOAD_BASE}/${zipName}`,
+    exeName,
+    zipName,
+    releasesUrl: RELEASES_FALLBACK_URL,
+  };
+}
+
 export interface OpalInteractiveDemo {
   id: string;
   num: string;
@@ -20,11 +47,9 @@ export interface OpalInteractiveDemo {
   promptDurationMs: number;
   islandActionLabel: string;
   image: string;
+  hasBakedIsland?: boolean;
   summary: string;
   whyNonObvious: string;
-  cursorStart: { x: number; y: number };
-  cursorEnd: { x: number; y: number };
-  cursorTag: string;
   spotlight?: { x: number; y: number; w: number; h: number; label: string };
   steps: string[];
 }
@@ -39,37 +64,15 @@ export interface OpalApplicationCard {
   modeBadge: string;
   timeSaved: string;
   image: string;
+  isPortrait?: boolean;
   desc: string;
-}
-
-export interface OpalFilmItem {
-  num: string;
-  id: string;
-  title: string;
-  shortLabel: string;
-  audience: OpalAudience;
-  metric: string;
-  timeSaved: string;
-  file: string;
-  poster: string;
-  spokenPrompt: string;
-  promptAudio: string;
-  summary: string;
-  whyNonObvious: string;
-}
-
-export function resolveVideoSrc(filename: string): string {
-  if (filename.startsWith('/')) return filename;
-  if (typeof window !== 'undefined' && window.location.hostname === 'localhost') {
-    return `/videos/${filename}`;
-  }
-  return `https://github.com/simoneggert16-png/opal/releases/download/v1.3.0/${filename}`;
 }
 
 /**
  * 6 Flagship Film-Grade Interactive Windows 11 Demos.
- * Every single demo plays the SPOKEN USER PROMPT FIRST inside the real monochrome Opal Dynamic Island
- * (with studio Charon audio), and ONLY AFTER the spoken prompt completes does the real Windows 11 action run.
+ * Every single demo plays the SPOKEN USER PROMPT FIRST inside the monochrome Opal stage
+ * (with ffprobe-verified Charon studio audio durations), and ONLY AFTER the spoken prompt
+ * finishes does the real Windows 11 action reveal.
  */
 export const OPAL_INTERACTIVE_DEMOS: OpalInteractiveDemo[] = [
   {
@@ -83,17 +86,15 @@ export const OPAL_INTERACTIVE_DEMOS: OpalInteractiveDemo[] = [
     timeSaved: 'Saves $144/yr vs Wispr Flow',
     spokenPrompt: 'Hey Opal, dictate this follow-up email in clean English and strip out my filler words.',
     promptAudio: '/audio/prompt_whisper.mp3',
-    promptDurationMs: 4200,
+    promptDurationMs: 4710,
     islandActionLabel: 'Flow · Local Whisper (Offline · $0)',
     image: '/opal/v4/v4_03_gmail_dictation.jpg',
+    hasBakedIsland: true,
     summary:
       'Press your configured mouse button or Ctrl+Shift+D in any Windows app. Opal runs local faster-whisper 100% offline, removes filler words, converts Swiss German to crisp High German or English, and types straight at your cursor.',
     whyNonObvious:
       'Zero $12/month subscription, zero audio uploaded when running offline, custom dictionary, voice snippets, and opt-in speech editing over highlighted text.',
-    cursorStart: { x: 34, y: 40 },
-    cursorEnd: { x: 56, y: 55 },
-    cursorTag: 'Flow · Local Whisper',
-    spotlight: { x: 29, y: 34, w: 46, h: 20, label: 'Clean email dictated at cursor · $0 offline' },
+    spotlight: { x: 29, y: 34, w: 46, h: 18, label: 'Clean email dictated at cursor · $0 offline' },
     steps: [
       'Local faster-whisper transcribed speech on-device (0 cloud bytes)',
       'Removed filler words (“äh”, “um”) and matched Email professional tone',
@@ -105,27 +106,25 @@ export const OPAL_INTERACTIVE_DEMOS: OpalInteractiveDemo[] = [
     num: '02',
     shortLabel: '02 Live Spotlight',
     category: 'Live Spotlight',
-    title: 'Highlights exact controls live on screen — zero hallucination',
+    title: 'Highlights exact controls live on screen in any app — zero hallucination',
     apps: 'highlight_on_screen · Opal Spotlight Overlay · Any Windows App',
     metric: '< 2 ms Overlay · Real Tool',
     timeSaved: 'Learn any UI 3× faster',
     spokenPrompt: 'Hey Opal, show me on screen where I can post an update and highlight the exact button.',
     promptAudio: '/audio/prompt_coach.mp3',
-    promptDurationMs: 4100,
-    islandActionLabel: 'Showing: Insert Chart · Opal Spotlight',
+    promptDurationMs: 4490,
+    islandActionLabel: 'Opal · Live App Guide',
     image: '/opal/v4/v4_10_excel_live.jpg',
+    hasBakedIsland: true,
     summary:
-      'Ask “where do I click?” in Excel, Blender, Photoshop, or any browser tab. Opal invokes its native highlight_on_screen tool to draw a pulsing Liquid Glass spotlight box + callout label directly over the real button.',
+      'Ask “where do I click?” in a browser, Excel, Blender, or Photoshop. Opal invokes its native highlight_on_screen tool to draw a pulsing Liquid Glass spotlight frame directly over the exact control — shown here guiding live in Windows 11 Excel.',
     whyNonObvious:
       'Click-through PerMonitorV2 overlay across mixed-DPI screens — never steals focus, and if you say “just do it”, Opal clicks every step for you.',
-    cursorStart: { x: 64, y: 58 },
-    cursorEnd: { x: 42, y: 24 },
-    cursorTag: 'Opal · Live Guide',
-    spotlight: { x: 39, y: 19, w: 12, h: 9, label: 'Click here · Insert Chart' },
+    spotlight: { x: 40, y: 19, w: 17, h: 9, label: 'Live Spotlight · Exact Control Highlighted' },
     steps: [
       'Observed active window via DWM (147 ms · HUD excluded)',
-      'Invoked highlight_on_screen(box_2d) in < 2 ms',
-      'Pulsing monochrome Spotlight Box + Obsidian Cursor locked on target',
+      'Invoked highlight_on_screen(box_2d) in < 2 ms across mixed-DPI monitors',
+      'Pulsing monochrome Spotlight locked onto the exact on-screen control',
     ],
   },
   {
@@ -139,16 +138,14 @@ export const OPAL_INTERACTIVE_DEMOS: OpalInteractiveDemo[] = [
     timeSaved: 'Saves 25 min / claim',
     spokenPrompt: 'Fill out this expense reimbursement from my Zurich receipt and pause right before submit.',
     promptAudio: '/audio/prompt_receipt.mp3',
-    promptDurationMs: 4100,
+    promptDurationMs: 4690,
     islandActionLabel: 'Opal · Filling expense form',
     image: '/opal/v4/v4_04_ledger_receipt.jpg',
+    hasBakedIsland: true,
     summary:
       'Opal reads your local SWISS flight receipt on the left, types passenger name, route, invoice ref, and $340.00 total into Ledger Finance on the right, and stops cleanly before clicking Submit.',
     whyNonObvious:
       'Browser autofill cannot parse attached PDFs or cross-check policy caps. Opal verifies every field visually and guarantees human approval before final submission.',
-    cursorStart: { x: 25, y: 42 },
-    cursorEnd: { x: 68, y: 48 },
-    cursorTag: 'Opal · Typing',
     spotlight: { x: 72, y: 70, w: 10, h: 7, label: 'Paused safely before Submit' },
     steps: [
       'Parsed ZRH → LHR · #INV-4082 · $340.00 from Receipt_Flight_4082.pdf',
@@ -167,16 +164,14 @@ export const OPAL_INTERACTIVE_DEMOS: OpalInteractiveDemo[] = [
     timeSaved: 'Saves 25 min / sheet',
     spokenPrompt: 'Calculate the Q4 net revenue totals in Excel and build a clean revenue chart beside the table.',
     promptAudio: '/audio/prompt_excel.mp3',
-    promptDurationMs: 4600,
+    promptDurationMs: 5520,
     islandActionLabel: 'Opal · Updating Q4_Revenue.xlsx',
     image: '/opal/v4/v4_10_excel_live.jpg',
+    hasBakedIsland: true,
     summary:
       'Whether your Windows Excel is in German or English, Opal enters locale-safe formulas, bolds the Q4 Total row, and generates a clean executive bar chart directly in the worksheet.',
     whyNonObvious:
       'Zero copy-pasting tables into a web chat — Opal edits your live desktop workbook while you watch.',
-    cursorStart: { x: 28, y: 45 },
-    cursorEnd: { x: 55, y: 44 },
-    cursorTag: 'Opal · Formula',
     spotlight: { x: 21, y: 40, w: 28, h: 11, label: 'Q4 Total · $233,600 verified' },
     steps: [
       'Computed October–December row sums and Q4 grand total ($233,600)',
@@ -195,21 +190,19 @@ export const OPAL_INTERACTIVE_DEMOS: OpalInteractiveDemo[] = [
     timeSaved: 'Saves 20 min cleanup',
     spokenPrompt: 'Clean up my messy Downloads folder and move every invoice PDF straight into Finance.',
     promptAudio: '/audio/prompt_explorer.mp3',
-    promptDurationMs: 4400,
+    promptDurationMs: 5000,
     islandActionLabel: 'Opal · Organizing Downloads',
     image: '/opal/v4/v4_05_explorer_sort.jpg',
+    hasBakedIsland: true,
     summary:
-      'Watches real File Explorer rows, groups banners, invoice PDFs, and quarterly Excel budgets into clean folders locally on disk — zero private files ever uploaded.',
+      'Watches real File Explorer rows, groups design banners and routes finance invoice PDFs directly into your Invoices/ folder locally on disk — zero private files ever uploaded.',
     whyNonObvious:
       'Works directly with your real desktop folders and previews every drag-and-drop move with Opal’s compact Obsidian Cursor.',
-    cursorStart: { x: 35, y: 41 },
-    cursorEnd: { x: 30, y: 31 },
-    cursorTag: 'Opal · Moving',
-    spotlight: { x: 24, y: 27, w: 34, h: 12, label: 'Sorted into Design Assets & Invoices' },
+    spotlight: { x: 24, y: 27, w: 34, h: 12, label: 'Sorted into Design Assets/ & Invoices/' },
     steps: [
       'Scanned 7 scattered files in C:\\Users\\...\\Downloads locally',
       'Moved Hero_Launch_Banner.png → Design Assets/',
-      'Grouped Invoice_March_2026.pdf & Receipt_Flight_4082.pdf → Invoices/',
+      'Mapped Finance invoices → Invoices/ (Invoice_March_2026.pdf & Receipt_Flight_4082.pdf)',
     ],
   },
   {
@@ -223,20 +216,18 @@ export const OPAL_INTERACTIVE_DEMOS: OpalInteractiveDemo[] = [
     timeSaved: 'Zero interruptions',
     spokenPrompt: 'Move this background task to your Virtual Screen so I can keep using my mouse and monitor.',
     promptAudio: '/audio/prompt_vscreen.mp3',
-    promptDurationMs: 4400,
+    promptDurationMs: 5050,
     islandActionLabel: 'Virtual Screen Active · Peek / Bring Here',
-    image: '/opal/v4/v4_06_excel_chart.jpg',
+    image: '/opal/v4/v4_04_ledger_receipt.jpg',
+    hasBakedIsland: true,
     summary:
-      'Toggle Virtual Screen inside the Expanded Dynamic Island. Opal executes background workflows at 10× batch speed on its own isolated Win32 desktop while your monitor and mouse stay 100% yours.',
+      'Toggle Virtual Screen inside the Expanded Dynamic Island. Opal executes background workflows like Ledger expense forms at 10× batch speed on its own isolated Win32 desktop while your monitor and mouse stay 100% yours.',
     whyNonObvious:
       'Click Peek anytime for a live preview window, or click Bring Here to pull the window back onto your active screen instantaneously.',
-    cursorStart: { x: 48, y: 48 },
-    cursorEnd: { x: 51, y: 48 },
-    cursorTag: 'Opal · Virtual Screen',
-    spotlight: { x: 38, y: 45, w: 24, h: 7, label: 'Virtual Screen · Peek · Bring Here' },
+    spotlight: { x: 39, y: 31, w: 43, h: 46, label: 'Virtual Screen · Peek · Bring Here' },
     steps: [
       'Spawned isolated OpalVirtualScreen (1920×1080) via CreateDesktopW',
-      'Batched 10× faster desktop_batch actions with zero cursor contention',
+      'Batched 10× faster desktop_batch actions on Ledger with zero cursor contention',
       'Live Peek & instant Bring Here controls always pinned in Dynamic Island',
     ],
   },
@@ -280,6 +271,7 @@ export const OPAL_APPLICATIONS: OpalApplicationCard[] = [
     modeBadge: '23.9 MB RAM · DPAPI',
     timeSaved: 'Works with every mouse',
     image: '/opal/v4/flow_studio_controls.png',
+    isPortrait: true,
     desc: 'Auto-detects any mouse button (even keys remapped by G-Hub, Options+, or Synapse), rebinds all 5 global shortcuts live, encrypts API keys with Windows DPAPI, and opens 0 network ports.',
   },
   {
@@ -316,7 +308,7 @@ export const OPAL_APPLICATIONS: OpalApplicationCard[] = [
     modeBadge: '0 Cloud Uploads',
     timeSaved: '20 min / cleanup',
     image: '/opal/v4/v4_05_explorer_sort.jpg',
-    desc: 'Organizes scattered banners, receipts, and quarterly Excel budgets right inside File Explorer with Opal’s compact Obsidian Cursor showing every move.',
+    desc: 'Organizes scattered banners, receipts, and quarterly Excel budgets right inside File Explorer — routing invoice PDFs cleanly into your Invoices/ finance folder with zero cloud uploads.',
   },
   {
     id: 'app-virtual-screen',
@@ -327,8 +319,8 @@ export const OPAL_APPLICATIONS: OpalApplicationCard[] = [
     promptAudio: '/audio/prompt_vscreen.mp3',
     modeBadge: '0 Cursor Steal',
     timeSaved: 'Parallel multitasking',
-    image: '/opal/v4/v4_06_excel_chart.jpg',
-    desc: 'Run long workflows in the background while your mouse and screen stay 100% yours. Peek Live or click Bring Here right from the Dynamic Island.',
+    image: '/opal/v4/v4_04_ledger_receipt.jpg',
+    desc: 'Run long workflows like Ledger forms in the background while your mouse and screen stay 100% yours. Peek Live or click Bring Here right from the Dynamic Island.',
   },
   {
     id: 'app-agent-hands',
@@ -353,25 +345,5 @@ export const OPAL_APPLICATIONS: OpalApplicationCard[] = [
     timeSaved: '91% less RAM than Electron',
     image: '/opal/v4/v4_11_native_private.jpg',
     desc: 'Zero Electron runtime, zero background telemetry, zero open ports, DPAPI-encrypted secrets, and full multi-architecture compatibility across every Windows PC.',
-  },
-];
-
-export const OPAL_FILMS: OpalFilmItem[] = [
-  {
-    num: '01',
-    id: 'official-v4-film',
-    title: 'Opal Official Launch Film (16:9 · 1080p · Charon + Lyria)',
-    shortLabel: 'Official Launch Film',
-    audience: 'Whisper Flow',
-    metric: '53s · Real Win11',
-    timeSaved: 'Full Walkthrough',
-    file: '/opal/v4/opal_official_film.mp4',
-    poster: '/opal/v4/v4_02_flow_studio.jpg',
-    spokenPrompt: 'Real Liquid Glass, free local Whisper Flow, real Windows 11 apps, and coding agent hands.',
-    promptAudio: '/audio/prompt_whisper.mp3',
-    summary:
-      'Every feature shown 1:1 on real Windows 11: Opal Flow Studio (free Wispr Flow alternative), Chrome Gmail dictation, Ledger Finance receipt auto-fill, File Explorer drag, Excel Q4 chart, and Claude Code / Codex / Antigravity integration.',
-    whyNonObvious:
-      'Captured directly from shipping Opal WPF visuals & real Windows apps — zero mockups, zero subscription paywalls.',
   },
 ];

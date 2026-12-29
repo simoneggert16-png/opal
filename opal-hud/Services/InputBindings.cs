@@ -13,6 +13,34 @@ namespace Opal.Services;
 /// </summary>
 public sealed class OpalInputBindings
 {
+    private static readonly Dictionary<string, Key> KeyAliases = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["-"] = Key.OemMinus,
+        ["Minus"] = Key.OemMinus,
+        ["="] = Key.OemPlus,
+        ["+"] = Key.OemPlus,
+        ["Plus"] = Key.OemPlus,
+        [","] = Key.OemComma,
+        ["."] = Key.OemPeriod,
+        ["/"] = Key.OemQuestion,
+        [";"] = Key.OemSemicolon,
+        ["["] = Key.OemOpenBrackets,
+        ["]"] = Key.OemCloseBrackets,
+        ["`"] = Key.Oem3,
+        ["\\"] = Key.OemPipe,
+        ["'"] = Key.OemQuotes,
+        ["Esc"] = Key.Escape,
+        ["Escape"] = Key.Escape,
+        ["Del"] = Key.Delete,
+        ["Delete"] = Key.Delete,
+        ["Backspace"] = Key.Back,
+        ["PgUp"] = Key.PageUp,
+        ["PgDn"] = Key.PageDown,
+        ["NumpadEnter"] = Key.Return,
+        ["Enter"] = Key.Return,
+        ["Space"] = Key.Space
+    };
+
     /// <summary>Mouse/key trigger for Opal Voice: "XButton1" | "XButton2" | "Middle" | "None" | "Key:&lt;vk&gt;".</summary>
     [JsonPropertyName("voice_mouse_trigger")]
     public string VoiceMouseTrigger { get; set; } = "XButton1";
@@ -85,44 +113,160 @@ public sealed class OpalInputBindings
             uint.TryParse(trigger[4..], out uint vk))
         {
             var wpfKey = KeyInterop.KeyFromVirtualKey((int)vk);
-            return $"Mouse / Key ({wpfKey})";
+            string keyLabel = wpfKey == Key.None ? $"0x{vk:X2}" : wpfKey.ToString();
+            return $"Mouse / Key ({keyLabel})";
         }
         return trigger;
     }
 
-    public static bool TryParseHotkey(string? chord, out uint modifiers, out uint vk)
+    private static bool IsModifierKey(Key key) =>
+        key is Key.None or Key.LeftCtrl or Key.RightCtrl or Key.LeftAlt or Key.RightAlt
+            or Key.LeftShift or Key.RightShift or Key.LWin or Key.RWin or Key.System;
+
+    private static bool IsModifierToken(string token) =>
+        token.Equals("Ctrl", StringComparison.OrdinalIgnoreCase)
+        || token.Equals("Control", StringComparison.OrdinalIgnoreCase)
+        || token.Equals("Alt", StringComparison.OrdinalIgnoreCase)
+        || token.Equals("Shift", StringComparison.OrdinalIgnoreCase)
+        || token.Equals("Win", StringComparison.OrdinalIgnoreCase)
+        || token.Equals("Windows", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsStandaloneHotkeyKey(Key key) =>
+        (key is >= Key.F1 and <= Key.F24 && key != Key.F12)
+        || key is Key.Pause or Key.Scroll
+            or Key.MediaNextTrack or Key.MediaPreviousTrack
+            or Key.MediaStop or Key.MediaPlayPause or Key.SelectMedia;
+
+    private static bool TryParseKeyToken(string token, out Key key)
     {
-        modifiers = NativeMethods.MOD_NOREPEAT;
-        vk = 0;
-        if (string.IsNullOrWhiteSpace(chord) || chord.Equals("None", StringComparison.OrdinalIgnoreCase))
+        key = Key.None;
+        if (string.IsNullOrWhiteSpace(token) || IsModifierToken(token))
             return false;
 
-        string[] parts = chord.Split('+', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        foreach (string p in parts)
+        if (token.Length == 1 && token[0] is >= '0' and <= '9')
         {
-            if (p.Equals("Ctrl", StringComparison.OrdinalIgnoreCase) || p.Equals("Control", StringComparison.OrdinalIgnoreCase))
-                modifiers |= NativeMethods.MOD_CONTROL;
-            else if (p.Equals("Alt", StringComparison.OrdinalIgnoreCase))
-                modifiers |= NativeMethods.MOD_ALT;
-            else if (p.Equals("Shift", StringComparison.OrdinalIgnoreCase))
-                modifiers |= NativeMethods.MOD_SHIFT;
-            else if (p.Equals("Win", StringComparison.OrdinalIgnoreCase))
-                modifiers |= NativeMethods.MOD_WIN;
-            else if (p.Equals("Space", StringComparison.OrdinalIgnoreCase))
-                vk = NativeMethods.VK_SPACE;
-            else if (Enum.TryParse<Key>(p, ignoreCase: true, out var key))
-                vk = (uint)KeyInterop.VirtualKeyFromKey(key);
+            key = Key.D0 + (token[0] - '0');
+            return true;
         }
-        return vk != 0;
+
+        if (KeyAliases.TryGetValue(token, out var aliased))
+        {
+            key = aliased;
+            return true;
+        }
+
+        // Only allow named enum tokens starting with a letter (blocks numeric Enum.TryParse like "1" -> Key.Cancel).
+        if (char.IsLetter(token[0])
+            && Enum.TryParse<Key>(token, ignoreCase: true, out var parsed)
+            && Enum.IsDefined(typeof(Key), parsed)
+            && !IsModifierKey(parsed))
+        {
+            key = parsed;
+            return true;
+        }
+
+        return false;
+    }
+
+    public static bool TryParseHotkey(string? chord, out uint modifiers, out uint vk)
+    {
+        modifiers = 0;
+        vk = 0;
+        if (string.IsNullOrWhiteSpace(chord))
+            return false;
+
+        string s = chord.Trim();
+        if (s.Equals("None", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        // Parse from the right so chords ending in "+" (e.g. "Ctrl++", "Ctrl+Shift++") work cleanly.
+        string modPrefix;
+        string keyToken;
+        if (s.EndsWith("+", StringComparison.Ordinal))
+        {
+            string beforeTrailingPlus = s[..^1].TrimEnd();
+            if (beforeTrailingPlus.Length == 0)
+            {
+                modPrefix = string.Empty;
+                keyToken = "+";
+            }
+            else if (beforeTrailingPlus.EndsWith("+", StringComparison.Ordinal))
+            {
+                modPrefix = beforeTrailingPlus[..^1];
+                keyToken = "+";
+            }
+            else
+            {
+                // Dangling trailing '+' with no key (e.g. "Ctrl+")
+                return false;
+            }
+        }
+        else
+        {
+            int lastPlus = s.LastIndexOf('+');
+            if (lastPlus < 0)
+            {
+                modPrefix = string.Empty;
+                keyToken = s;
+            }
+            else
+            {
+                modPrefix = s[..lastPlus];
+                keyToken = s[(lastPlus + 1)..].Trim();
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(keyToken))
+            return false;
+
+        uint parsedMods = NativeMethods.MOD_NOREPEAT;
+        if (modPrefix.Length > 0)
+        {
+            string[] modParts = modPrefix.Split('+');
+            foreach (string rawPart in modParts)
+            {
+                string p = rawPart.Trim();
+                if (p.Length == 0) return false;
+                if (p.Equals("Ctrl", StringComparison.OrdinalIgnoreCase) || p.Equals("Control", StringComparison.OrdinalIgnoreCase))
+                    parsedMods |= NativeMethods.MOD_CONTROL;
+                else if (p.Equals("Alt", StringComparison.OrdinalIgnoreCase))
+                    parsedMods |= NativeMethods.MOD_ALT;
+                else if (p.Equals("Shift", StringComparison.OrdinalIgnoreCase))
+                    parsedMods |= NativeMethods.MOD_SHIFT;
+                else if (p.Equals("Win", StringComparison.OrdinalIgnoreCase) || p.Equals("Windows", StringComparison.OrdinalIgnoreCase))
+                    parsedMods |= NativeMethods.MOD_WIN;
+                else
+                    // Duplicate non-modifier key (e.g. "Ctrl+A+B") or unrecognized modifier token
+                    return false;
+            }
+        }
+
+        if (!TryParseKeyToken(keyToken, out Key key))
+            return false;
+
+        uint parsedVk = (uint)KeyInterop.VirtualKeyFromKey(key);
+        if (parsedVk == 0 || key == Key.F12 || parsedVk == NativeMethods.VK_F12)
+            return false;
+
+        bool hasPrimaryMod = (parsedMods & (NativeMethods.MOD_CONTROL | NativeMethods.MOD_ALT | NativeMethods.MOD_WIN)) != 0;
+        if (!hasPrimaryMod && !IsStandaloneHotkeyKey(key))
+            return false;
+
+        modifiers = parsedMods;
+        vk = parsedVk;
+        return true;
     }
 
     public static string FormatKeyChord(ModifierKeys mods, Key key)
     {
-        if (key is Key.LeftCtrl or Key.RightCtrl or Key.LeftAlt or Key.RightAlt
-            or Key.LeftShift or Key.RightShift or Key.LWin or Key.RWin or Key.System)
+        if (IsModifierKey(key) || key == Key.F12)
             return string.Empty;
 
-        var parts = new List<string>(4);
+        bool hasPrimaryMod = (mods & (ModifierKeys.Control | ModifierKeys.Alt | ModifierKeys.Windows)) != 0;
+        if (!hasPrimaryMod && !IsStandaloneHotkeyKey(key))
+            return string.Empty;
+
+        var parts = new List<string>(5);
         if (mods.HasFlag(ModifierKeys.Control)) parts.Add("Ctrl");
         if (mods.HasFlag(ModifierKeys.Alt)) parts.Add("Alt");
         if (mods.HasFlag(ModifierKeys.Shift)) parts.Add("Shift");

@@ -5,6 +5,7 @@ use super::*;
 pub(super) struct Pending {
     pub prompt: ReviewPrompt,
     pub update: Update,
+    pub origin_observation: Option<u64>,
     tool_id: Option<String>,
     withdrawn: bool,
 }
@@ -52,6 +53,7 @@ impl Owner {
                 summary: gate::summary(&update),
             },
             update,
+            origin_observation: self.status.observation_id,
             tool_id: reply.command_id.take(),
             withdrawn: false,
         });
@@ -61,7 +63,8 @@ impl Owner {
         self.job = Some(Box::pin(async move {
             let result = async {
                 work.wait(work.desktop.release_all_inputs()).await?;
-                scene.bounds = work.before().await?.bounds;
+                let request = work.capture_request.clone();
+                scene.bounds = work.capture(request).await?.bounds;
                 context.review_target = destination.and_then(|point| {
                     Some(HudTarget {
                         point: point.to_pixel(scene.bounds).ok()?,

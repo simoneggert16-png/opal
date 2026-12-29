@@ -189,13 +189,14 @@ impl Work {
                 .and_then(|o| o.active_window.as_ref())
                 .is_some_and(|w| w.title.to_ascii_lowercase().contains("lichess.org"));
             if is_lichess && delay >= Duration::from_millis(600) {
-                // Smart Lichess turn-watcher: wait 350ms minimum for our drag to register,
+                // Smart Lichess turn-watcher: wait 380ms minimum for our drag to register,
                 // then poll the foreground browser title every 90ms and wake up THE INSTANT
                 // Lichess switches back to "Du bist am Zug" / "Your turn" / "Partie beendet"!
-                let max_wait = delay.max(Duration::from_millis(5500)).min(Duration::from_secs(6));
+                let max_wait = delay.min(Duration::from_secs(6));
                 let until = started_at + max_wait;
                 let min_until = started_at + Duration::from_millis(380);
                 tokio::select! {
+                    biased;
                     _ = self.ctx.cancellation_token.cancelled() => return Err(ModelError::Cancelled.into()),
                     _ = tokio::time::sleep_until(min_until) => {}
                 }
@@ -212,11 +213,16 @@ impl Work {
                                 && (lower.contains("du bist am zug") || lower.contains("your turn")))
                         {
                             // Brief 90ms paint settle so Lichess renders the move notation row cleanly.
-                            tokio::time::sleep(Duration::from_millis(90)).await;
+                            self.wait(async {
+                                tokio::time::sleep(Duration::from_millis(90)).await;
+                                Ok::<_, ModelError>(())
+                            })
+                            .await?;
                             break;
                         }
                     }
                     tokio::select! {
+                        biased;
                         _ = self.ctx.cancellation_token.cancelled() => return Err(ModelError::Cancelled.into()),
                         _ = tokio::time::sleep(Duration::from_millis(90)) => {}
                     }
@@ -326,17 +332,33 @@ impl Work {
                         }));
                     }
                     name @ ("open_url" | "launch_app" | "focus_window") => {
-                        self.wait(native::launch(name, &target)).await?;
+                        let focus_confirmed = self
+                            .wait(native::launch_with_cancel(
+                                name,
+                                &target,
+                                self.ctx.cancellation_token.child_token(),
+                            ))
+                            .await?;
                         if self.ctx.deadline.saturating_duration_since(Instant::now())
                             > Duration::from_secs(45)
                         {
-                            let settle = match name {
-                                "focus_window" => 60,
-                                "launch_app" => 240,
-                                _ => 180,
+                            let settle = if focus_confirmed {
+                                match name {
+                                    "launch_app" => 40,
+                                    _ => 25,
+                                }
+                            } else {
+                                match name {
+                                    "focus_window" => 60,
+                                    "launch_app" => 180,
+                                    _ => 120,
+                                }
                             };
                             tokio::select! {
-                                _ = self.ctx.cancellation_token.cancelled() => {}
+                                biased;
+                                _ = self.ctx.cancellation_token.cancelled() => {
+                                    return Err(ModelError::Cancelled.into());
+                                }
                                 _ = tokio::time::sleep(Duration::from_millis(settle)) => {}
                             }
                         }
@@ -376,6 +398,14 @@ impl Work {
             Update::Ready(Action::Draw { strokes }) => {
                 if strokes.is_empty() {
                     return Err(ControlError::InvalidRequest("Empty drawing".into()));
+                }
+                if strokes
+                    .iter()
+                    .any(|stroke| stroke.is_empty() || !stroke.iter().all(|&p| canvas::point(p)))
+                {
+                    return Err(ControlError::InvalidRequest(
+                        "Invalid drawing stroke".into(),
+                    ));
                 }
                 let mut last_receipt = Receipt {
                     observation_id: id,

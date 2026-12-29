@@ -10,7 +10,10 @@ use std::{
 use windows_sys::{
     Win32::{
         Foundation::{HWND, LPARAM, POINT, RECT},
-        Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFOEXW},
+        Graphics::{
+            Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute},
+            Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFOEXW},
+        },
         UI::{
             HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
             Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON},
@@ -26,11 +29,12 @@ pub(crate) use input::is_own_input;
 
 pub(crate) const PILL_PROPERTY: PCWSTR = w!("DeskDive.Pill");
 // Back-to-back VK_PACKET bursts drop or repeat characters in Win11 Notepad; 5 ms still fails, 10 ms holds, 15 ms adds margin.
-const TEXT_CHAR_GAP: std::time::Duration = std::time::Duration::from_millis(4);
+const TEXT_CHAR_GAP: std::time::Duration = std::time::Duration::from_millis(10);
 
 #[derive(Clone)]
 pub struct Win32Desktop {
     core: Arc<DesktopCore>,
+    caps: Capabilities,
 }
 
 fn backend(error: io::Error) -> DesktopError {
@@ -39,8 +43,9 @@ fn backend(error: io::Error) -> DesktopError {
 
 impl Win32Desktop {
     pub fn new() -> Result<Self, DesktopError> {
-        let desktop = Self {
+        let mut desktop = Self {
             core: Arc::default(),
+            caps: Capabilities::default(),
         };
         desktop.monitors()?;
         // Probe the actual input desktop. A service may have display metrics
@@ -52,6 +57,12 @@ impl Win32Desktop {
             height: 1,
         })
         .map_err(|error| DesktopError::Unavailable(error.to_string()))?;
+        desktop.caps = Capabilities {
+            capture: true,
+            capture_exclusion: probe_exclusion(),
+            input_injection: true,
+            physical_input_monitoring: input::Hooks::install().is_ok(),
+        };
         Ok(desktop)
     }
 }
@@ -60,8 +71,8 @@ fn rect(raw: RECT) -> Rect {
     Rect {
         x: raw.left,
         y: raw.top,
-        width: raw.right.abs_diff(raw.left),
-        height: raw.bottom.abs_diff(raw.top),
+        width: u32::try_from(raw.right.saturating_sub(raw.left)).unwrap_or(0),
+        height: u32::try_from(raw.bottom.saturating_sub(raw.top)).unwrap_or(0),
     }
 }
 
@@ -178,17 +189,29 @@ impl Driver for Win32Desktop {
             if hwnd.is_null() {
                 return Ok(None);
             }
-            let mut title = vec![0; GetWindowTextLengthW(hwnd) as usize + 1];
-            let length = GetWindowTextW(hwnd, title.as_mut_ptr(), title.len() as i32);
-            let mut class = [0; 256];
-            let class_len = GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32);
+            let title_cap = GetWindowTextLengthW(hwnd).max(0).saturating_add(1) as usize;
+            let mut title = vec![0u16; title_cap];
+            let length = (GetWindowTextW(hwnd, title.as_mut_ptr(), title.len() as i32).max(0)
+                as usize)
+                .min(title.len());
+            let mut class = [0u16; 256];
+            let class_len = (GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32).max(0)
+                as usize)
+                .min(class.len());
             let mut bounds = RECT::default();
+            let has_bounds = DwmGetWindowAttribute(
+                hwnd,
+                DWMWA_EXTENDED_FRAME_BOUNDS as u32,
+                (&raw mut bounds).cast(),
+                size_of::<RECT>() as u32,
+            ) >= 0
+                || GetWindowRect(hwnd, &mut bounds) != 0;
             Ok(Some(WindowInfo {
                 id: format!("{hwnd:p}"),
-                title: String::from_utf16_lossy(&title[..length as usize]),
+                title: String::from_utf16_lossy(&title[..length]),
                 app: (class_len > 0)
-                    .then(|| String::from_utf16_lossy(&class[..class_len as usize])),
-                bounds: (GetWindowRect(hwnd, &mut bounds) != 0).then(|| rect(bounds)),
+                    .then(|| String::from_utf16_lossy(&class[..class_len])),
+                bounds: has_bounds.then(|| rect(bounds)),
             }))
         }
     }
@@ -225,12 +248,32 @@ impl Driver for Win32Desktop {
         input::key(key, pressed)
     }
 
+    fn validate_key(&self, key: &str) -> Result<(), DesktopError> {
+        input::validate_key(key)
+    }
+
     async fn type_text(&self, text: &str) -> Result<(), DesktopError> {
-        for (index, ch) in text.chars().enumerate() {
+        let mut chars = text.chars().peekable();
+        let mut index = 0usize;
+        while let Some(ch) = chars.next() {
+            if ch == '\r' && chars.peek() == Some(&'\n') {
+                chars.next();
+            }
             if index > 0 {
                 tokio::time::sleep(TEXT_CHAR_GAP).await;
             }
-            input::type_char(ch)?;
+            index += 1;
+            match ch {
+                '\n' | '\r' => {
+                    input::key("enter", true)?;
+                    input::key("enter", false)?;
+                }
+                '\t' => {
+                    input::key("tab", true)?;
+                    input::key("tab", false)?;
+                }
+                _ => input::type_char(ch)?,
+            }
         }
         Ok(())
     }
@@ -240,12 +283,7 @@ impl Driver for Win32Desktop {
     }
 
     fn caps(&self) -> Capabilities {
-        Capabilities {
-            capture: true,
-            capture_exclusion: probe_exclusion(),
-            input_injection: true,
-            physical_input_monitoring: input::Hooks::install().is_ok(),
-        }
+        self.caps
     }
 
     fn auto_scope_multi_monitor(&self) -> bool {

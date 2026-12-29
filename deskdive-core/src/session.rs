@@ -21,11 +21,36 @@
 
 use std::{
     fmt,
-    io::{self, BufRead, Write},
+    io::{self, BufRead, Read, Write},
+    os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     str::FromStr,
     sync::{Mutex, OnceLock},
+    time::{SystemTime, UNIX_EPOCH},
 };
+
+const O_NOFOLLOW: i32 = {
+    #[cfg(any(target_arch = "aarch64", target_arch = "arm"))]
+    {
+        0o100000
+    }
+    #[cfg(any(target_arch = "x86_64", target_arch = "x86", target_arch = "riscv64"))]
+    {
+        0o400000
+    }
+    #[cfg(not(any(
+        target_arch = "aarch64",
+        target_arch = "arm",
+        target_arch = "x86_64",
+        target_arch = "x86",
+        target_arch = "riscv64"
+    )))]
+    {
+        0
+    }
+};
+
+const MAX_LOCK_READ_BYTES: u64 = 32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Session {
@@ -107,13 +132,49 @@ fn x11_number(display: &str) -> Option<&str> {
     (!number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())).then_some(number)
 }
 
-/// Whether the process named in an X server's lock file is running. Every local
-/// server (Xorg, Xvfb, Xwayland) writes its pid to `/tmp/.X<N>-lock`.
+/// Whether the process named in an X server's lock file is running and not a zombie.
+/// Every local server (Xorg, Xvfb, Xwayland) writes its pid to `/tmp/.X<N>-lock`.
 fn x11_lock_is_live(lock: &Path) -> bool {
-    std::fs::read_to_string(lock)
-        .ok()
-        .and_then(|text| text.trim().parse::<u32>().ok())
-        .is_some_and(|pid| pid > 0 && Path::new(&format!("/proc/{pid}")).exists())
+    let Ok(link_meta) = std::fs::symlink_metadata(lock) else {
+        return false;
+    };
+    if !link_meta.file_type().is_file() {
+        return false;
+    }
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    if O_NOFOLLOW != 0 {
+        opts.custom_flags(O_NOFOLLOW);
+    }
+    let Ok(file) = opts.open(lock) else {
+        return false;
+    };
+    if !file.metadata().is_ok_and(|m| m.file_type().is_file()) {
+        return false;
+    }
+    let mut buf = Vec::with_capacity(MAX_LOCK_READ_BYTES as usize);
+    if file.take(MAX_LOCK_READ_BYTES).read_to_end(&mut buf).is_err() {
+        return false;
+    }
+    let Ok(text) = std::str::from_utf8(&buf) else {
+        return false;
+    };
+    let Some(pid) = text.trim().parse::<u32>().ok().filter(|&pid| pid > 0) else {
+        return false;
+    };
+    proc_pid_is_alive(pid)
+}
+
+fn proc_pid_is_alive(pid: u32) -> bool {
+    let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+        return false;
+    };
+    // /proc/<pid>/stat wraps comm in parentheses (comm itself may contain spaces or ')').
+    // The single-letter process state immediately follows the final ") ".
+    let Some(after_comm) = stat.rsplit_once(") ").map(|(_, rest)| rest) else {
+        return false;
+    };
+    !matches!(after_comm.as_bytes().first(), Some(b'Z' | b'X' | b'x'))
 }
 
 /// Whether an X server answers on `display`, with `tmp` as the directory that
@@ -175,7 +236,7 @@ pub enum Detection {
     Headless,
 }
 
-pub fn detect_with(probe: &impl Probe) -> Detection {
+fn detect_with_x11(probe: &impl Probe) -> (Detection, bool) {
     let declared = probe
         .var("XDG_SESSION_TYPE")
         .and_then(|v| v.parse::<Session>().ok());
@@ -183,8 +244,9 @@ pub fn detect_with(probe: &impl Probe) -> Detection {
     let x11 = probe.var("DISPLAY");
     let wayland_ok = wayland.as_deref().filter(|d| probe.wayland_reachable(d));
     let x11_ok = x11.as_deref().filter(|d| probe.x11_reachable(d));
+    let x11_up = x11_ok.is_some();
 
-    match (wayland_ok, x11_ok) {
+    let detection = match (wayland_ok, x11_ok) {
         (Some(w), None) => Detection::Found {
             session: Session::Wayland,
             evidence: format!("WAYLAND_DISPLAY={w} is reachable"),
@@ -224,7 +286,12 @@ pub fn detect_with(probe: &impl Probe) -> Detection {
                 ),
             },
         },
-    }
+    };
+    (detection, x11_up)
+}
+
+pub fn detect_with(probe: &impl Probe) -> Detection {
+    detect_with_x11(probe).0
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -259,13 +326,9 @@ const XWAYLAND_NOTE: &str = "Wayland desktop, driving its XWayland windows. Nati
 pub(crate) const NO_WAYLAND_BUILD: &str = "this build has no Wayland support. Rebuild with \
     --features wayland, or use --session x11 to drive XWayland windows only";
 
-/// Native Wayland is capture-only, so a Wayland session that also offers
-/// XWayland keeps using X11 unless the user chose Wayland. That is what
-/// DeskDive did before sessions were detected.
-pub fn control_with(
-    probe: &impl Probe,
+fn control_from_xwayland(
     session: Session,
-    how: &How,
+    xwayland: bool,
     wayland_built: bool,
 ) -> Result<Control, String> {
     match session {
@@ -274,12 +337,6 @@ pub fn control_with(
             note: None,
         }),
         Session::Wayland => {
-            // Only a guess is second-guessed. When the user chose Wayland, X11
-            // is never consulted: a hung X server must not stall that choice.
-            let xwayland = matches!(how, How::Detected(_))
-                && probe
-                    .var("DISPLAY")
-                    .is_some_and(|d| probe.x11_reachable(&d));
             if xwayland {
                 Ok(Control {
                     backend: Session::X11,
@@ -295,6 +352,32 @@ pub fn control_with(
             }
         }
     }
+}
+
+/// Native Wayland is capture-only, so a Wayland session that also offers
+/// XWayland keeps using X11 unless the user chose Wayland. That is what
+/// DeskDive did before sessions were detected.
+pub fn control_with(
+    probe: &impl Probe,
+    session: Session,
+    how: &How,
+    wayland_built: bool,
+) -> Result<Control, String> {
+    let xwayland = match (session, how) {
+        (Session::Wayland, How::Detected(evidence)) => {
+            if evidence.ends_with(" is XWayland") {
+                true
+            } else if evidence.ends_with(" is reachable") {
+                false
+            } else {
+                probe
+                    .var("DISPLAY")
+                    .is_some_and(|d| probe.x11_reachable(&d))
+            }
+        }
+        _ => false,
+    };
+    control_from_xwayland(session, xwayland, wayland_built)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -338,6 +421,27 @@ fn ready(probe: &impl Probe, session: Session, how: How, wayland_built: bool) ->
     }
 }
 
+fn ready_detected(
+    session: Session,
+    evidence: String,
+    x11_up: bool,
+    wayland_built: bool,
+) -> Outcome {
+    let how = How::Detected(evidence);
+    match control_from_xwayland(session, session == Session::Wayland && x11_up, wayland_built) {
+        Ok(control) => Outcome::Ready {
+            session,
+            how,
+            control,
+        },
+        Err(reason) => Outcome::Unsupported {
+            session,
+            how,
+            reason,
+        },
+    }
+}
+
 pub fn resolve_with(
     probe: &impl Probe,
     requested: Option<Session>,
@@ -361,9 +465,10 @@ pub fn resolve_with(
             },
         };
     }
-    match detect_with(probe) {
+    let (detection, x11_up) = detect_with_x11(probe);
+    match detection {
         Detection::Found { session, evidence } => {
-            ready(probe, session, How::Detected(evidence), wayland_built)
+            ready_detected(session, evidence, x11_up, wayland_built)
         }
         Detection::Ambiguous { reason, fallback } => match remembered {
             Some(session) => ready(probe, session, How::Remembered, wayland_built),
@@ -424,20 +529,88 @@ pub fn remembered_path() -> Option<PathBuf> {
 }
 
 pub fn remembered() -> Option<Session> {
-    std::fs::read_to_string(remembered_path()?)
-        .ok()?
-        .parse()
-        .ok()
+    let path = remembered_path()?;
+    let meta = std::fs::symlink_metadata(&path).ok()?;
+    if !meta.file_type().is_file() {
+        return None;
+    }
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    if O_NOFOLLOW != 0 {
+        opts.custom_flags(O_NOFOLLOW);
+    }
+    let file = opts.open(&path).ok()?;
+    if !file.metadata().is_ok_and(|m| m.file_type().is_file()) {
+        return None;
+    }
+    let mut buf = Vec::with_capacity(MAX_LOCK_READ_BYTES as usize);
+    file.take(MAX_LOCK_READ_BYTES).read_to_end(&mut buf).ok()?;
+    std::str::from_utf8(&buf).ok()?.parse().ok()
 }
 
 pub fn remember(session: Session) -> io::Result<PathBuf> {
     let path = remembered_path()
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no home directory"))?;
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
+    let dir = path
+        .parent()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid session path"))?;
+    std::fs::create_dir_all(dir)?;
+    let dir_meta = std::fs::symlink_metadata(dir)?;
+    if !dir_meta.file_type().is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "session config directory is not a real directory",
+        ));
     }
-    std::fs::write(&path, format!("{}\n", session.id()))?;
-    Ok(path)
+    let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+    if let Ok(existing) = std::fs::symlink_metadata(&path)
+        && !existing.file_type().is_file()
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "refusing to overwrite non-regular session file",
+        ));
+    }
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let pid = std::process::id();
+    let payload = format!("{}\n", session.id());
+    let mut last_err = None;
+    for attempt in 0u32..16 {
+        let tmp_path = dir.join(format!(".session.tmp.{pid}.{nonce}.{attempt}"));
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true).mode(0o600);
+        if O_NOFOLLOW != 0 {
+            opts.custom_flags(O_NOFOLLOW);
+        }
+        match opts.open(&tmp_path) {
+            Ok(mut file) => {
+                let write_res = (|| -> io::Result<()> {
+                    file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+                    file.write_all(payload.as_bytes())?;
+                    file.sync_all()?;
+                    Ok(())
+                })();
+                drop(file);
+                if let Err(err) = write_res {
+                    let _ = std::fs::remove_file(&tmp_path);
+                    return Err(err);
+                }
+                if let Err(err) = std::fs::rename(&tmp_path, &path) {
+                    let _ = std::fs::remove_file(&tmp_path);
+                    return Err(err);
+                }
+                return Ok(path);
+            }
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+                last_err = Some(err);
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| io::Error::other("could not create temporary session file")))
 }
 
 /// Returns whether there was anything to forget.

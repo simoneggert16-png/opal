@@ -5,19 +5,19 @@
     <UseWPF>true</UseWPF>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <PublishSingleFile>true</PublishSingleFile>
-    <SelfContained>true</SelfContained>
-    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
-    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
-    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <RuntimeIdentifiers>win-x64;win-arm64;win-x86</RuntimeIdentifiers>
+    <PublishSingleFile Condition="'$(RuntimeIdentifier)' != ''">true</PublishSingleFile>
+    <SelfContained Condition="'$(RuntimeIdentifier)' != ''">true</SelfContained>
+    <IncludeNativeLibrariesForSelfExtract Condition="'$(RuntimeIdentifier)' != ''">true</IncludeNativeLibrariesForSelfExtract>
+    <EnableCompressionInSingleFile Condition="'$(RuntimeIdentifier)' != ''">true</EnableCompressionInSingleFile>
     <AssemblyName>Opal-Setup</AssemblyName>
     <Product>Opal Setup for Windows 11</Product>
     <Company>Opal Bridge (opalbridge.ch)</Company>
     <Authors>Simon Eggert &amp; @lymvista (DeskDive Core)</Authors>
     <Copyright>Copyright (c) 2026 Opal Bridge &amp; @lymvista · MIT OR Apache-2.0</Copyright>
-    <Version>1.7.0</Version>
-    <AssemblyVersion>1.7.0.0</AssemblyVersion>
-    <FileVersion>1.7.0.0</FileVersion>
+    <Version>2.0.0</Version>
+    <AssemblyVersion>2.0.0.0</AssemblyVersion>
+    <FileVersion>2.0.0.0</FileVersion>
     <RepositoryUrl>https://github.com/simoneggert16-png/opal</RepositoryUrl>
     <ApplicationIcon Condition="Exists('opal.ico')">opal.ico</ApplicationIcon>
     <Description>Verified Windows 11 Self-Contained Installer for Opal Liquid Glass Dynamic Island &amp; DeskDive Rust Core.</Description>
@@ -25,4 +25,8 @@
   <ItemGroup>
     <EmbeddedResource Include="payload.zip" Condition="Exists('payload.zip')" />
   </ItemGroup>
+  <Target Name="EnsurePayloadZipInRelease" BeforeTargets="BeforeBuild">
+    <Error Condition="'$(Configuration)' == 'Release' and !Exists('payload.zip')"
+           Text="Release build of OpalSetup requires 'payload.zip' in the installer project directory." />
+  </Target>
 </Project>

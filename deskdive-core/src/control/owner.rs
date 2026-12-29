@@ -116,7 +116,15 @@ pub(super) struct Owner {
     last_escape: Option<Instant>,
     takeover_until: Option<Instant>,
     command_grace_until: Option<Instant>,
+    motion_window_start: Option<Instant>,
+    motion_acc: (f64, f64),
     last_vision_refresh: Instant,
+    vision_refresh: Option<BoxFuture<'static, Result<Observation, DesktopError>>>,
+    mic_retry_at: Option<Instant>,
+    no_overlay: bool,
+    recent_typed_text: String,
+    recent_typed_at: Option<Instant>,
+    recent_typed_window: Option<String>,
     muted: bool,
     repeats: gate::RepeatGuard,
     pending: Option<Pending>,
@@ -165,7 +173,15 @@ impl Owner {
             last_escape: None,
             takeover_until: None,
             command_grace_until: None,
+            motion_window_start: None,
+            motion_acc: (0.0, 0.0),
             last_vision_refresh: Instant::now(),
+            vision_refresh: None,
+            mic_retry_at: None,
+            no_overlay: std::env::var("DESKDIVE_NO_OVERLAY").ok().as_deref() == Some("1"),
+            recent_typed_text: String::new(),
+            recent_typed_at: None,
+            recent_typed_window: None,
             muted: false,
             repeats: gate::RepeatGuard::default(),
             pending: None,
@@ -198,6 +214,8 @@ impl Owner {
             if state != self.status.state {
                 let prev = state;
                 state = self.status.state;
+                self.motion_window_start = None;
+                self.motion_acc = (0.0, 0.0);
                 if self.config.deadband_px >= 32.0 {
                     crate::session_log::record(
                         "session_state_change",
@@ -213,7 +231,7 @@ impl Owner {
                 .pending
                 .as_ref()
                 .map(|review| review.prompt.deadline)
-                .or_else(|| self.dialogue.as_ref().map(|brain| brain.deadline));
+                .or_else(|| self.dialogue.as_ref().and_then(|brain| brain.deadline));
             let backlogged = self.dialogue.as_ref().and_then(Dialogue::backlogged);
             let has_pending = self.pending.is_some();
             let can_request = self.job.is_none();
@@ -221,22 +239,45 @@ impl Owner {
                 || self.job.is_some()
                 || self.playback.is_some()
                 || (self.speech.is_some() && !has_pending);
+            let mic_retry = self
+                .mic_retry_at
+                .filter(|_| {
+                    self.speech.is_none()
+                        && !self.muted
+                        && self.status.state != Terminated
+                        && self.is_headless_voice()
+                });
+            let can_vision_refresh = self.vision_refresh.is_none()
+                && self.is_headless_voice()
+                && crate::models::brain::live_media::is_live_screen()
+                && self.dialogue.is_some()
+                && self.job.is_none()
+                && self.active_command.is_none()
+                && self.pending.is_none()
+                && !crate::models::brain::live_media::is_desktop_task_active()
+                && self.desktop.capabilities().capture;
             tokio::select! {
                 biased;
                 _ = async { tokio::time::sleep_until(deadline.unwrap()).await }, if deadline.is_some() => {
-                    self.pause_with_error(if has_pending {
-                        "Confirmation expired. The action was cancelled.".into()
+                    if has_pending {
+                        self.pause_with_error("Confirmation expired. The action was cancelled.").await;
                     } else {
-                        ModelError::DeadlineExceeded.to_string()
-                    }).await;
+                        self.recover_headless_or_pause(ModelError::DeadlineExceeded, false).await;
+                    }
                 }
                 Some(input) = inputs.next() => match input {
                     Ok(event) => self.input(event).await,
-                    Err(_) => { let _ = self.interrupt(Terminated).await; }
+                    Err(error) => {
+                        self.report_error(error);
+                        let _ = self.interrupt(Terminated).await;
+                    }
                 },
                 Some(event) = hud.next() => match event {
                     Ok(event) => self.overlay_event(event).await,
-                    Err(_) => { let _ = self.interrupt(Terminated).await; }
+                    Err(error) => {
+                        self.report_error(error);
+                        let _ = self.interrupt(Terminated).await;
+                    }
                 },
                 control = controls.recv() => match control {
                     Some(control) => self.control(control).await,
@@ -253,7 +294,7 @@ impl Owner {
                     TurnWork::Playback(result) => {
                         self.playback = None;
                         if let Err(error) = result {
-                            self.pause_with_error(error).await;
+                            self.recover_headless_or_pause(error, false).await;
                         } else {
                             self.start_playback();
                         }
@@ -264,7 +305,11 @@ impl Owner {
                         self.active_command = None;
                         self.active_command_is_passive = false;
                         self.review_observation = match completion {
-                            Completion::Rechecked(..) => self.status.observation_id,
+                            Completion::Rechecked(..) => self
+                                .pending
+                                .as_ref()
+                                .and_then(|p| p.origin_observation)
+                                .or(self.status.observation_id),
                             _ => None,
                         };
                         self.last = work.last;
@@ -294,6 +339,7 @@ impl Owner {
                             let _ = reply.send(Err(ControlError::Blocked(self.status.state)));
                             continue;
                         }
+                        self.vision_refresh = None;
                         let mut work = self.work();
                         self.job = Some(Box::pin(async move {
                             let result = work.capture(request).await;
@@ -302,25 +348,39 @@ impl Owner {
                     }
                     None => break,
                 },
+                _ = async { tokio::time::sleep_until(mic_retry.unwrap()).await }, if mic_retry.is_some() => {
+                    self.mic_retry_at = None;
+                    self.listen();
+                    let _ = self.present().await;
+                }
                 _ = tokio::time::sleep(Duration::from_millis(50)), if draining_audio => {}
-                // Keep Gemini Live's visual context continuously fresh (~950 ms) so newly opened
-                // or switched apps (like Roblox in the taskbar) are visible immediately!
-                _ = tokio::time::sleep_until(self.last_vision_refresh + Duration::from_millis(950)),
-                    if self.is_headless_voice()
-                        && self.dialogue.is_some()
+                // Non-blocking passive Live Screen preview refresh completion.
+                result = async { self.vision_refresh.as_mut().unwrap().await },
+                    if self.vision_refresh.is_some() => {
+                    self.vision_refresh = None;
+                    self.last_vision_refresh = Instant::now();
+                    if let Ok(observation) = result
                         && self.job.is_none()
                         && self.active_command.is_none()
                         && self.pending.is_none()
+                        && crate::models::brain::live_media::is_live_screen()
                         && !crate::models::brain::live_media::is_desktop_task_active()
-                        && self.desktop.capabilities().capture => {
-                    self.last_vision_refresh = Instant::now();
-                    if let Ok(observation) = self.desktop.observe(self.capture_request.clone()).await {
-                        self.status.observation_id = Some(observation.observation_id);
-                        self.last = Some(observation.clone());
-                        if let Some(brain) = &mut self.dialogue {
-                            brain.push_live_observation(observation, self.status.scene_revision);
-                        }
+                        && let Some(brain) = &mut self.dialogue
+                    {
+                        // Never overwrite self.status.observation_id from passive preview refreshes
+                        // so in-flight tool calls never receive spurious StaleObservation NACKs.
+                        brain.push_live_observation(observation, self.status.scene_revision);
                     }
+                }
+                // Only run 950 ms passive vision refresh when Live Screen is explicitly enabled.
+                _ = tokio::time::sleep_until(self.last_vision_refresh + Duration::from_millis(950)),
+                    if can_vision_refresh => {
+                    self.last_vision_refresh = Instant::now();
+                    let desktop = self.desktop.clone();
+                    let request = self.capture_request.clone();
+                    self.vision_refresh = Some(Box::pin(async move {
+                        desktop.observe(request).await
+                    }));
                 }
             }
         }
@@ -371,6 +431,7 @@ impl Owner {
             Control::SetMuted(muted, reply) => {
                 self.muted = muted;
                 if muted {
+                    self.mic_retry_at = None;
                     self.partial(String::new());
                     self.speech = None;
                     if self.status.state == Listening {
@@ -380,7 +441,7 @@ impl Owner {
                 } else {
                     if self.status.state == Paused {
                         let _ = self.resume().await;
-                    } else if self.speech.is_none() {
+                    } else if matches!(self.status.state, Ready | Listening) && self.speech.is_none() {
                         self.listen();
                         let _ = self.present().await;
                     }
@@ -445,6 +506,16 @@ impl Owner {
         let running = self.status.state == Running
             || (self.status.state == Listening
                 && self.takeover_until.is_some_and(|until| event.at <= until));
+        let active_mutating =
+            self.job.is_some() || self.active_command.is_some() || self.dialogue.is_some();
+        let passive_relaxed = relaxed_desktop_mode
+            && self.status.state != Reviewing
+            && (!active_mutating || self.active_command_is_passive);
+        // Restrict launch grace strictly to motion noise — never drop physical clicks or key presses.
+        let in_motion_grace = relaxed_desktop_mode
+            && self
+                .command_grace_until
+                .is_some_and(|until| event.at <= until);
         let takeover = match event.kind {
             InputKind::Key {
                 ref key,
@@ -452,6 +523,8 @@ impl Owner {
             }
                 if key.eq_ignore_ascii_case("Escape") || key.eq_ignore_ascii_case("Esc") =>
             {
+                self.motion_window_start = None;
+                self.motion_acc = (0.0, 0.0);
                 if self
                     .last_escape
                     .replace(event.at)
@@ -464,25 +537,54 @@ impl Owner {
                 }
                 self.status.state == Reviewing
             }
-            _ if relaxed_desktop_mode
-                && self.status.state != Reviewing
-                && (self.active_command.is_none()
-                    || self.active_command_is_passive
-                    || self
-                        .command_grace_until
-                        .is_some_and(|until| event.at <= until)) =>
-            {
-                false
-            }
-            InputKind::Key { pressed, .. } => pressed,
             // While reviewing, the user owns the pointer and must reach the Pill.
-            InputKind::Motion { dx, dy } => running && dx.hypot(dy) > self.config.deadband_px,
+            InputKind::Motion { dx, dy } => {
+                if !running || passive_relaxed || in_motion_grace {
+                    self.motion_window_start = None;
+                    self.motion_acc = (0.0, 0.0);
+                    false
+                } else {
+                    let expired = self.motion_window_start.is_none_or(|start| {
+                        event
+                            .at
+                            .checked_duration_since(start)
+                            .is_none_or(|elapsed| elapsed > Duration::from_millis(220))
+                    });
+                    if expired {
+                        self.motion_window_start = Some(event.at);
+                        self.motion_acc = (dx, dy);
+                    } else {
+                        self.motion_acc.0 += dx;
+                        self.motion_acc.1 += dy;
+                    }
+                    if self.motion_acc.0.hypot(self.motion_acc.1) > self.config.deadband_px {
+                        self.motion_window_start = None;
+                        self.motion_acc = (0.0, 0.0);
+                        true
+                    } else {
+                        false
+                    }
+                }
+            }
+            InputKind::Key { pressed, .. } => {
+                self.motion_window_start = None;
+                self.motion_acc = (0.0, 0.0);
+                !passive_relaxed && pressed
+            }
             InputKind::Button {
                 pressed,
                 on_overlay,
                 ..
-            } => pressed && !on_overlay,
-            InputKind::Scroll { delta } => delta != 0,
+            } => {
+                self.motion_window_start = None;
+                self.motion_acc = (0.0, 0.0);
+                !passive_relaxed && pressed && !on_overlay
+            }
+            InputKind::Scroll { delta } => {
+                self.motion_window_start = None;
+                self.motion_acc = (0.0, 0.0);
+                !passive_relaxed && delta != 0
+            }
         };
         if takeover && (running || self.status.state == Reviewing) {
             if self.is_headless_voice() && self.status.state != Reviewing {
@@ -525,8 +627,61 @@ impl Owner {
     }
 
     pub(super) fn is_headless_voice(&self) -> bool {
-        self.models.capabilities.brain_audio_input
-            && std::env::var("DESKDIVE_NO_OVERLAY").ok().as_deref() == Some("1")
+        self.models.capabilities.brain_audio_input && self.no_overlay
+    }
+
+    pub(super) async fn recover_headless_or_pause(
+        &mut self,
+        error: impl std::fmt::Display,
+        prewarm: bool,
+    ) {
+        if self.is_headless_voice() {
+            self.report_error(error);
+            let microphone = self.speech.take();
+            if self.interrupt(Listening).await.is_ok() {
+                self.speech = microphone;
+                if self.speech.is_none() {
+                    self.listen_with_prewarm(prewarm);
+                } else if prewarm && self.dialogue.is_none() && self.job.is_none() {
+                    self.prepare_brain(BrainInput::Audio(Vec::new()), None);
+                }
+            }
+        } else {
+            self.pause_with_error(error).await;
+        }
+    }
+
+    fn current_window_key(&self) -> Option<String> {
+        self.last
+            .as_ref()
+            .and_then(|o| o.active_window.as_ref())
+            .map(|w| format!("{}|{}", w.id, w.title))
+    }
+
+    fn refresh_recent_typed_window(&mut self, cur_win: &Option<String>) {
+        let now = Instant::now();
+        let expired = self
+            .recent_typed_at
+            .is_some_and(|at| now.saturating_duration_since(at) > Duration::from_secs(5));
+        if expired || self.recent_typed_window != *cur_win {
+            self.recent_typed_text.clear();
+            self.recent_typed_at = None;
+            self.recent_typed_window = cur_win.clone();
+        }
+    }
+
+    fn record_recent_typed(&mut self, text: &str, cur_win: Option<String>) {
+        self.refresh_recent_typed_window(&cur_win);
+        self.recent_typed_text.push_str(text);
+        let count = self.recent_typed_text.chars().count();
+        if count > 256 {
+            let drop_chars = count - 256;
+            if let Some((byte_idx, _)) = self.recent_typed_text.char_indices().nth(drop_chars) {
+                self.recent_typed_text.drain(..byte_idx);
+            }
+        }
+        self.recent_typed_at = Some(Instant::now());
+        self.recent_typed_window = cur_win;
     }
 
     async fn begin_edit(&mut self) -> Result<(), ControlError> {
@@ -560,6 +715,12 @@ impl Owner {
         self.audio_queue.clear();
         self.takeover_until = None;
         self.command_grace_until = None;
+        self.motion_window_start = None;
+        self.motion_acc = (0.0, 0.0);
+        self.vision_refresh = None;
+        self.recent_typed_text.clear();
+        self.recent_typed_at = None;
+        self.recent_typed_window = None;
         self.token.cancel();
         self.dialogue = None;
         self.speech = None;
@@ -705,7 +866,7 @@ impl Owner {
                     }
                 }
                 if let Err(error) = &result {
-                    self.pause_with_error(error).await;
+                    self.recover_headless_or_pause(error, false).await;
                 }
                 let result = result.map(|input| self.open_brain(input));
                 if let Some(reply) = reply {
@@ -861,6 +1022,18 @@ impl Owner {
         }
         self.status.next_seq += 1;
         if matches!(update, Update::Ready(Action::Stop) | Update::Cancelled(_)) {
+            if matches!(update, Update::Cancelled(_)) && self.is_headless_voice() {
+                let microphone = self.speech.take();
+                let result = self.interrupt(Listening).await.map(|_| self.ack());
+                if result.is_ok() {
+                    self.speech = microphone;
+                    if self.speech.is_none() {
+                        self.listen_with_prewarm(false);
+                    }
+                }
+                self.respond(reply, result);
+                return;
+            }
             let state = if matches!(update, Update::Cancelled(_)) {
                 Paused
             } else {
@@ -870,11 +1043,73 @@ impl Owner {
             self.respond(reply, result);
             return;
         }
-        let gate = gate::classify(
+        let cur_win = self.current_window_key();
+        self.refresh_recent_typed_window(&cur_win);
+        let typed_payload: Option<String> = match &update {
+            Update::Ready(Action::Text(t)) => Some(t.clone()),
+            Update::SemanticAction { intent, target, .. }
+                if intent.eq_ignore_ascii_case("clipboard_paste") && !target.is_empty() =>
+            {
+                Some(target.clone())
+            }
+            _ => None,
+        };
+        let split_shell_evasion = typed_payload.as_deref().is_some_and(|payload| {
+            let mut combined = String::with_capacity(self.recent_typed_text.len() + payload.len());
+            combined.push_str(&self.recent_typed_text);
+            combined.push_str(payload);
+            gate::shell(&combined)
+        });
+        let autonomy = crate::models::brain::agent_bridge::load_autonomy_mode();
+        let is_turbo = autonomy == crate::models::brain::agent_bridge::AutonomyMode::Turbo;
+        let targets_shell_window = !is_turbo
+            && gate::is_shell_or_run_window(
+                self.last.as_ref().and_then(|o| o.active_window.as_ref()),
+            )
+            && match &update {
+                Update::Ready(Action::Text(_)) => true,
+                Update::Ready(Action::Key { chord }) => gate::chord_tokens(chord)
+                    .iter()
+                    .any(|k| matches!(k.as_str(), "enter" | "return")),
+                Update::Ready(
+                    Action::Click {
+                        target: Target::Point(_),
+                        ..
+                    }
+                    | Action::Move {
+                        target: Target::Point(_),
+                    }
+                    | Action::Scroll {
+                        target: Target::Point(_),
+                        ..
+                    }
+                    | Action::Drag {
+                        from: Target::Point(_),
+                        ..
+                    }
+                    | Action::Drag {
+                        to: Target::Point(_),
+                        ..
+                    },
+                ) => true,
+                Update::SemanticAction { intent, .. }
+                    if intent.eq_ignore_ascii_case("clipboard_paste") =>
+                {
+                    true
+                }
+                _ => false,
+            };
+        let mut gate = gate::classify(
             &update,
             self.status.next_seq - 1,
             self.config.review_timeout,
         );
+        if matches!(gate, Gate::Allow) && (split_shell_evasion || targets_shell_window) {
+            gate = Gate::Review {
+                review_id: self.status.next_seq - 1,
+                deadline: Instant::now() + self.config.review_timeout,
+            };
+        }
         if let Gate::Block(reason) = gate {
             self.respond(reply, Ok(ResultMsg::Failed(reason)));
             return;
@@ -897,40 +1132,45 @@ impl Owner {
         } = gate
         {
             if self.is_headless_voice() {
-                use crate::models::brain::agent_bridge::{AutonomyMode, load_autonomy_mode};
-                let autonomy = load_autonomy_mode();
+                use crate::models::brain::agent_bridge::AutonomyMode;
                 // In Turbo mode, the user explicitly opted into full unrestricted autonomy:
                 // execute directly without headless gate blocks (2x Esc / mouse stop still works).
                 if autonomy != AutonomyMode::Turbo {
                     // In Manual mode, block EVERY review-classified action in hands-free mode.
-                    // In Safe / Auto mode, strictly block destructive keys, shell commands,
+                    // In Safe / Auto mode, strictly block destructive keys, system chords,
+                    // shell commands (including split-text & shell/Run-window targeting),
                     // shell interpreter launches, and English/German delete/purchase/financial actions.
-                    let high_risk = if autonomy == AutonomyMode::Manual {
+                    let high_risk = if autonomy == AutonomyMode::Manual
+                        || split_shell_evasion
+                        || targets_shell_window
+                    {
                         true
                     } else {
                         match &update {
                             Update::Ready(Action::Key { chord }) => {
-                                let lower: Vec<String> =
-                                    chord.iter().map(|k| k.to_ascii_lowercase()).collect();
-                                let has_delete =
-                                    lower.iter().any(|k| matches!(k.as_str(), "delete" | "del"));
-                                let is_alt_f4 = lower.iter().any(|k| k == "alt")
-                                    && lower.iter().any(|k| k == "f4");
-                                has_delete || is_alt_f4
+                                let tokens = gate::chord_tokens(chord);
+                                let has_delete = tokens
+                                    .iter()
+                                    .any(|k| matches!(k.as_str(), "delete" | "del"));
+                                let has_mod_enter = tokens.len() > 1
+                                    && tokens
+                                        .iter()
+                                        .any(|k| matches!(k.as_str(), "enter" | "return"));
+                                has_delete
+                                    || gate::is_dangerous_system_chord(&tokens)
+                                    || (autonomy == AutonomyMode::Safe && has_mod_enter)
                             }
                             Update::Ready(Action::Text(t)) => {
                                 gate::shell(t) || gate::high_risk_headless(t)
                             }
-                            Update::Ready(
-                                Action::Click {
-                                    target: Target::Query(label),
-                                    ..
-                                }
-                                | Action::Drag {
-                                    to: Target::Query(label),
-                                    ..
-                                },
-                            ) => gate::high_risk_headless(label),
+                            Update::Ready(Action::Click {
+                                target: Target::Query(label),
+                                ..
+                            }) => gate::high_risk_headless(label),
+                            Update::Ready(Action::Drag { from, to }) => {
+                                matches!(from, Target::Query(label) if gate::high_risk_headless(label))
+                                    || matches!(to, Target::Query(label) if gate::high_risk_headless(label))
+                            }
                             Update::SemanticAction {
                                 intent,
                                 target,
@@ -968,10 +1208,14 @@ impl Owner {
                 return;
             }
         }
+        if let Some(payload) = typed_payload {
+            self.record_recent_typed(&payload, cur_win);
+        }
         self.execute(update, reply);
     }
 
     fn execute(&mut self, update: Update, reply: Destination) {
+        self.vision_refresh = None;
         let entering = self.status.state != Running;
         self.status.state = Running;
         // Grant a short launch grace window when entering Running or launching an OS URL/app
@@ -1034,14 +1278,19 @@ impl Owner {
                         Update::Ready(Action::Inspect { .. } | Action::Wait(_))
                     );
                 let enter_settle_ms = match &update {
-                    Update::Ready(Action::Key { chord })
-                        if chord.iter().any(|k| {
-                            k.eq_ignore_ascii_case("enter")
-                                || k.eq_ignore_ascii_case("return")
-                                || k.eq_ignore_ascii_case("v")
-                        }) =>
-                    {
-                        160
+                    Update::Ready(Action::Key { chord }) => {
+                        let tokens = gate::chord_tokens(chord);
+                        let has_enter = tokens
+                            .iter()
+                            .any(|k| matches!(k.as_str(), "enter" | "return"));
+                        let has_paste = tokens.iter().any(|k| k == "v")
+                            && tokens.iter().any(|k| {
+                                matches!(
+                                    k.as_str(),
+                                    "ctrl" | "control" | "meta" | "cmd" | "command"
+                                )
+                            });
+                        if has_enter || has_paste { 160 } else { 35 }
                     }
                     _ => 35,
                 };
@@ -1049,7 +1298,11 @@ impl Owner {
                 if is_burst_mid {
                     // Brief UI focus/input settle between chained batch actions without a 180ms
                     // throwaway 4K screen capture (~12x faster multi-action bursts!).
-                    tokio::time::sleep(Duration::from_millis(22)).await;
+                    work.wait(async {
+                        tokio::time::sleep(Duration::from_millis(22)).await;
+                        Ok::<_, ModelError>(())
+                    })
+                    .await?;
                 } else if feedback
                     && matches!(result, ResultMsg::Executed { .. })
                     && let Err(failure) = work.after_with_settle(enter_settle_ms).await

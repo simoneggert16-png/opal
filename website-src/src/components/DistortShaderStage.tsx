@@ -20,7 +20,6 @@ const fragmentShader = /* glsl */ `
   uniform float uMode;   // 0=off, 1=flare, 2=prism, 3=bend
   uniform float uAmount; // 0.0 .. 2.0
   uniform vec2 uPointer;
-  uniform vec2 uResolution;
   varying vec2 vUv;
 
   vec3 sampleCollage(vec2 uv) {
@@ -49,7 +48,7 @@ const fragmentShader = /* glsl */ `
 
       float streak = exp(-abs(p.y - ptr.y * 2.0) * 6.5) * 0.24 * amt;
       float halo = exp(-r * 2.4) * 0.28 * amt;
-      col += vec3(1.0, 0.9, 0.78) * (streak + halo);
+      col += vec3(0.88, 0.95, 1.0) * (streak + halo);
     } else if (uMode < 2.5) {
       float ribs = 14.0;
       float cell = floor(uv.x * ribs);
@@ -84,11 +83,17 @@ export const DistortShaderStage: React.FC<{ active?: boolean }> = ({ active = tr
   const mountRef = useRef<HTMLDivElement>(null);
   const [mode, setMode] = useState<DistortMode>('bend');
   const [amount, setAmount] = useState<number>(84);
+  const [webglFallback, setWebglFallback] = useState(false);
 
   const modeRef = useRef<number>(3);
   const amountRef = useRef<number>(0.84);
   const activeRef = useRef<boolean>(active);
-  activeRef.current = active;
+  const syncLoopRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    activeRef.current = active;
+    syncLoopRef.current?.();
+  }, [active]);
 
   useEffect(() => {
     const map: Record<DistortMode, number> = { off: 0, flare: 1, prism: 2, bend: 3 };
@@ -104,53 +109,124 @@ export const DistortShaderStage: React.FC<{ active?: boolean }> = ({ active = tr
     if (!mount) return;
     let disposed = false;
     let rafId = 0;
+    let inViewport = false;
+    let contextLost = false;
+    let ready = false;
 
     const scene = new THREE.Scene();
     const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
 
-    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
-    renderer.setPixelRatio(dpr);
-    renderer.setSize(mount.clientWidth, mount.clientHeight);
+    let renderer: THREE.WebGLRenderer;
+    try {
+      renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    } catch {
+      setWebglFallback(true);
+      return;
+    }
+
+    const applySize = () => {
+      if (!mount || disposed) return;
+      const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+      renderer.setPixelRatio(dpr);
+      renderer.setSize(mount.clientWidth, Math.max(1, mount.clientHeight));
+    };
+
     renderer.outputColorSpace = THREE.SRGBColorSpace;
+    applySize();
     mount.appendChild(renderer.domElement);
 
-    let inViewport = false;
+    let tex: THREE.CanvasTexture | null = null;
+    let material: THREE.ShaderMaterial | null = null;
+    let geometry: THREE.PlaneGeometry | null = null;
+
+    const pointer = new THREE.Vector2(0, 0);
+    const targetPointer = new THREE.Vector2(0, 0);
+
+    let lastNow = 0;
+    let elapsed = 0;
+
+    const renderLoop = (now: number) => {
+      if (disposed || !ready || !inViewport || !activeRef.current || document.hidden || contextLost) {
+        rafId = 0;
+        lastNow = 0;
+        return;
+      }
+      rafId = requestAnimationFrame(renderLoop);
+
+      const dt = lastNow > 0 ? Math.min((now - lastNow) * 0.001, 0.05) : 0.016;
+      lastNow = now;
+      elapsed += dt;
+
+      if (material) {
+        const k = 1 - Math.exp(-9 * dt);
+        const pk = 1 - Math.exp(-4.5 * dt);
+        material.uniforms.uTime.value = elapsed;
+        material.uniforms.uMode.value += (modeRef.current - material.uniforms.uMode.value) * k;
+        material.uniforms.uAmount.value += (amountRef.current - material.uniforms.uAmount.value) * k;
+        pointer.lerp(targetPointer, pk);
+      }
+
+      renderer.render(scene, camera);
+    };
+
+    const syncLoop = () => {
+      const shouldRun = !disposed && ready && inViewport && activeRef.current && !document.hidden && !contextLost;
+      if (shouldRun && rafId === 0) {
+        lastNow = 0;
+        rafId = requestAnimationFrame(renderLoop);
+      } else if (!shouldRun && rafId !== 0) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+        lastNow = 0;
+      }
+    };
+    syncLoopRef.current = syncLoop;
+
     const io = new IntersectionObserver(
       ([entry]) => {
         inViewport = entry.isIntersecting;
+        syncLoop();
       },
       { rootMargin: '200px 0px' }
     );
     io.observe(mount);
 
-    const pointer = new THREE.Vector2(0, 0);
-    const targetPointer = new THREE.Vector2(0, 0);
-    const onPointerMove = (e: PointerEvent) => {
-      const rect = mount.getBoundingClientRect();
-      if (e.clientY >= rect.top && e.clientY <= rect.bottom) {
-        targetPointer.x = ((e.clientX - rect.left) / rect.width - 0.5) * 2;
-        targetPointer.y = -((e.clientY - rect.top) / rect.height - 0.5) * 2;
-      }
-    };
-    window.addEventListener('pointermove', onPointerMove, { passive: true });
+    const onVisibility = () => syncLoop();
+    document.addEventListener('visibilitychange', onVisibility);
 
-    const resolution = new THREE.Vector2(mount.clientWidth * dpr, mount.clientHeight * dpr);
-    const onResize = () => {
-      if (!mount) return;
-      renderer.setSize(mount.clientWidth, mount.clientHeight);
-      resolution.set(mount.clientWidth * dpr, mount.clientHeight * dpr);
+    const onPointerMove = (e: PointerEvent) => {
+      if (!inViewport || !activeRef.current) return;
+      const rect = mount.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      targetPointer.x = ((e.clientX - rect.left) / rect.width - 0.5) * 2;
+      targetPointer.y = -((e.clientY - rect.top) / rect.height - 0.5) * 2;
     };
-    window.addEventListener('resize', onResize);
+    mount.addEventListener('pointermove', onPointerMove, { passive: true });
+
+    const onContextLost = (e: Event) => {
+      e.preventDefault();
+      contextLost = true;
+      syncLoop();
+    };
+    const onContextRestored = () => {
+      contextLost = false;
+      syncLoop();
+    };
+    renderer.domElement.addEventListener('webglcontextlost', onContextLost);
+    renderer.domElement.addEventListener('webglcontextrestored', onContextRestored);
+
+    window.addEventListener('resize', applySize);
 
     buildPosterCanvases().then((canvases) => {
-      if (disposed) return;
+      if (disposed || canvases.length === 0) return;
 
       const collage = document.createElement('canvas');
       collage.width = 2160;
       collage.height = 1600;
-      const ctx = collage.getContext('2d')!;
-      ctx.fillStyle = '#000000';
+      const ctx = collage.getContext('2d');
+      if (!ctx) return;
+
+      ctx.fillStyle = '#090a0f';
       ctx.fillRect(0, 0, collage.width, collage.height);
 
       const gutter = 34;
@@ -158,67 +234,65 @@ export const DistortShaderStage: React.FC<{ active?: boolean }> = ({ active = tr
       const rowH = (collage.height - gutter * 2) / 2;
 
       const cols: Array<{ posters: [number, number]; yOff: number }> = [
-        { posters: [2, 13], yOff: 90 },
-        { posters: [5, 16], yOff: -120 },
-        { posters: [8, 19], yOff: 40 },
+        { posters: [2, 4], yOff: 90 },
+        { posters: [5, 7], yOff: -120 },
+        { posters: [8, 10], yOff: 40 },
       ];
 
       cols.forEach((col, ci) => {
         const x = ci * (colW + gutter);
+        const pA = canvases[col.posters[0] % canvases.length];
+        const pB = canvases[col.posters[1] % canvases.length];
         for (let rep = -1; rep <= 1; rep++) {
           const baseY = rep * collage.height + col.yOff;
-          const pA = canvases[col.posters[0]];
-          const pB = canvases[col.posters[1]];
           if (pA) ctx.drawImage(pA, x, baseY, colW, rowH);
           if (pB) ctx.drawImage(pB, x, baseY + rowH + gutter, colW, rowH);
         }
       });
 
-      const tex = new THREE.CanvasTexture(collage);
+      if (disposed) return;
+
+      tex = new THREE.CanvasTexture(collage);
       tex.colorSpace = THREE.SRGBColorSpace;
       tex.wrapS = THREE.ClampToEdgeWrapping;
       tex.wrapT = THREE.RepeatWrapping;
       tex.minFilter = THREE.LinearFilter;
       tex.magFilter = THREE.LinearFilter;
 
-      const uniforms = {
-        uTexture: { value: tex },
-        uTime: { value: 0 },
-        uMode: { value: modeRef.current },
-        uAmount: { value: amountRef.current },
-        uPointer: { value: pointer },
-        uResolution: { value: resolution },
-      };
-
-      const material = new THREE.ShaderMaterial({
+      material = new THREE.ShaderMaterial({
         vertexShader,
         fragmentShader,
-        uniforms,
+        uniforms: {
+          uTexture: { value: tex },
+          uTime: { value: 0 },
+          uMode: { value: modeRef.current },
+          uAmount: { value: amountRef.current },
+          uPointer: { value: pointer },
+        },
       });
 
-      const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), material);
+      geometry = new THREE.PlaneGeometry(2, 2);
+      const quad = new THREE.Mesh(geometry, material);
       scene.add(quad);
+      ready = true;
 
-      const start = performance.now();
-      const renderLoop = (now: number) => {
-        if (disposed) return;
-        rafId = requestAnimationFrame(renderLoop);
-        if (!inViewport || !activeRef.current) return;
-        uniforms.uTime.value = (now - start) * 0.001;
-        uniforms.uMode.value += (modeRef.current - uniforms.uMode.value) * 0.14;
-        uniforms.uAmount.value += (amountRef.current - uniforms.uAmount.value) * 0.14;
-        pointer.lerp(targetPointer, 0.06);
-        renderer.render(scene, camera);
-      };
-      rafId = requestAnimationFrame(renderLoop);
+      renderer.render(scene, camera);
+      syncLoop();
     });
 
     return () => {
       disposed = true;
-      cancelAnimationFrame(rafId);
+      syncLoopRef.current = null;
+      if (rafId !== 0) cancelAnimationFrame(rafId);
       io.disconnect();
-      window.removeEventListener('pointermove', onPointerMove);
-      window.removeEventListener('resize', onResize);
+      document.removeEventListener('visibilitychange', onVisibility);
+      mount.removeEventListener('pointermove', onPointerMove);
+      renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
+      renderer.domElement.removeEventListener('webglcontextrestored', onContextRestored);
+      window.removeEventListener('resize', applySize);
+      tex?.dispose();
+      material?.dispose();
+      geometry?.dispose();
       renderer.dispose();
       if (renderer.domElement.parentNode === mount) {
         mount.removeChild(renderer.domElement);
@@ -234,37 +308,43 @@ export const DistortShaderStage: React.FC<{ active?: boolean }> = ({ active = tr
   ];
 
   return (
-    <div className="relative w-full h-[100svh] min-h-[680px] overflow-hidden bg-black select-none">
-      <div ref={mountRef} className="absolute inset-0 w-full h-full" />
+    <div className="relative w-full h-[100svh] min-h-[680px] overflow-hidden bg-[#090a0f] select-none">
+      {webglFallback ? (
+        <img
+          src="/opal/v4/v4_01_hero.jpg"
+          alt="Opal Liquid Glass surface preview"
+          className="absolute inset-0 w-full h-full object-cover opacity-75"
+        />
+      ) : (
+        <div ref={mountRef} className="absolute inset-0 w-full h-full" />
+      )}
 
-      <div className="pointer-events-none absolute top-[62px] left-[38px] z-10">
-        <h2 className="text-[clamp(4.0rem,7.2vw,6.8rem)] font-normal leading-[0.92] tracking-[-0.045em] text-white/90 drop-shadow-[0_6px_30px_rgba(0,0,0,0.45)]">
+      <div className="pointer-events-none absolute top-[62px] left-6 sm:left-[38px] z-10">
+        <h2 className="text-[clamp(3.2rem,7.2vw,6.8rem)] font-normal leading-[0.92] tracking-[-0.045em] text-white drop-shadow-[0_6px_30px_rgba(0,0,0,0.55)]">
           Liquid
           <br />
           refraction
         </h2>
       </div>
 
-      <div className="absolute bottom-7 left-7 z-20 flex flex-wrap items-center gap-3">
+      <div className="absolute bottom-7 left-5 right-5 sm:left-7 sm:right-auto z-20 flex flex-wrap items-center gap-3">
         <div
-          className="flex items-center p-[5px] rounded-full border border-white/25 shadow-[0_8px_32px_rgba(0,0,0,0.18)]"
-          style={{
-            background: 'rgba(245, 245, 247, 0.34)',
-            backdropFilter: 'blur(22px) saturate(160%)',
-            WebkitBackdropFilter: 'blur(22px) saturate(160%)',
-          }}
+          className="flex flex-wrap items-center p-[5px] rounded-full bg-[#090a0f]/80 border border-white/20 shadow-[0_8px_32px_rgba(0,0,0,0.35)] backdrop-blur-xl"
+          role="group"
+          aria-label="Liquid refraction shader mode"
         >
           {modes.map((m) => {
-            const active = mode === m.id;
+            const isActive = mode === m.id;
             return (
               <button
                 key={m.id}
                 type="button"
+                aria-pressed={isActive}
                 onClick={() => setMode(m.id)}
                 className={`px-4 py-[7px] rounded-full text-[14px] font-medium transition-all duration-200 cursor-pointer ${
-                  active
-                    ? 'bg-black/55 text-white shadow-sm'
-                    : 'text-[#1d1d1f]/80 hover:text-[#1d1d1f]'
+                  isActive
+                    ? 'bg-white text-[#090a0f] shadow-sm'
+                    : 'text-white/80 hover:text-white'
                 }`}
               >
                 {m.label}
@@ -273,15 +353,8 @@ export const DistortShaderStage: React.FC<{ active?: boolean }> = ({ active = tr
           })}
         </div>
 
-        <div
-          className="flex items-center gap-3.5 px-5 py-[11px] rounded-full border border-white/25 shadow-[0_8px_32px_rgba(0,0,0,0.18)]"
-          style={{
-            background: 'rgba(245, 245, 247, 0.34)',
-            backdropFilter: 'blur(22px) saturate(160%)',
-            WebkitBackdropFilter: 'blur(22px) saturate(160%)',
-          }}
-        >
-          <span className="text-[14px] font-medium text-[#1d1d1f]/80">Refraction</span>
+        <div className="flex items-center gap-3.5 px-5 py-[11px] rounded-full bg-[#090a0f]/80 border border-white/20 shadow-[0_8px_32px_rgba(0,0,0,0.35)] backdrop-blur-xl">
+          <span className="text-[14px] font-medium text-white/80">Refraction</span>
           <input
             type="range"
             min={0}
@@ -289,9 +362,9 @@ export const DistortShaderStage: React.FC<{ active?: boolean }> = ({ active = tr
             value={amount}
             onChange={(e) => setAmount(Number(e.target.value))}
             aria-label="Liquid glass refraction amount"
-            className="pm-range w-28"
+            className="pm-range pm-range--dark w-28"
           />
-          <span className="tabular text-[13px] font-medium text-[#1d1d1f]/90 w-10 text-right">
+          <span className="tabular text-[13px] font-medium text-white w-10 text-right">
             {amount}%
           </span>
         </div>

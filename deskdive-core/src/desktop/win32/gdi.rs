@@ -2,6 +2,7 @@
 
 use std::io;
 use std::ptr::null_mut;
+use std::sync::Mutex;
 
 use windows_sys::Win32::{
     Graphics::Gdi::*,
@@ -9,6 +10,8 @@ use windows_sys::Win32::{
 };
 
 use super::{Rect, RgbaImage};
+
+static CAPTURE_DIB: Mutex<Option<Dib>> = Mutex::new(None);
 
 // Tokio workers can be reused for unrelated code. Never change the process
 // DPI policy or leave a different awareness context on the calling thread.
@@ -31,8 +34,7 @@ impl Drop for PhysicalPixels {
     }
 }
 
-pub(crate) fn workspace() -> io::Result<Rect> {
-    let _pixels = PhysicalPixels::enter()?;
+pub(super) fn workspace_current_dpi() -> io::Result<Rect> {
     unsafe {
         let width = GetSystemMetrics(SM_CXVIRTUALSCREEN);
         let height = GetSystemMetrics(SM_CYVIRTUALSCREEN);
@@ -48,6 +50,11 @@ pub(crate) fn workspace() -> io::Result<Rect> {
             height: height as u32,
         })
     }
+}
+
+pub(crate) fn workspace() -> io::Result<Rect> {
+    let _pixels = PhysicalPixels::enter()?;
+    workspace_current_dpi()
 }
 
 /// The primary display, whose top-left corner is the virtual-desktop
@@ -71,16 +78,39 @@ pub(crate) fn primary() -> io::Result<Rect> {
     }
 }
 
-// A 32-bit top-down DIB has one tightly packed row per scanline. The screen
-// and memory contexts and selected bitmap are all local to the owning thread.
+struct ScreenDc(HDC);
+
+impl ScreenDc {
+    fn acquire() -> io::Result<Self> {
+        let dc = unsafe { GetDC(null_mut()) };
+        if dc.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self(dc))
+    }
+}
+
+impl Drop for ScreenDc {
+    fn drop(&mut self) {
+        unsafe { ReleaseDC(null_mut(), self.0) };
+    }
+}
+
+// A 32-bit top-down DIB has one tightly packed row per scanline.
 pub(crate) struct Dib {
-    screen: HDC,
     dc: HDC,
     bitmap: HBITMAP,
     previous: HGDIOBJ,
     bits: *mut u8,
+    width: u32,
+    height: u32,
     len: usize,
 }
+
+// SAFETY: A memory DC (`CreateCompatibleDC(NULL)`) and DIB section are
+// process-owned GDI objects (unlike window DCs from `GetDC` which are
+// thread-affine). Cached access is serialized via `CAPTURE_DIB`.
+unsafe impl Send for Dib {}
 
 impl Dib {
     pub(crate) fn new(width: u32, height: u32) -> io::Result<Self> {
@@ -103,31 +133,30 @@ impl Dib {
         };
         unsafe {
             let mut dib = Self {
-                screen: GetDC(null_mut()),
                 dc: null_mut(),
                 bitmap: null_mut(),
                 previous: null_mut(),
                 bits: null_mut(),
+                width,
+                height,
                 len: len as usize,
             };
-            if dib.screen.is_null() {
-                return Err(io::Error::last_os_error());
-            }
-            dib.dc = CreateCompatibleDC(dib.screen);
+            dib.dc = CreateCompatibleDC(null_mut());
             if dib.dc.is_null() {
                 return Err(io::Error::last_os_error());
             }
             let mut bits = null_mut();
             dib.bitmap =
-                CreateDIBSection(dib.screen, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+                CreateDIBSection(null_mut(), &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
             if dib.bitmap.is_null() || bits.is_null() {
                 return Err(io::Error::last_os_error());
             }
             dib.bits = bits.cast();
-            dib.previous = SelectObject(dib.dc, dib.bitmap);
-            if dib.previous.is_null() {
+            let previous = SelectObject(dib.dc, dib.bitmap);
+            if previous.is_null() || previous == (-1isize as HGDIOBJ) {
                 return Err(io::Error::last_os_error());
             }
+            dib.previous = previous;
             Ok(dib)
         }
     }
@@ -138,12 +167,12 @@ impl Dib {
             return Err(io::Error::other("DIB dimensions do not match the surface"));
         }
         unsafe {
-            std::ptr::copy_nonoverlapping(rgba.as_ptr(), self.bits, self.len);
-            for pixel in std::slice::from_raw_parts_mut(self.bits, self.len)
-                .as_chunks_mut::<4>()
-                .0
-            {
-                pixel.swap(0, 2);
+            let dst = std::slice::from_raw_parts_mut(self.bits, self.len);
+            for (s, d) in rgba.chunks_exact(4).zip(dst.chunks_exact_mut(4)) {
+                d[0] = s[2];
+                d[1] = s[1];
+                d[2] = s[0];
+                d[3] = s[3];
             }
         }
         Ok(self.dc)
@@ -151,30 +180,50 @@ impl Dib {
 
     pub(crate) fn capture(bounds: Rect) -> io::Result<RgbaImage> {
         let _pixels = PhysicalPixels::enter()?;
-        let dib = Self::new(bounds.width, bounds.height)?;
-        let mut data = unsafe {
+        let screen = ScreenDc::acquire()?;
+        let mut cache = CAPTURE_DIB.lock().unwrap_or_else(|e| e.into_inner());
+        let needs_new = match cache.as_ref() {
+            Some(dib) => dib.width != bounds.width || dib.height != bounds.height,
+            None => true,
+        };
+        if needs_new {
+            *cache = None;
+            *cache = Some(Self::new(bounds.width, bounds.height)?);
+        }
+        let dib = cache.as_ref().expect("capture DIB initialized");
+        let data = unsafe {
             if BitBlt(
                 dib.dc,
                 0,
                 0,
                 bounds.width as i32,
                 bounds.height as i32,
-                dib.screen,
+                screen.0,
                 bounds.x,
                 bounds.y,
                 SRCCOPY | CAPTUREBLT,
             ) == 0
-                || GdiFlush() == 0
             {
                 return Err(io::Error::last_os_error());
             }
+            if GdiFlush() == 0 {
+                return Err(io::Error::other("GdiFlush failed"));
+            }
             // GdiFlush guarantees the blit is complete before CPU access.
-            std::slice::from_raw_parts(dib.bits, dib.len).to_vec()
+            // Fuse BGRA -> RGBA swizzle with opaque alpha in a single pass.
+            let src = std::slice::from_raw_parts(dib.bits, dib.len);
+            let mut data: Vec<u8> = Vec::with_capacity(dib.len);
+            let dst = data.spare_capacity_mut();
+            for (s, d) in src.chunks_exact(4).zip(dst.chunks_exact_mut(4)) {
+                d[0].write(s[2]);
+                d[1].write(s[1]);
+                d[2].write(s[0]);
+                d[3].write(255);
+            }
+            data.set_len(dib.len);
+            data
         };
-        for pixel in data.as_chunks_mut::<4>().0 {
-            pixel.swap(0, 2);
-            pixel[3] = 255;
-        }
+        drop(cache);
         RgbaImage::from_raw(bounds.width, bounds.height, data)
             .ok_or_else(|| io::Error::other("Invalid DIB dimensions"))
     }
@@ -191,9 +240,6 @@ impl Drop for Dib {
             }
             if !self.dc.is_null() {
                 DeleteDC(self.dc);
-            }
-            if !self.screen.is_null() {
-                ReleaseDC(null_mut(), self.screen);
             }
         }
     }

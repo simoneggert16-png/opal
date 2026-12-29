@@ -422,7 +422,7 @@ async fn openai_resizes_and_replaces_screens_including_post_tool_images() {
             .strip_prefix("data:image/jpeg;base64,")
             .unwrap();
         let decoded = image::load_from_memory(&STANDARD.decode(jpeg).unwrap()).unwrap();
-        assert_eq!((decoded.width(), decoded.height()), (1024, 512));
+        assert_eq!((decoded.width(), decoded.height()), (1536, 768));
         first
             .chat(&[chat_tool("inspect", "inspect", "{}")], "tool_calls")
             .await;

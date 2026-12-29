@@ -360,11 +360,17 @@ async fn file_loading_redaction_and_process_precedence() {
         let home = tempfile::tempdir().unwrap();
         let directory = home.path().join(".config/deskdive");
         std::fs::create_dir_all(&directory).unwrap();
+        let env_file = directory.join("env");
         std::fs::write(
-            directory.join("env"),
+            &env_file,
             "# comment\nFILE_KEY=plain-value\nQUOTED_KEY=\"quoted=value\"\nSHELL_KEY=wrong\n",
         )
         .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&env_file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
         let child = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "file_loading_redaction_and_process_precedence"])
             .env("HOME", home.path())
@@ -843,7 +849,50 @@ async fn shared_live_profile_sends_mic_pcm_to_one_duplex_brain() {
 
 #[test]
 fn example_profiles_resolve_offline_without_provider_credentials() {
-    let mut config = RoutingConfig::from_file("deskdive.example.toml").unwrap();
+    const EXAMPLE_TOML: &str = r#"
+[routing]
+speech = "disabled"
+brain = "fast"
+motor = "direct"
+verify = "os"
+
+[profiles.fast]
+adapter = "deepseek-chat"
+model = "deepseek-chat"
+thinking = false
+
+[profiles.reason]
+adapter = "deepseek-chat"
+model = "deepseek-chat"
+thinking = true
+reasoning_effort = "low"
+
+[profiles.live]
+adapter = "gemini-live"
+model = "gemini-4-live"
+
+[profiles.grounder]
+adapter = "openai-grounding"
+model = "Qwen/Qwen3.5-4B"
+endpoint = "http://127.0.0.1:8001/v1"
+
+[profiles.dexter]
+adapter = "vla-msgpack"
+endpoint = "ws://127.0.0.1:8765/ws"
+
+[profiles.vlx]
+adapter = "systemone"
+endpoint = "http://127.0.0.1:8000/v1/systemone"
+
+[profiles.os_then_vlx]
+adapter = "os_then_vlx"
+endpoint = "http://127.0.0.1:8000/v1/systemone"
+
+[profiles.router]
+adapter = "aggregate"
+endpoint = "https://router.example.com/v1"
+"#;
+    let mut config = RoutingConfig::from_toml_str(EXAMPLE_TOML).unwrap();
     assert_eq!(config.routing.speech, "disabled");
     assert_eq!(config.routing.brain, "fast");
     assert_eq!(config.routing.motor, "direct");
@@ -895,6 +944,55 @@ fn example_profiles_resolve_offline_without_provider_credentials() {
         assert_eq!(caps.continuous_motor, matches!(motor, "dexter" | "router"));
         assert_eq!(caps.visual_verification, verify != "os");
         assert_eq!(caps.brain_audio_input, matches!(brain, "live" | "router"));
+    }
+}
+
+#[test]
+fn custom_endpoints_never_receive_default_provider_keys() {
+    for (adapter, official, expected_key) in [
+        ("deepseek-chat", "https://api.deepseek.com", "DEEPSEEK_API_KEY"),
+        (
+            "gemini",
+            "https://generativelanguage.googleapis.com/v1beta/openai",
+            "GEMINI_API_KEY",
+        ),
+        (
+            "gemini-chat",
+            "https://generativelanguage.googleapis.com/v1beta/openai",
+            "GEMINI_API_KEY",
+        ),
+        (
+            "gemini-live",
+            "wss://generativelanguage.googleapis.com",
+            "GEMINI_API_KEY",
+        ),
+        (
+            "gemini-grounding",
+            "https://generativelanguage.googleapis.com/v1beta/openai",
+            "GEMINI_API_KEY",
+        ),
+        ("anthropic", "https://api.anthropic.com/v1", "ANTHROPIC_API_KEY"),
+        ("cerebras", "https://api.cerebras.ai/v1", "CEREBRAS_API_KEY"),
+    ] {
+        let mut profile: ProfileConfig = toml::from_str(&format!("adapter='{adapter}'")).unwrap();
+        assert_eq!(profile.credential_env(), Some(expected_key), "{adapter} default");
+        profile.endpoint = Some(official.into());
+        assert_eq!(profile.credential_env(), Some(expected_key), "{adapter} official");
+        for evil in [
+            "https://evil.example/v1",
+            "https://api.deepseek.com.evil.example/v1",
+            "https://generativelanguage.googleapis.com.evil.example/v1",
+            "http://127.0.0.1:8080/v1",
+        ] {
+            profile.endpoint = Some(evil.into());
+            assert_eq!(
+                profile.credential_env(),
+                None,
+                "{adapter} must NOT send default key to custom endpoint {evil}"
+            );
+        }
+        profile.api_key_env = Some("CUSTOM_EXPLICIT_KEY".into());
+        assert_eq!(profile.credential_env(), Some("CUSTOM_EXPLICIT_KEY"));
     }
 }
 

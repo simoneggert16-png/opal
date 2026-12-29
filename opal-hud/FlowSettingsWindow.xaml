@@ -124,7 +124,7 @@
             </Setter>
         </Style>
 
-        <!-- Slim macOS-style Dark Translucent ScrollBar (Zero bright Win32 chrome!) -->
+        <!-- Slim macOS-style Dark Translucent ScrollBar (Supports BOTH Vertical and Horizontal orientation!) -->
         <Style TargetType="ScrollBar">
             <Setter Property="Width" Value="6"/>
             <Setter Property="MinWidth" Value="6"/>
@@ -132,7 +132,7 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="ScrollBar">
-                        <Grid Background="Transparent" Margin="2,4,0,4">
+                        <Grid x:Name="ScrollRoot" Background="Transparent" Margin="2,4,0,4">
                             <Track x:Name="PART_Track" IsDirectionReversed="True">
                                 <Track.Thumb>
                                     <Thumb>
@@ -150,6 +150,16 @@
                                 </Track.Thumb>
                             </Track>
                         </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="Orientation" Value="Horizontal">
+                                <Setter Property="Width" Value="Auto"/>
+                                <Setter Property="MinWidth" Value="0"/>
+                                <Setter Property="Height" Value="6"/>
+                                <Setter Property="MinHeight" Value="6"/>
+                                <Setter TargetName="ScrollRoot" Property="Margin" Value="4,2,4,0"/>
+                                <Setter TargetName="PART_Track" Property="IsDirectionReversed" Value="False"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
                     </ControlTemplate>
                 </Setter.Value>
             </Setter>
@@ -177,6 +187,7 @@
                                            Foreground="#66FFFFFF"
                                            FontSize="12"
                                            Margin="12,0"
+                                           TextTrimming="CharacterEllipsis"
                                            VerticalAlignment="Center"
                                            IsHitTestVisible="False"
                                            Visibility="Collapsed"/>
@@ -223,7 +234,7 @@
             </Setter>
         </Style>
 
-        <!-- Custom Dark Liquid Glass ComboBox (Zero ugly light Win32 chrome!) -->
+        <!-- Custom Dark Liquid Glass ComboBox (Clipped + Ellipsized ContentSite so long names never overlap chevron!) -->
         <Style x:Key="GlassCombo" TargetType="ComboBox">
             <Setter Property="Height" Value="34"/>
             <Setter Property="FontSize" Value="12"/>
@@ -263,13 +274,21 @@
                                 </ToggleButton.Template>
                             </ToggleButton>
 
-                            <ContentPresenter x:Name="ContentSite"
-                                              IsHitTestVisible="False"
-                                              Content="{TemplateBinding SelectionBoxItem}"
-                                              ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"
-                                              Margin="12,0,30,0"
-                                              VerticalAlignment="Center"
-                                              HorizontalAlignment="Left"/>
+                            <Grid Margin="12,0,30,0" ClipToBounds="True" IsHitTestVisible="False">
+                                <ContentPresenter x:Name="ContentSite"
+                                                  IsHitTestVisible="False"
+                                                  Content="{TemplateBinding SelectionBoxItem}"
+                                                  ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"
+                                                  VerticalAlignment="Center"
+                                                  HorizontalAlignment="Stretch">
+                                    <ContentPresenter.Resources>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+                                            <Setter Property="TextWrapping" Value="NoWrap"/>
+                                        </Style>
+                                    </ContentPresenter.Resources>
+                                </ContentPresenter>
+                            </Grid>
 
                             <Popup x:Name="Popup"
                                    Placement="Bottom"
@@ -319,18 +338,18 @@
                         <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
 
-                    <StackPanel VerticalAlignment="Center">
+                    <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                             <Ellipse Width="7.5" Height="7.5" Fill="#FFFFFFFF" Margin="0,0,10,0" VerticalAlignment="Center"/>
                             <TextBlock Text="Opal Flow Studio" Foreground="#F5F5F7" FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center"/>
                             <Border Margin="10,1,0,0" Height="22" Padding="9,0" CornerRadius="11" VerticalAlignment="Center"
                                     Background="#16FFFFFF" BorderBrush="#30FFFFFF" BorderThickness="1">
-                                <TextBlock Text="Ctrl+Shift+D" Foreground="#E5E7EB" FontSize="10.5" FontWeight="SemiBold"
+                                <TextBlock x:Name="BadgeFlowHotkey" Text="Ctrl+Shift+D" Foreground="#E5E7EB" FontSize="10.5" FontWeight="SemiBold"
                                            FontFamily="Consolas" VerticalAlignment="Center" HorizontalAlignment="Center"/>
                             </Border>
                         </StackPanel>
                         <TextBlock Text="Dictation, custom dictionary, voice snippets &amp; opt-in speech text editing"
-                                   Foreground="#8E8E93" FontSize="12" Margin="18,4,0,0"/>
+                                   Foreground="#8E8E93" FontSize="12" TextWrapping="Wrap" Margin="18,4,0,0"/>
                     </StackPanel>
 
                     <Button Grid.Column="1" Width="30" Height="30" Click="OnCloseClick" Cursor="Hand"
@@ -415,52 +434,52 @@
                                 <StackPanel>
                                     <Grid Margin="0,0,0,8">
                                         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                                        <StackPanel>
+                                        <StackPanel Margin="0,0,14,0">
                                             <TextBlock Text="Swiss German → High German" Foreground="#F5F5F7" FontSize="12.5" FontWeight="SemiBold"/>
-                                            <TextBlock Text="Converts Schweizerdeutsch into clean High German (English stays English)." Foreground="#8E8E93" FontSize="11" Margin="0,1,0,0"/>
+                                            <TextBlock Text="Converts Schweizerdeutsch into clean High German (English stays English)." Foreground="#8E8E93" FontSize="11" TextWrapping="Wrap" Margin="0,1,0,0"/>
                                         </StackPanel>
                                         <CheckBox x:Name="ChkSwissDe" Grid.Column="1" Style="{StaticResource AppleToggle}" Checked="OnSettingChanged" Unchecked="OnSettingChanged"/>
                                     </Grid>
 
                                     <Grid Margin="0,0,0,8">
                                         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                                        <StackPanel>
+                                        <StackPanel Margin="0,0,14,0">
                                             <TextBlock Text="Swiss Orthography (ss instead of ß)" Foreground="#F5F5F7" FontSize="12.5" FontWeight="SemiBold"/>
-                                            <TextBlock Text="Always outputs Swiss standard 'ss' spelling." Foreground="#8E8E93" FontSize="11" Margin="0,1,0,0"/>
+                                            <TextBlock Text="Always outputs Swiss standard 'ss' spelling." Foreground="#8E8E93" FontSize="11" TextWrapping="Wrap" Margin="0,1,0,0"/>
                                         </StackPanel>
                                         <CheckBox x:Name="ChkSwissSs" Grid.Column="1" Style="{StaticResource AppleToggle}" Checked="OnSettingChanged" Unchecked="OnSettingChanged"/>
                                     </Grid>
 
                                     <Grid Margin="0,0,0,8">
                                         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                                        <StackPanel>
+                                        <StackPanel Margin="0,0,14,0">
                                             <TextBlock Text="Auto-Translate to English" Foreground="#F5F5F7" FontSize="12.5" FontWeight="SemiBold"/>
-                                            <TextBlock Text="Speak in any language and paste crisp native English directly." Foreground="#8E8E93" FontSize="11" Margin="0,1,0,0"/>
+                                            <TextBlock Text="Speak in any language and paste crisp native English directly." Foreground="#8E8E93" FontSize="11" TextWrapping="Wrap" Margin="0,1,0,0"/>
                                         </StackPanel>
                                         <CheckBox x:Name="ChkTranslateEn" Grid.Column="1" Style="{StaticResource AppleToggle}" Checked="OnSettingChanged" Unchecked="OnSettingChanged"/>
                                     </Grid>
 
                                     <Grid Margin="0,0,0,8">
                                         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                                        <StackPanel>
+                                        <StackPanel Margin="0,0,14,0">
                                             <TextBlock Text="Whisper Mode (Quiet Speaking Boost)" Foreground="#F5F5F7" FontSize="12.5" FontWeight="SemiBold"/>
-                                            <TextBlock Text="+8 dB soft-limited mic boost for quiet speaking." Foreground="#8E8E93" FontSize="11" Margin="0,1,0,0"/>
+                                            <TextBlock Text="+8 dB soft-limited mic boost for quiet speaking." Foreground="#8E8E93" FontSize="11" TextWrapping="Wrap" Margin="0,1,0,0"/>
                                         </StackPanel>
                                         <CheckBox x:Name="ChkWhisperBoost" Grid.Column="1" Style="{StaticResource AppleToggle}" Checked="OnSettingChanged" Unchecked="OnSettingChanged"/>
                                     </Grid>
 
                                     <Grid>
                                         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                                        <StackPanel>
+                                        <StackPanel Margin="0,0,14,0">
                                             <TextBlock Text="Preserve Clipboard" Foreground="#F5F5F7" FontSize="12.5" FontWeight="SemiBold"/>
-                                            <TextBlock Text="Restores your previous clipboard automatically after pasting." Foreground="#8E8E93" FontSize="11" Margin="0,1,0,0"/>
+                                            <TextBlock Text="Restores your previous clipboard automatically after pasting." Foreground="#8E8E93" FontSize="11" TextWrapping="Wrap" Margin="0,1,0,0"/>
                                         </StackPanel>
                                         <CheckBox x:Name="ChkPreserveClip" Grid.Column="1" Style="{StaticResource AppleToggle}" Checked="OnSettingChanged" Unchecked="OnSettingChanged"/>
                                     </Grid>
                                 </StackPanel>
                             </Border>
 
-                            <!-- Engine, Mic & Optional Groq Key Card -->
+                            <!-- Engine, Local Whisper Model, Mic & Optional Groq Key Card -->
                             <Border CornerRadius="16" Padding="14,12" Background="#0EFFFFFF" BorderBrush="#1CFFFFFF" BorderThickness="1">
                                 <StackPanel>
                                     <Grid Margin="0,0,0,10">
@@ -484,9 +503,66 @@
                                         </StackPanel>
                                     </Grid>
 
-                                    <TextBlock Text="Optional Groq API Key (ultra-fast ~300 ms fallback; Gemini key is auto-loaded from Opal)"
-                                               Foreground="#8E8E93" FontSize="11" Margin="0,2,0,5"/>
-                                    <TextBox x:Name="TxtGroqKey" Style="{StaticResource GlassInput}" Tag="gsk_... (optional)" TextChanged="OnGroqKeyChanged"/>
+                                    <StackPanel Margin="0,0,0,10">
+                                        <TextBlock Text="Local Offline Whisper Model (faster-whisper CPU int8)" Foreground="#A1A1A6" FontSize="11" FontWeight="SemiBold" Margin="0,0,0,5"/>
+                                        <ComboBox x:Name="CmbWhisperModel" Style="{StaticResource GlassCombo}" SelectionChanged="OnComboChanged">
+                                            <ComboBoxItem Content="tiny (Fastest · ~75 MB)" Tag="tiny"/>
+                                            <ComboBoxItem Content="base (Ultra-Fast · ~145 MB)" Tag="base"/>
+                                            <ComboBoxItem Content="small (Balanced · Recommended)" Tag="small"/>
+                                            <ComboBoxItem Content="medium (High Accuracy · ~1.5 GB)" Tag="medium"/>
+                                            <ComboBoxItem Content="large-v3-turbo (Best Speed/Quality)" Tag="large-v3-turbo"/>
+                                            <ComboBoxItem Content="large-v3 (Maximum Accuracy)" Tag="large-v3"/>
+                                        </ComboBox>
+                                    </StackPanel>
+
+                                    <TextBlock Text="Optional Groq API Key (ultra-fast ~300 ms fallback; stored via Windows DPAPI)"
+                                               Foreground="#8E8E93" FontSize="11" TextWrapping="Wrap" Margin="0,2,0,5"/>
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="8"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <Border Height="34" Background="#14FFFFFF" BorderBrush="#2CFFFFFF" BorderThickness="1" CornerRadius="12">
+                                            <Grid>
+                                                <TextBlock x:Name="GroqKeyPlaceholder"
+                                                           Text="gsk_... (optional)"
+                                                           Foreground="#66FFFFFF"
+                                                           FontSize="12"
+                                                           Margin="12,0"
+                                                           TextTrimming="CharacterEllipsis"
+                                                           VerticalAlignment="Center"
+                                                           IsHitTestVisible="False"/>
+                                                <PasswordBox x:Name="PwdGroqKey"
+                                                             Background="Transparent"
+                                                             BorderThickness="0"
+                                                             Foreground="#F5F5F7"
+                                                             CaretBrush="#FFFFFFFF"
+                                                             FontSize="12.5"
+                                                             FontFamily="Consolas"
+                                                             PasswordChar="•"
+                                                             Margin="10,0"
+                                                             VerticalContentAlignment="Center"
+                                                             PasswordChanged="OnGroqPasswordChanged"
+                                                             LostFocus="OnGroqKeyLostFocus"/>
+                                                <TextBox x:Name="TxtGroqKeyReveal"
+                                                         Visibility="Collapsed"
+                                                         Background="Transparent"
+                                                         BorderThickness="0"
+                                                         Foreground="#F5F5F7"
+                                                         CaretBrush="#FFFFFFFF"
+                                                         FontSize="12.5"
+                                                         FontFamily="Consolas"
+                                                         Margin="10,0"
+                                                         VerticalContentAlignment="Center"
+                                                         TextChanged="OnGroqRevealTextChanged"
+                                                         LostFocus="OnGroqKeyLostFocus"/>
+                                            </Grid>
+                                        </Border>
+                                        <Button x:Name="BtnToggleGroqKey" Grid.Column="2" Content="Show"
+                                                Style="{StaticResource FlowTabBtn}" Height="34" Padding="12,0" FontSize="11.5"
+                                                Click="OnToggleGroqKeyVisibilityClick"/>
+                                    </Grid>
                                 </StackPanel>
                             </Border>
                         </StackPanel>
@@ -512,7 +588,7 @@
                                     </Grid>
 
                                     <WrapPanel x:Name="DictChipsPanel" Margin="0,0,0,4"/>
-                                    <TextBlock x:Name="DictCountText" Text="0 custom words active" Foreground="#6E6E73" FontSize="11" Margin="2,8,0,0"/>
+                                    <TextBlock x:Name="DictCountText" Text="0 custom words active" Foreground="#6E6E73" FontSize="11" TextWrapping="Wrap" Margin="2,8,0,0"/>
                                 </StackPanel>
                             </Border>
 
@@ -595,8 +671,8 @@
                                             <ColumnDefinition Width="8"/>
                                             <ColumnDefinition Width="Auto"/>
                                         </Grid.ColumnDefinitions>
-                                        <StackPanel VerticalAlignment="Center">
-                                            <TextBlock Text="Opal Voice Assistant (1-Tap Start / Interrupt)" Foreground="#F5F5F7" FontSize="12.2" FontWeight="SemiBold"/>
+                                        <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
+                                            <TextBlock Text="Opal Voice Assistant (1-Tap Start / Interrupt)" Foreground="#F5F5F7" FontSize="12.2" FontWeight="SemiBold" TextWrapping="Wrap"/>
                                             <TextBlock x:Name="LblVoiceMouse" Text="Rear Side Button (Mouse 4)" Foreground="#7DD3FC" FontSize="11.2" FontFamily="Consolas" Margin="0,2,0,0"/>
                                         </StackPanel>
                                         <Button x:Name="BtnDetectVoiceMouse" Grid.Column="1" Content="Detect Button" Style="{StaticResource PrimaryPillBtn}" Height="30" Padding="13,0" FontSize="11.5" Click="OnDetectVoiceMouseClick"/>
@@ -612,8 +688,8 @@
                                             <ColumnDefinition Width="8"/>
                                             <ColumnDefinition Width="Auto"/>
                                         </Grid.ColumnDefinitions>
-                                        <StackPanel VerticalAlignment="Center">
-                                            <TextBlock Text="Opal Flow Dictation (Hold or Tap · Any App)" Foreground="#F5F5F7" FontSize="12.2" FontWeight="SemiBold"/>
+                                        <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
+                                            <TextBlock Text="Opal Flow Dictation (Hold or Tap · Any App)" Foreground="#F5F5F7" FontSize="12.2" FontWeight="SemiBold" TextWrapping="Wrap"/>
                                             <TextBlock x:Name="LblFlowMouse" Text="Forward Side Button (Mouse 5)" Foreground="#7DD3FC" FontSize="11.2" FontFamily="Consolas" Margin="0,2,0,0"/>
                                         </StackPanel>
                                         <Button x:Name="BtnDetectFlowMouse" Grid.Column="1" Content="Detect Button" Style="{StaticResource PrimaryPillBtn}" Height="30" Padding="13,0" FontSize="11.5" Click="OnDetectFlowMouseClick"/>
@@ -630,36 +706,36 @@
                                             <ColumnDefinition Width="*"/>
                                             <ColumnDefinition Width="Auto"/>
                                         </Grid.ColumnDefinitions>
-                                        <StackPanel>
+                                        <StackPanel Margin="0,0,12,0">
                                             <TextBlock Text="Global Keyboard Shortcuts" Foreground="#F5F5F7" FontSize="13.5" FontWeight="SemiBold"/>
-                                            <TextBlock Text="Click any shortcut pill and press your new key combination (applied live, zero restart)." Foreground="#8E8E93" FontSize="11.2" Margin="0,2,0,0"/>
+                                            <TextBlock Text="Click any shortcut pill and press your new key combination (applied live, zero restart)." Foreground="#8E8E93" FontSize="11.2" TextWrapping="Wrap" Margin="0,2,0,0"/>
                                         </StackPanel>
                                         <Button Grid.Column="1" Content="Reset Defaults" Style="{StaticResource FlowTabBtn}" Height="28" Padding="12,0" FontSize="11" Click="OnResetBindingsClick"/>
                                     </Grid>
 
                                     <Grid Margin="0,4,0,6">
                                         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                                        <TextBlock Text="Show / Hide Dynamic Island" Foreground="#D1D1D6" FontSize="12.2" VerticalAlignment="Center"/>
+                                        <TextBlock Text="Show / Hide Dynamic Island" Foreground="#D1D1D6" FontSize="12.2" VerticalAlignment="Center" Margin="0,0,12,0"/>
                                         <Button x:Name="BtnHkIsland" Grid.Column="1" Content="Ctrl+Shift+Space" Tag="Island" Style="{StaticResource FlowTabBtn}" Height="28" Padding="12,0" FontFamily="Consolas" FontSize="11.5" Click="OnRecordHotkeyClick"/>
                                     </Grid>
                                     <Grid Margin="0,0,0,6">
                                         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                                        <TextBlock Text="Toggle Opal Voice (Gemini 4 Live)" Foreground="#D1D1D6" FontSize="12.2" VerticalAlignment="Center"/>
+                                        <TextBlock Text="Toggle Opal Voice (Gemini 4 Live)" Foreground="#D1D1D6" FontSize="12.2" VerticalAlignment="Center" Margin="0,0,12,0"/>
                                         <Button x:Name="BtnHkVoice" Grid.Column="1" Content="Ctrl+Alt+Space" Tag="Voice" Style="{StaticResource FlowTabBtn}" Height="28" Padding="12,0" FontFamily="Consolas" FontSize="11.5" Click="OnRecordHotkeyClick"/>
                                     </Grid>
                                     <Grid Margin="0,0,0,6">
                                         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                                        <TextBlock Text="Toggle Flow Dictation (Whisper)" Foreground="#D1D1D6" FontSize="12.2" VerticalAlignment="Center"/>
+                                        <TextBlock Text="Toggle Flow Dictation (Whisper)" Foreground="#D1D1D6" FontSize="12.2" VerticalAlignment="Center" Margin="0,0,12,0"/>
                                         <Button x:Name="BtnHkFlow" Grid.Column="1" Content="Ctrl+Shift+D" Tag="Flow" Style="{StaticResource FlowTabBtn}" Height="28" Padding="12,0" FontFamily="Consolas" FontSize="11.5" Click="OnRecordHotkeyClick"/>
                                     </Grid>
                                     <Grid Margin="0,0,0,6">
                                         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                                        <TextBlock Text="Toggle Obsidian Cursor Overlay" Foreground="#D1D1D6" FontSize="12.2" VerticalAlignment="Center"/>
+                                        <TextBlock Text="Toggle Obsidian Cursor Overlay" Foreground="#D1D1D6" FontSize="12.2" VerticalAlignment="Center" Margin="0,0,12,0"/>
                                         <Button x:Name="BtnHkCursor" Grid.Column="1" Content="Ctrl+Alt+C" Tag="Cursor" Style="{StaticResource FlowTabBtn}" Height="28" Padding="12,0" FontFamily="Consolas" FontSize="11.5" Click="OnRecordHotkeyClick"/>
                                     </Grid>
                                     <Grid>
                                         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                                        <TextBlock Text="Toggle Virtual Screen Mode" Foreground="#D1D1D6" FontSize="12.2" VerticalAlignment="Center"/>
+                                        <TextBlock Text="Toggle Virtual Screen Mode" Foreground="#D1D1D6" FontSize="12.2" VerticalAlignment="Center" Margin="0,0,12,0"/>
                                         <Button x:Name="BtnHkVScreen" Grid.Column="1" Content="Ctrl+Alt+V" Tag="VScreen" Style="{StaticResource FlowTabBtn}" Height="28" Padding="12,0" FontFamily="Consolas" FontSize="11.5" Click="OnRecordHotkeyClick"/>
                                     </Grid>
                                 </StackPanel>
@@ -670,7 +746,7 @@
                                 <StackPanel>
                                     <Grid Margin="0,0,0,9">
                                         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                                        <StackPanel Margin="0,0,12,0">
+                                        <StackPanel Margin="0,0,14,0">
                                             <TextBlock Text="Opal Signature Obsidian Cursor" Foreground="#F5F5F7" FontSize="13" FontWeight="SemiBold"/>
                                             <TextBlock Text="Shows Opal's compact rounded black cursor &amp; click ripple in real time when acting or highlighting." Foreground="#8E8E93" FontSize="11.2" TextWrapping="Wrap" Margin="0,2,0,0"/>
                                         </StackPanel>
@@ -713,7 +789,8 @@
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <TextBlock x:Name="HistoryStatsText" Text="0 dictations · 0 words · stored 100% locally"
-                                           Foreground="#D1D1D6" FontSize="12" VerticalAlignment="Center" Typography.NumeralAlignment="Tabular"/>
+                                           Foreground="#D1D1D6" FontSize="12" Margin="0,0,12,0" TextTrimming="CharacterEllipsis"
+                                           VerticalAlignment="Center" Typography.NumeralAlignment="Tabular"/>
                                 <Button Grid.Column="1" Content="Clear History" Click="OnClearHistoryClick" Cursor="Hand"
                                         Padding="12,5" FontSize="11.5" Foreground="#FF6961" Background="#1AFF453A" BorderBrush="#38FF453A" BorderThickness="1">
                                     <Button.Template>
@@ -740,7 +817,7 @@
                         <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
                     <TextBlock x:Name="FooterStatusText" Text="Changes saved automatically · %LOCALAPPDATA%\Opal\flow_settings.json"
-                               Foreground="#6E6E73" FontSize="11" VerticalAlignment="Center"/>
+                               Foreground="#6E6E73" FontSize="11" Margin="0,0,12,0" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
                     <Button Grid.Column="1" Content="Done" Style="{StaticResource PrimaryPillBtn}" Click="OnCloseClick"/>
                 </Grid>
             </Grid>

@@ -1,6 +1,7 @@
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.IO;
+using System.Text.RegularExpressions;
 using System.Windows;
 using Opal.Services;
 using Forms = System.Windows.Forms;
@@ -9,9 +10,19 @@ namespace Opal;
 
 public partial class App : System.Windows.Application
 {
+    private const long MaxErrorLogBytes = 256 * 1024;
+    private static readonly Regex SecretRedactionRegex = new(
+        @"(AIza[A-Za-z0-9_\-]{10,}|gsk_[A-Za-z0-9_\-]{10,}|sk-[A-Za-z0-9_\-]{10,}|dpapi:[A-Za-z0-9+/=]+|Bearer\s+[A-Za-z0-9_\-\.=]+|([?&](?:key|api_key|token)=)[^&\s]+)",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
     private Mutex? _singleInstanceMutex;
+    private bool _ownsMutex;
     private Forms.NotifyIcon? _trayIcon;
+    private Forms.ContextMenuStrip? _trayMenu;
+    private Icon? _trayIconHandle;
     private MainWindow? _mainWindow;
+    private bool _syncingTray;
+    private int _exiting;
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -19,13 +30,7 @@ public partial class App : System.Windows.Application
 
         DispatcherUnhandledException += (_, exArgs) =>
         {
-            try
-            {
-                string logDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Opal");
-                Directory.CreateDirectory(logDir);
-                File.AppendAllText(Path.Combine(logDir, "error.log"), $"[{DateTime.Now:O}] {exArgs.Exception}\n\n");
-            }
-            catch { }
+            AppendSafeErrorLog(exArgs.Exception);
             exArgs.Handled = true;
         };
 
@@ -40,7 +45,7 @@ public partial class App : System.Windows.Application
             }
             catch (Exception ex)
             {
-                File.WriteAllText(Path.Combine(e.Args[1], "error.txt"), ex.ToString());
+                File.WriteAllText(Path.Combine(e.Args[1], "error.txt"), RedactSecrets(ex.ToString()));
                 Shutdown(1);
             }
             return;
@@ -57,7 +62,7 @@ public partial class App : System.Windows.Application
             }
             catch (Exception ex)
             {
-                File.WriteAllText(Path.Combine(e.Args[1], "error.txt"), ex.ToString());
+                File.WriteAllText(Path.Combine(e.Args[1], "error.txt"), RedactSecrets(ex.ToString()));
                 Shutdown(1);
             }
             return;
@@ -74,7 +79,7 @@ public partial class App : System.Windows.Application
             }
             catch (Exception ex)
             {
-                File.WriteAllText(Path.Combine(e.Args[1], "error.txt"), ex.ToString());
+                File.WriteAllText(Path.Combine(e.Args[1], "error.txt"), RedactSecrets(ex.ToString()));
                 Shutdown(1);
             }
             return;
@@ -91,7 +96,7 @@ public partial class App : System.Windows.Application
             }
             catch (Exception ex)
             {
-                File.WriteAllText(Path.Combine(e.Args[1], "error.txt"), ex.ToString());
+                File.WriteAllText(Path.Combine(e.Args[1], "error.txt"), RedactSecrets(ex.ToString()));
                 Shutdown(1);
             }
             return;
@@ -108,7 +113,7 @@ public partial class App : System.Windows.Application
             }
             catch (Exception ex)
             {
-                File.WriteAllText(Path.Combine(e.Args[1], "error.txt"), ex.ToString());
+                File.WriteAllText(Path.Combine(e.Args[1], "error.txt"), RedactSecrets(ex.ToString()));
                 Shutdown(1);
             }
             return;
@@ -125,7 +130,7 @@ public partial class App : System.Windows.Application
             }
             catch (Exception ex)
             {
-                File.WriteAllText(Path.Combine(e.Args[1], "error.txt"), ex.ToString());
+                File.WriteAllText(Path.Combine(e.Args[1], "error.txt"), RedactSecrets(ex.ToString()));
                 Shutdown(1);
             }
             return;
@@ -150,8 +155,20 @@ public partial class App : System.Windows.Application
             return;
         }
 
-        _singleInstanceMutex = new Mutex(true, @"Global\Opal_LiquidGlass_HUD_v1", out bool isNew);
-        if (!isNew)
+        // Session-scoped mutex (Local\) so multi-user/RDP sessions don't collide and ACL denials never crash.
+        try
+        {
+            _singleInstanceMutex = new Mutex(true, @"Local\Opal_LiquidGlass_HUD_v1", out bool isNew);
+            _ownsMutex = isNew;
+            if (!isNew)
+            {
+                _singleInstanceMutex.Dispose();
+                _singleInstanceMutex = null;
+                Shutdown(0);
+                return;
+            }
+        }
+        catch (UnauthorizedAccessException)
         {
             Shutdown(0);
             return;
@@ -161,6 +178,14 @@ public partial class App : System.Windows.Application
         _ = Task.Run(OpalSecurity.HardenDefaultOpalDirectories);
 
         _mainWindow = new MainWindow(showcaseMode: false);
+        _mainWindow.Closed += (_, _) =>
+        {
+            if (Interlocked.Exchange(ref _exiting, 1) == 0)
+            {
+                DisposeTrayIcon();
+                Shutdown(0);
+            }
+        };
         _mainWindow.Show();
         SetupTrayIcon();
 
@@ -172,6 +197,38 @@ public partial class App : System.Windows.Application
         {
             ShowSetupWizard();
         }
+    }
+
+    private static string RedactSecrets(string input)
+    {
+        if (string.IsNullOrEmpty(input)) return string.Empty;
+        return SecretRedactionRegex.Replace(input, m =>
+            m.Groups[2].Success ? m.Groups[2].Value + "[REDACTED]" : "[REDACTED]");
+    }
+
+    private static void AppendSafeErrorLog(Exception ex)
+    {
+        try
+        {
+            string logDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Opal");
+            Directory.CreateDirectory(logDir);
+            string logPath = Path.Combine(logDir, "error.log");
+
+            if (File.Exists(logPath))
+            {
+                var fi = new FileInfo(logPath);
+                if (fi.Length >= MaxErrorLogBytes)
+                {
+                    string rotated = logPath + ".old";
+                    File.Move(logPath, rotated, overwrite: true);
+                }
+            }
+
+            string sanitized = RedactSecrets(ex.ToString());
+            if (sanitized.Length > 16384) sanitized = sanitized[..16384] + "\n...[truncated]";
+            File.AppendAllText(logPath, $"[{DateTime.Now:O}] {sanitized}\n\n");
+        }
+        catch { }
     }
 
     private SetupWizardWindow? _wizard;
@@ -225,16 +282,19 @@ public partial class App : System.Windows.Application
     private void SetupTrayIcon()
     {
         var menu = new Forms.ContextMenuStrip();
+        _trayMenu = menu;
 
-        var toggleItem = new Forms.ToolStripMenuItem("Show / Hide Opal  (Ctrl+Shift+Space)");
+        var initBindings = _mainWindow?.CurrentInputBindings ?? OpalInputBindings.Load();
+
+        var toggleItem = new Forms.ToolStripMenuItem($"Show / Hide Opal  ({initBindings.ToggleIslandHotkey})");
         toggleItem.Click += (_, _) => Dispatcher.Invoke(() => _mainWindow?.ToggleManualVisibility());
         menu.Items.Add(toggleItem);
 
-        var voiceItem = new Forms.ToolStripMenuItem("Start / Stop Opal Voice (Gemini 4 Live)  (Ctrl+Alt+Space)");
+        var voiceItem = new Forms.ToolStripMenuItem($"Start / Stop Opal Voice (Gemini 4 Live)  ({initBindings.ToggleVoiceHotkey})");
         voiceItem.Click += (_, _) => Dispatcher.Invoke(() => _mainWindow?.ToggleVoiceFromHotkey());
         menu.Items.Add(voiceItem);
 
-        var flowItem = new Forms.ToolStripMenuItem("Flow Dictation (Whisper Flow · Any App)  (Ctrl+Shift+D)");
+        var flowItem = new Forms.ToolStripMenuItem($"Flow Dictation (Whisper Flow · Any App)  ({initBindings.ToggleFlowHotkey})");
         flowItem.Click += (_, _) => Dispatcher.Invoke(() => _mainWindow?.ToggleFlowDictation());
         menu.Items.Add(flowItem);
 
@@ -252,7 +312,11 @@ public partial class App : System.Windows.Application
         var curSettings = flowSvc?.Settings ?? FlowSettings.Load();
 
         var voiceEditMi = new Forms.ToolStripMenuItem("Voice Text Editing (Opt-In · Rewrite Selected Text)") { Checked = curSettings.VoiceEditEnabled, CheckOnClick = true };
-        voiceEditMi.CheckedChanged += (_, _) => Dispatcher.Invoke(() => _mainWindow?.SetFlowVoiceEditEnabled(voiceEditMi.Checked));
+        voiceEditMi.CheckedChanged += (_, _) =>
+        {
+            if (_syncingTray) return;
+            Dispatcher.Invoke(() => _mainWindow?.SetFlowVoiceEditEnabled(voiceEditMi.Checked));
+        };
         flowMenu.DropDownItems.Add(voiceEditMi);
         flowMenu.DropDownItems.Add(new Forms.ToolStripSeparator());
 
@@ -270,7 +334,9 @@ public partial class App : System.Windows.Application
             mi.Click += (_, _) => Dispatcher.Invoke(() =>
             {
                 _mainWindow?.Flow.UpdateSettings(s => s.Provider = key);
-                foreach (var (o, ok) in engItems) o.Checked = string.Equals(ok, key, StringComparison.OrdinalIgnoreCase);
+                _syncingTray = true;
+                try { foreach (var (o, ok) in engItems) o.Checked = string.Equals(ok, key, StringComparison.OrdinalIgnoreCase); }
+                finally { _syncingTray = false; }
             });
             engItems.Add((mi, key));
             flowMenu.DropDownItems.Add(mi);
@@ -285,7 +351,9 @@ public partial class App : System.Windows.Application
             mi.Click += (_, _) => Dispatcher.Invoke(() =>
             {
                 _mainWindow?.Flow.UpdateSettings(s => s.LocalWhisperModel = mdl);
-                foreach (var (o, om) in modelItems) o.Checked = string.Equals(om, mdl, StringComparison.OrdinalIgnoreCase);
+                _syncingTray = true;
+                try { foreach (var (o, om) in modelItems) o.Checked = string.Equals(om, mdl, StringComparison.OrdinalIgnoreCase); }
+                finally { _syncingTray = false; }
             });
             modelItems.Add((mi, mdl));
             modelSub.DropDownItems.Add(mi);
@@ -293,19 +361,35 @@ public partial class App : System.Windows.Application
         flowMenu.DropDownItems.Add(modelSub);
 
         var smartCleanMi = new Forms.ToolStripMenuItem("Smart Cleanup (Filler Words & Self-Corrections)") { Checked = curSettings.SmartCleanup, CheckOnClick = true };
-        smartCleanMi.CheckedChanged += (_, _) => Dispatcher.Invoke(() => _mainWindow?.Flow.UpdateSettings(s => s.SmartCleanup = smartCleanMi.Checked));
+        smartCleanMi.CheckedChanged += (_, _) =>
+        {
+            if (_syncingTray) return;
+            Dispatcher.Invoke(() => _mainWindow?.Flow.UpdateSettings(s => s.SmartCleanup = smartCleanMi.Checked));
+        };
         flowMenu.DropDownItems.Add(smartCleanMi);
 
         var toneMi = new Forms.ToolStripMenuItem("App Context-Aware Tone (Chat / Docs / Code)") { Checked = string.Equals(curSettings.ToneMode, "Auto", StringComparison.OrdinalIgnoreCase), CheckOnClick = true };
-        toneMi.CheckedChanged += (_, _) => Dispatcher.Invoke(() => _mainWindow?.Flow.UpdateSettings(s => s.ToneMode = toneMi.Checked ? "Auto" : "Verbatim"));
+        toneMi.CheckedChanged += (_, _) =>
+        {
+            if (_syncingTray) return;
+            Dispatcher.Invoke(() => _mainWindow?.Flow.UpdateSettings(s => s.ToneMode = toneMi.Checked ? "Auto" : "Verbatim"));
+        };
         flowMenu.DropDownItems.Add(toneMi);
 
         var swissMi = new Forms.ToolStripMenuItem("Swiss Orthography (ss instead of ß)") { Checked = curSettings.SwissOrthographySs, CheckOnClick = true };
-        swissMi.CheckedChanged += (_, _) => Dispatcher.Invoke(() => _mainWindow?.Flow.UpdateSettings(s => s.SwissOrthographySs = swissMi.Checked));
+        swissMi.CheckedChanged += (_, _) =>
+        {
+            if (_syncingTray) return;
+            Dispatcher.Invoke(() => _mainWindow?.Flow.UpdateSettings(s => s.SwissOrthographySs = swissMi.Checked));
+        };
         flowMenu.DropDownItems.Add(swissMi);
 
         var whisperBoostMi = new Forms.ToolStripMenuItem("Whisper Mode (+8 dB Quiet Speaking Boost)") { Checked = curSettings.WhisperQuietBoost, CheckOnClick = true };
-        whisperBoostMi.CheckedChanged += (_, _) => Dispatcher.Invoke(() => _mainWindow?.Flow.UpdateSettings(s => s.WhisperQuietBoost = whisperBoostMi.Checked));
+        whisperBoostMi.CheckedChanged += (_, _) =>
+        {
+            if (_syncingTray) return;
+            Dispatcher.Invoke(() => _mainWindow?.Flow.UpdateSettings(s => s.WhisperQuietBoost = whisperBoostMi.Checked));
+        };
         flowMenu.DropDownItems.Add(whisperBoostMi);
 
         flowMenu.DropDownItems.Add(new Forms.ToolStripSeparator());
@@ -319,24 +403,32 @@ public partial class App : System.Windows.Application
             try
             {
                 FlowSettings.Load().Save();
-                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("notepad.exe", $"\"{FlowSettings.SettingsPath}\"") { UseShellExecute = true });
+                using var _ = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("notepad.exe", $"\"{FlowSettings.SettingsPath}\"") { UseShellExecute = true });
             }
             catch { }
         };
         flowMenu.DropDownItems.Add(openVocabMi);
         menu.Items.Add(flowMenu);
 
-        // Keep quick tray checkboxes synced whenever the user edits settings in Opal Flow Studio!
+        // Keep quick tray checkboxes synced WITHOUT triggering CheckedChanged feedback loops!
         flowMenu.DropDownOpening += (_, _) =>
         {
-            var latest = _mainWindow?.Flow.Settings ?? FlowSettings.Load();
-            voiceEditMi.Checked = latest.VoiceEditEnabled;
-            smartCleanMi.Checked = latest.SmartCleanup;
-            toneMi.Checked = string.Equals(latest.ToneMode, "Auto", StringComparison.OrdinalIgnoreCase);
-            swissMi.Checked = latest.SwissOrthographySs;
-            whisperBoostMi.Checked = latest.WhisperQuietBoost;
-            foreach (var (o, ok) in engItems) o.Checked = string.Equals(ok, latest.Provider, StringComparison.OrdinalIgnoreCase);
-            foreach (var (o, om) in modelItems) o.Checked = string.Equals(om, latest.LocalWhisperModel, StringComparison.OrdinalIgnoreCase);
+            _syncingTray = true;
+            try
+            {
+                var latest = _mainWindow?.Flow.Settings ?? FlowSettings.Load();
+                voiceEditMi.Checked = latest.VoiceEditEnabled;
+                smartCleanMi.Checked = latest.SmartCleanup;
+                toneMi.Checked = string.Equals(latest.ToneMode, "Auto", StringComparison.OrdinalIgnoreCase);
+                swissMi.Checked = latest.SwissOrthographySs;
+                whisperBoostMi.Checked = latest.WhisperQuietBoost;
+                foreach (var (o, ok) in engItems) o.Checked = string.Equals(ok, latest.Provider, StringComparison.OrdinalIgnoreCase);
+                foreach (var (o, om) in modelItems) o.Checked = string.Equals(om, latest.LocalWhisperModel, StringComparison.OrdinalIgnoreCase);
+            }
+            finally
+            {
+                _syncingTray = false;
+            }
         };
 
         var setupItem = new Forms.ToolStripMenuItem("Opal Setup & Preferences...");
@@ -349,7 +441,10 @@ public partial class App : System.Windows.Application
             CheckOnClick = true
         };
         vscreenModeItem.CheckedChanged += (_, _) =>
+        {
+            if (_syncingTray) return;
             Dispatcher.Invoke(() => _mainWindow?.SetVirtualScreenMode(vscreenModeItem.Checked));
+        };
         menu.Items.Add(vscreenModeItem);
 
         var peekVScreenItem = new Forms.ToolStripMenuItem("Peek Virtual Screen (Live Preview)");
@@ -373,11 +468,23 @@ public partial class App : System.Windows.Application
             mi.Click += (_, _) => Dispatcher.Invoke(() =>
             {
                 _mainWindow?.SetIdleStyle(st);
-                foreach (var (other, ost) in styleItems) other.Checked = ost == st;
+                _syncingTray = true;
+                try { foreach (var (other, ost) in styleItems) other.Checked = ost == st; }
+                finally { _syncingTray = false; }
             });
             styleItems.Add((mi, st));
             idleStyleMenu.DropDownItems.Add(mi);
         }
+        idleStyleMenu.DropDownOpening += (_, _) =>
+        {
+            _syncingTray = true;
+            try
+            {
+                var cur = _mainWindow?.IdleStyle ?? Opal.MainWindow.LoadPersistedIdleStyle();
+                foreach (var (other, ost) in styleItems) other.Checked = ost == cur;
+            }
+            finally { _syncingTray = false; }
+        };
         menu.Items.Add(idleStyleMenu);
 
         // Real-Time Opal Signature Obsidian Cursor Submenu (On/Off, Mode, Color Tint, Preview)
@@ -390,7 +497,10 @@ public partial class App : System.Windows.Application
             CheckOnClick = true
         };
         curEnabledMi.CheckedChanged += (_, _) =>
+        {
+            if (_syncingTray) return;
             Dispatcher.Invoke(() => _mainWindow?.CursorOverlay?.UpdateSettings(s => s.Enabled = curEnabledMi.Checked));
+        };
         cursorMenu.DropDownItems.Add(curEnabledMi);
 
         var curAutoMi = new Forms.ToolStripMenuItem("Show When Opal Acts (Auto)")
@@ -404,12 +514,16 @@ public partial class App : System.Windows.Application
         curAutoMi.Click += (_, _) => Dispatcher.Invoke(() =>
         {
             _mainWindow?.CursorOverlay?.UpdateSettings(s => s.Mode = "Auto");
-            curAutoMi.Checked = true; curAlwaysMi.Checked = false;
+            _syncingTray = true;
+            try { curAutoMi.Checked = true; curAlwaysMi.Checked = false; }
+            finally { _syncingTray = false; }
         });
         curAlwaysMi.Click += (_, _) => Dispatcher.Invoke(() =>
         {
             _mainWindow?.CursorOverlay?.UpdateSettings(s => s.Mode = "Always");
-            curAutoMi.Checked = false; curAlwaysMi.Checked = true;
+            _syncingTray = true;
+            try { curAutoMi.Checked = false; curAlwaysMi.Checked = true; }
+            finally { _syncingTray = false; }
         });
         cursorMenu.DropDownItems.Add(curAutoMi);
         cursorMenu.DropDownItems.Add(curAlwaysMi);
@@ -420,7 +534,10 @@ public partial class App : System.Windows.Application
             CheckOnClick = true
         };
         curBadgeMi.CheckedChanged += (_, _) =>
+        {
+            if (_syncingTray) return;
             Dispatcher.Invoke(() => _mainWindow?.CursorOverlay?.UpdateSettings(s => s.ShowActionBadge = curBadgeMi.Checked));
+        };
         cursorMenu.DropDownItems.Add(curBadgeMi);
 
         cursorMenu.DropDownItems.Add(new Forms.ToolStripSeparator());
@@ -440,7 +557,9 @@ public partial class App : System.Windows.Application
             mi.Click += (_, _) => Dispatcher.Invoke(() =>
             {
                 _mainWindow?.CursorOverlay?.UpdateSettings(s => s.Accent = key);
-                foreach (var (o, ok) in accentItems) o.Checked = string.Equals(ok, key, StringComparison.OrdinalIgnoreCase);
+                _syncingTray = true;
+                try { foreach (var (o, ok) in accentItems) o.Checked = string.Equals(ok, key, StringComparison.OrdinalIgnoreCase); }
+                finally { _syncingTray = false; }
             });
             accentItems.Add((mi, key));
             accentSub.DropDownItems.Add(mi);
@@ -451,6 +570,22 @@ public partial class App : System.Windows.Application
         var curTestMi = new Forms.ToolStripMenuItem("Preview Obsidian Cursor & Click Ripple");
         curTestMi.Click += (_, _) => Dispatcher.Invoke(() => _mainWindow?.CursorOverlay?.TriggerTestPreview());
         cursorMenu.DropDownItems.Add(curTestMi);
+
+        cursorMenu.DropDownOpening += (_, _) =>
+        {
+            _syncingTray = true;
+            try
+            {
+                var latestCursor = _mainWindow?.CursorOverlay?.Settings ?? OpalCursorSettings.Load();
+                curEnabledMi.Checked = latestCursor.Enabled;
+                bool isAlways = string.Equals(latestCursor.Mode, "Always", StringComparison.OrdinalIgnoreCase);
+                curAutoMi.Checked = !isAlways;
+                curAlwaysMi.Checked = isAlways;
+                curBadgeMi.Checked = latestCursor.ShowActionBadge;
+                foreach (var (o, ok) in accentItems) o.Checked = string.Equals(ok, latestCursor.Accent, StringComparison.OrdinalIgnoreCase);
+            }
+            finally { _syncingTray = false; }
+        };
         menu.Items.Add(cursorMenu);
 
         menu.Items.Add(new Forms.ToolStripSeparator());
@@ -461,7 +596,10 @@ public partial class App : System.Windows.Application
             CheckOnClick = true
         };
         mouseSideItem.CheckedChanged += (_, _) =>
+        {
+            if (_syncingTray) return;
             Dispatcher.Invoke(() => { if (_mainWindow is not null) _mainWindow.RearSideButtonForVoice = mouseSideItem.Checked; });
+        };
         menu.Items.Add(mouseSideItem);
 
         var mouseFlowItem = new Forms.ToolStripMenuItem("Forward Mouse Button → Flow Dictation (Hold/Tap)")
@@ -470,7 +608,10 @@ public partial class App : System.Windows.Application
             CheckOnClick = true
         };
         mouseFlowItem.CheckedChanged += (_, _) =>
+        {
+            if (_syncingTray) return;
             Dispatcher.Invoke(() => { if (_mainWindow is not null) _mainWindow.ForwardSideButtonForFlow = mouseFlowItem.Checked; });
+        };
         menu.Items.Add(mouseFlowItem);
 
         var fullscreenItem = new Forms.ToolStripMenuItem("Auto-hide in Fullscreen & Games")
@@ -479,7 +620,10 @@ public partial class App : System.Windows.Application
             CheckOnClick = true
         };
         fullscreenItem.CheckedChanged += (_, _) =>
+        {
+            if (_syncingTray) return;
             Dispatcher.Invoke(() => { if (_mainWindow is not null) _mainWindow.AutoHideOnFullscreen = fullscreenItem.Checked; });
+        };
         menu.Items.Add(fullscreenItem);
 
         var autostartItem = new Forms.ToolStripMenuItem("Launch at Windows Startup")
@@ -487,8 +631,31 @@ public partial class App : System.Windows.Application
             Checked = AutostartHelper.IsEnabled(),
             CheckOnClick = true
         };
-        autostartItem.CheckedChanged += (_, _) => AutostartHelper.SetEnabled(autostartItem.Checked);
+        autostartItem.CheckedChanged += (_, _) =>
+        {
+            if (_syncingTray) return;
+            AutostartHelper.SetEnabled(autostartItem.Checked);
+        };
         menu.Items.Add(autostartItem);
+
+        // Sync top-level hotkey labels & all checkmarks whenever the tray menu opens
+        menu.Opening += (_, _) =>
+        {
+            _syncingTray = true;
+            try
+            {
+                var b = _mainWindow?.CurrentInputBindings ?? OpalInputBindings.Load();
+                toggleItem.Text = $"Show / Hide Opal  ({b.ToggleIslandHotkey})";
+                voiceItem.Text = $"Start / Stop Opal Voice (Gemini 4 Live)  ({b.ToggleVoiceHotkey})";
+                flowItem.Text = $"Flow Dictation (Whisper Flow · Any App)  ({b.ToggleFlowHotkey})";
+                vscreenModeItem.Checked = _mainWindow?.IsVirtualScreenMode ?? VirtualScreenService.LoadPersistedMode();
+                mouseSideItem.Checked = _mainWindow?.RearSideButtonForVoice ?? true;
+                mouseFlowItem.Checked = _mainWindow?.ForwardSideButtonForFlow ?? true;
+                fullscreenItem.Checked = _mainWindow?.AutoHideOnFullscreen ?? true;
+                autostartItem.Checked = AutostartHelper.IsEnabled();
+            }
+            finally { _syncingTray = false; }
+        };
 
         menu.Items.Add(new Forms.ToolStripSeparator());
 
@@ -499,9 +666,10 @@ public partial class App : System.Windows.Application
         exitItem.Click += (_, _) => Dispatcher.Invoke(ExitApplication);
         menu.Items.Add(exitItem);
 
+        _trayIconHandle = CreateOpalTrayIcon();
         _trayIcon = new Forms.NotifyIcon
         {
-            Icon = CreateOpalTrayIcon(),
+            Icon = _trayIconHandle,
             Text = "Opal — Liquid Glass Dynamic Island (Powered by DeskDive @lymvista)",
             ContextMenuStrip = menu,
             Visible = true
@@ -509,19 +677,48 @@ public partial class App : System.Windows.Application
         _trayIcon.DoubleClick += (_, _) => Dispatcher.Invoke(() => _mainWindow?.ToggleManualVisibility());
     }
 
+    private void DisposeTrayIcon()
+    {
+        try
+        {
+            if (_trayIcon is not null)
+            {
+                _trayIcon.Visible = false;
+                _trayIcon.ContextMenuStrip = null;
+                _trayIcon.Icon = null;
+                _trayIcon.Dispose();
+                _trayIcon = null;
+            }
+        }
+        catch { }
+
+        try { _trayMenu?.Dispose(); _trayMenu = null; } catch { }
+        try { _trayIconHandle?.Dispose(); _trayIconHandle = null; } catch { }
+    }
+
     private void ExitApplication()
     {
-        if (_trayIcon is not null) { _trayIcon.Visible = false; _trayIcon.Dispose(); _trayIcon = null; }
+        if (Interlocked.Exchange(ref _exiting, 1) != 0) return;
+        DisposeTrayIcon();
         _mainWindow?.ShutdownCleanly();
-        _mainWindow?.Close();
+        try { _mainWindow?.Close(); } catch { }
         Shutdown(0);
     }
 
     protected override void OnExit(ExitEventArgs e)
     {
-        if (_trayIcon is not null) { _trayIcon.Visible = false; _trayIcon.Dispose(); }
+        DisposeTrayIcon();
         _mainWindow?.ShutdownCleanly();
-        _singleInstanceMutex?.Dispose();
+        if (_singleInstanceMutex is not null)
+        {
+            if (_ownsMutex)
+            {
+                try { _singleInstanceMutex.ReleaseMutex(); } catch { }
+                _ownsMutex = false;
+            }
+            try { _singleInstanceMutex.Dispose(); } catch { }
+            _singleInstanceMutex = null;
+        }
         base.OnExit(e);
     }
 
@@ -561,6 +758,14 @@ public partial class App : System.Windows.Application
         g.DrawEllipse(pen, 2, 2, 28, 28);
 
         IntPtr hIcon = bmp.GetHicon();
-        return Icon.FromHandle(hIcon);
+        try
+        {
+            using var tempIcon = Icon.FromHandle(hIcon);
+            return (Icon)tempIcon.Clone();
+        }
+        finally
+        {
+            NativeMethods.DestroyIcon(hIcon);
+        }
     }
 }

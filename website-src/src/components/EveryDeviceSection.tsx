@@ -6,17 +6,26 @@ type WorkspaceView = 'background' | 'peek' | 'brought';
 const VSCREEN_LOGS = [
   { t: '00.12s', action: 'desktop_batch(5 steps)', detail: 'Filled expense fields on Virtual Screen · 0 cursor steal' },
   { t: '00.38s', action: 'Win32 CreateDesktopW', detail: 'Isolated OpalVirtualScreen (1920×1080) active' },
-  { t: '00.64s', action: 'highlight_on_screen', detail: 'Target controls verified · 0.0 px mixed-DPI drift' },
+  { t: '00.64s', action: 'overlay_annotate', detail: 'Target controls verified · 0.0 px mixed-DPI drift' },
   { t: '00.91s', action: 'Safety Gate Armed', detail: 'Paused before Submit · Ready for Peek or Bring Here' },
 ];
 
 /**
  * Pure Monochrome Black & White + Subtle Sky-Blue (#38BDF8) Windows 11 Isolated Virtual Screen Showcase.
- * Zero neon green, zero blurry wireframes — real V4 Windows 11 desktop visuals.
+ * Zero neon green, zero duplicate islands, matched Ledger capture on Virtual Screen & Peek PiP.
  */
 export const EveryDeviceSection: React.FC = () => {
   const [viewMode, setViewMode] = useState<WorkspaceView>('peek');
   const [userClicks, setUserClicks] = useState(0);
+
+  const testPillLabel =
+    viewMode === 'brought'
+      ? userClicks === 0
+        ? 'Window brought to Display 1 · Click to interact'
+        : `Brought window clicked ${userClicks}× on your screen`
+      : userClicks === 0
+        ? 'Click here to test — never disturbs Virtual Screen'
+        : `Your screen clicked ${userClicks}× · Opal unaffected`;
 
   return (
     <section
@@ -54,9 +63,13 @@ export const EveryDeviceSection: React.FC = () => {
           </div>
         </div>
 
-        {/* Interactive Monochrome Dynamic Island Switcher (Subtle Sky-Blue active state ONLY) */}
+        {/* Interactive Monochrome Dynamic Island Switcher */}
         <div className="flex justify-center mb-10">
-          <div className="inline-flex flex-wrap items-center gap-1.5 px-3 py-2 rounded-full bg-[#090a0f] text-white border border-white/14 shadow-[0_18px_45px_rgba(0,0,0,0.22)]">
+          <div
+            className="inline-flex flex-wrap items-center justify-center gap-1.5 px-3 py-2 rounded-full bg-[#090a0f] text-white border border-white/14 shadow-[0_18px_45px_rgba(0,0,0,0.22)]"
+            role="group"
+            aria-label="Virtual Screen display mode"
+          >
             <div className="flex items-center gap-2 pl-2 pr-3 border-r border-white/14">
               <OpalMark size={20} inverted />
               <span className="text-[12.5px] font-semibold tracking-tight">Opal Island</span>
@@ -65,33 +78,36 @@ export const EveryDeviceSection: React.FC = () => {
 
             <button
               type="button"
+              aria-pressed={viewMode === 'background'}
               onClick={() => setViewMode('background')}
               className={`px-3.5 py-1.5 rounded-full text-[12px] font-medium transition-colors cursor-pointer ${
                 viewMode === 'background'
                   ? 'bg-white text-[#090a0f]'
-                  : 'text-white/70 hover:text-white hover:bg-white/10'
+                  : 'text-white/75 hover:text-white hover:bg-white/10'
               }`}
             >
               Virtual Screen (Hidden)
             </button>
             <button
               type="button"
+              aria-pressed={viewMode === 'peek'}
               onClick={() => setViewMode('peek')}
               className={`px-3.5 py-1.5 rounded-full text-[12px] font-medium transition-colors cursor-pointer ${
                 viewMode === 'peek'
                   ? 'bg-white text-[#090a0f] font-semibold ring-1 ring-[#38bdf8]/50'
-                  : 'text-white/70 hover:text-white hover:bg-white/10'
+                  : 'text-white/75 hover:text-white hover:bg-white/10'
               }`}
             >
               Peek Live
             </button>
             <button
               type="button"
+              aria-pressed={viewMode === 'brought'}
               onClick={() => setViewMode('brought')}
               className={`px-3.5 py-1.5 rounded-full text-[12px] font-medium transition-colors cursor-pointer ${
                 viewMode === 'brought'
                   ? 'bg-[#38bdf8] text-[#090a0f] font-semibold'
-                  : 'text-white/70 hover:text-white hover:bg-white/10'
+                  : 'text-white/75 hover:text-white hover:bg-white/10'
               }`}
             >
               Bring to My Screen
@@ -104,18 +120,22 @@ export const EveryDeviceSection: React.FC = () => {
           {/* LEFT: YOUR ACTIVE WINDOWS 11 SCREEN */}
           <div className="lg:col-span-6 rounded-[24px] bg-white border border-black/[0.06] shadow-[0_10px_36px_rgba(0,0,0,0.04)] p-6 md:p-7 flex flex-col justify-between">
             <div>
-              <div className="flex items-center justify-between gap-3 mb-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
                 <span className="text-[12px] font-semibold uppercase tracking-[0.06em] text-[#6e6e73]">
                   DISPLAY 1 · YOUR ACTIVE SCREEN
                 </span>
                 <span className="px-2.5 py-1 rounded-full bg-[#f5f5f7] text-[#1d1d1f] text-[11px] font-medium tabular">
-                  0 Cursor Steal · 100% Free
+                  {viewMode === 'brought'
+                    ? 'Brought Here · Ready for Review'
+                    : '0 Cursor Steal · 100% Free'}
                 </span>
               </div>
 
-              <div
+              <button
+                type="button"
                 onClick={() => setUserClicks((c) => c + 1)}
-                className="relative aspect-[16/10] rounded-[16px] bg-[#090a0f] border border-black/10 overflow-hidden cursor-pointer select-none group"
+                aria-label={testPillLabel}
+                className="relative block w-full text-left aspect-[16/10] rounded-[16px] bg-[#090a0f] border border-black/10 overflow-hidden cursor-pointer select-none group"
               >
                 <img
                   src={
@@ -123,44 +143,40 @@ export const EveryDeviceSection: React.FC = () => {
                       ? '/opal/v4/v4_04_ledger_receipt.jpg'
                       : '/opal/v4/v4_03_gmail_dictation.jpg'
                   }
-                  alt="Your active Windows 11 desktop stays 100% yours"
+                  alt={
+                    viewMode === 'brought'
+                      ? 'Ledger Finance window brought onto your active Windows 11 desktop'
+                      : 'Your active Windows 11 desktop stays 100% yours'
+                  }
                   className="w-full h-full object-cover opacity-95 group-hover:opacity-100 transition-opacity"
                 />
 
-                {/* Top mini Opal Dynamic Island inside your monitor */}
-                <div className="absolute top-3 left-1/2 -translate-x-1/2 px-3 py-1 rounded-full bg-[#090a0f]/92 border border-white/16 text-white text-[10.5px] font-medium flex items-center gap-2 backdrop-blur-md">
-                  <span className="w-1.5 h-1.5 rounded-full bg-[#38bdf8]" />
-                  <span>
-                    {viewMode === 'brought'
-                      ? 'Brought to your screen · Ready for review'
-                      : 'Virtual Screen active · 3/4 steps'}
-                  </span>
-                </div>
-
                 {/* Live PiP overlay when Peek is active */}
                 {viewMode === 'peek' && (
-                  <div className="absolute bottom-3 right-3 w-[44%] rounded-[12px] bg-[#090a0f]/95 border border-white/20 p-2 shadow-2xl backdrop-blur-md">
-                    <div className="flex items-center justify-between text-[9px] text-white/80 mb-1.5 px-0.5">
-                      <span className="flex items-center gap-1">
-                        <span className="w-1.5 h-1.5 rounded-full bg-[#38bdf8]" />
-                        Opal VScreen · 15 FPS
+                  <div className="absolute bottom-2.5 right-2.5 sm:bottom-3 sm:right-3 w-[43%] sm:w-[44%] rounded-[12px] bg-[#090a0f]/95 border border-white/20 p-1.5 sm:p-2 shadow-2xl backdrop-blur-md">
+                    <div className="flex items-center justify-between text-[8.5px] sm:text-[9px] text-white/85 mb-1 sm:mb-1.5 px-0.5">
+                      <span className="flex items-center gap-1 truncate">
+                        <span className="w-1.5 h-1.5 rounded-full bg-[#38bdf8] shrink-0" />
+                        <span className="truncate">Opal VScreen · 15 FPS</span>
                       </span>
-                      <span className="tabular text-white/55">1920×1080</span>
+                      <span className="tabular text-white/60 hidden sm:inline">1920×1080</span>
                     </div>
                     <img
                       src="/opal/v4/v4_04_ledger_receipt.jpg"
-                      alt="Live Peek Picture-in-Picture preview"
+                      alt="Live Peek Picture-in-Picture preview of Ledger Finance on Virtual Screen"
                       className="w-full aspect-[16/9] object-cover rounded-[7px]"
                     />
                   </div>
                 )}
 
-                <div className="absolute bottom-3 left-3 px-3 py-1.5 rounded-full bg-[#090a0f]/82 border border-white/12 text-white/92 text-[11px] backdrop-blur-md">
-                  {userClicks === 0
-                    ? 'Click here to test — never disturbs Virtual Screen'
-                    : `Your screen clicked ${userClicks}× · Opal unaffected`}
-                </div>
-              </div>
+                <span
+                  className={`absolute bottom-2.5 left-2.5 sm:bottom-3 sm:left-3 px-3 py-1.5 rounded-full bg-[#090a0f]/86 border border-white/15 text-white text-[10.5px] sm:text-[11px] backdrop-blur-md truncate ${
+                    viewMode === 'peek' ? 'max-w-[49%] sm:max-w-[50%]' : 'max-w-[calc(100%-1.5rem)]'
+                  }`}
+                >
+                  {testPillLabel}
+                </span>
+              </button>
             </div>
 
             <div className="mt-5 pt-4 border-t border-black/[0.06] flex items-center justify-between text-[13px] text-[#515154]">
@@ -172,8 +188,8 @@ export const EveryDeviceSection: React.FC = () => {
           {/* RIGHT: OPAL ISOLATED VIRTUAL SCREEN */}
           <div className="lg:col-span-6 rounded-[24px] bg-[#090a0f] text-white border border-white/[0.08] shadow-[0_18px_48px_rgba(0,0,0,0.20)] p-6 md:p-7 flex flex-col justify-between">
             <div>
-              <div className="flex items-center justify-between gap-3 mb-4">
-                <span className="text-[12px] font-semibold uppercase tracking-[0.06em] text-white/60">
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+                <span className="text-[12px] font-semibold uppercase tracking-[0.06em] text-white/65">
                   OPAL VIRTUAL SCREEN · BACKGROUND 1920×1080
                 </span>
                 <span className="px-2.5 py-1 rounded-full bg-[#38bdf8]/15 border border-[#38bdf8]/35 text-[#7dd3fc] text-[11px] font-semibold tabular">
@@ -183,13 +199,13 @@ export const EveryDeviceSection: React.FC = () => {
 
               <div className="relative aspect-[16/10] rounded-[16px] bg-[#050608] border border-white/12 overflow-hidden">
                 <img
-                  src="/opal/v4/v4_05_explorer_sort.jpg"
-                  alt="Opal Virtual Screen executing background tasks"
+                  src="/opal/v4/v4_04_ledger_receipt.jpg"
+                  alt="Opal Virtual Screen filling Ledger Finance expense reimbursement in background"
                   className={`w-full h-full object-cover transition-all duration-500 ${
                     viewMode === 'background' ? 'opacity-65 scale-[1.01]' : 'opacity-92'
                   }`}
                 />
-                <div className="absolute inset-x-3 bottom-3 rounded-[14px] bg-[#090a0f]/88 border border-white/14 p-3 backdrop-blur-md space-y-1.5">
+                <div className="absolute inset-x-3 bottom-3 rounded-[14px] bg-[#090a0f]/90 border border-white/14 p-3 backdrop-blur-md space-y-1.5">
                   {VSCREEN_LOGS.map((row) => (
                     <div
                       key={row.t}
@@ -198,7 +214,7 @@ export const EveryDeviceSection: React.FC = () => {
                       <div className="flex items-center gap-2 min-w-0">
                         <span className="font-mono text-[#7dd3fc] shrink-0">{row.t}</span>
                         <span className="font-semibold text-white shrink-0">{row.action}</span>
-                        <span className="text-white/65 truncate">{row.detail}</span>
+                        <span className="text-white/70 truncate">{row.detail}</span>
                       </div>
                     </div>
                   ))}
@@ -208,15 +224,15 @@ export const EveryDeviceSection: React.FC = () => {
 
             <div className="mt-5 pt-4 border-t border-white/10 grid grid-cols-3 gap-3 text-[12px]">
               <div>
-                <div className="text-white/50">Isolation</div>
+                <div className="text-white/60">Isolation</div>
                 <div className="font-semibold text-white mt-0.5">Win32 CreateDesktopW</div>
               </div>
               <div>
-                <div className="text-white/50">Burst Speed</div>
+                <div className="text-white/60">Burst Speed</div>
                 <div className="font-semibold text-white mt-0.5 tabular">25 actions / 150 ms</div>
               </div>
               <div>
-                <div className="text-white/50">Control</div>
+                <div className="text-white/60">Control</div>
                 <div className="font-semibold text-white mt-0.5">Peek · Bring Here</div>
               </div>
             </div>

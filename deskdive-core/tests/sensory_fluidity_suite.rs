@@ -266,7 +266,7 @@ async fn click_freezes_press_and_release_and_stops_inside_burst() {
         ));
         assert!(start.elapsed() < Duration::from_millis(if count == 1 { 50 } else { 100 }));
         let actions = io.applied.lock().unwrap();
-        assert_eq!(actions.len(), 1 + 4 * usize::from(count));
+        assert_eq!(actions.len(), 1 + 2 * usize::from(count));
         for (_, p) in actions.iter() {
             if let Primitive::Move { point } = p {
                 assert_eq!(point.x, 0.1);

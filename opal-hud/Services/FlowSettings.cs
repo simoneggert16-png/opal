@@ -1,5 +1,7 @@
 using System.Globalization;
 using System.IO;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -53,7 +55,7 @@ public sealed class FlowSettings
     [JsonPropertyName("provider")]
     public string Provider { get; set; } = "Auto";
 
-    /// <summary>Local faster-whisper model size: base | small | medium | large-v3-turbo</summary>
+    /// <summary>Local faster-whisper model size: tiny | base | small | medium | large-v3-turbo | large-v3</summary>
     [JsonPropertyName("local_whisper_model")]
     public string LocalWhisperModel { get; set; } = "small";
 
@@ -99,9 +101,13 @@ public sealed class FlowSettings
     [JsonPropertyName("preserve_clipboard")]
     public bool PreserveClipboard { get; set; } = true;
 
-    /// <summary>-1 = Auto (best physical mic), otherwise WinMM waveIn device ID.</summary>
+    /// <summary>-1 = Auto (Windows default / WAVE_MAPPER), otherwise WinMM waveIn device ID.</summary>
     [JsonPropertyName("mic_device_id")]
     public int MicDeviceId { get; set; } = -1;
+
+    /// <summary>Persisted WinMM device name so microphone selection survives USB device index shifts.</summary>
+    [JsonPropertyName("mic_device_name")]
+    public string MicDeviceName { get; set; } = "";
 
     /// <summary>Custom Dictionary (Wörterbibliothek): difficult words, names, brands &amp; jargon.</summary>
     [JsonPropertyName("dictionary")]
@@ -129,6 +135,13 @@ public sealed class FlowSettings
         new() { Trigger = "opal repo", Expansion = "https://github.com/simoneggert16-png/opal" }
     };
 
+    // Preserves raw DPAPI blob if decryption failed on Load() so Save() does not wipe the stored secret.
+    private string? _preservedEncryptedGroqKey;
+
+    private static readonly object SaveLock = new();
+    private static readonly object HistoryLock = new();
+    private static int _dirHardened;
+
     private static readonly JsonSerializerOptions JsonOpts = new()
     {
         WriteIndented = true,
@@ -145,73 +158,197 @@ public sealed class FlowSettings
         "Opal",
         "flow_history.json");
 
+    private sealed class FlowSettingsSnapshot
+    {
+        [JsonPropertyName("provider")] public string Provider { get; set; } = "Auto";
+        [JsonPropertyName("local_whisper_model")] public string LocalWhisperModel { get; set; } = "small";
+        [JsonPropertyName("groq_api_key")] public string GroqApiKey { get; set; } = "";
+        [JsonPropertyName("smart_cleanup")] public bool SmartCleanup { get; set; } = true;
+        [JsonPropertyName("voice_edit_enabled")] public bool VoiceEditEnabled { get; set; }
+        [JsonPropertyName("tone_mode")] public string ToneMode { get; set; } = "Auto";
+        [JsonPropertyName("language")] public string Language { get; set; } = "Auto";
+        [JsonPropertyName("swiss_german_to_high_german")] public bool SwissGermanToHighGerman { get; set; }
+        [JsonPropertyName("swiss_ss")] public bool SwissOrthographySs { get; set; }
+        [JsonPropertyName("translate_to_english")] public bool TranslateToEnglish { get; set; }
+        [JsonPropertyName("whisper_quiet_boost")] public bool WhisperQuietBoost { get; set; }
+        [JsonPropertyName("preserve_clipboard")] public bool PreserveClipboard { get; set; } = true;
+        [JsonPropertyName("mic_device_id")] public int MicDeviceId { get; set; } = -1;
+        [JsonPropertyName("mic_device_name")] public string MicDeviceName { get; set; } = "";
+        [JsonPropertyName("dictionary")] public List<string> Dictionary { get; set; } = new();
+        [JsonPropertyName("corrections")] public List<FlowCorrectionRule> Corrections { get; set; } = new();
+        [JsonPropertyName("snippets")] public List<FlowSnippet> Snippets { get; set; } = new();
+    }
+
+    private static string ReadAllTextShared(string path)
+    {
+        using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var sr = new StreamReader(fs, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+        return sr.ReadToEnd();
+    }
+
     public static FlowSettings Load()
     {
-        try
+        for (int attempt = 0; attempt < 3; attempt++)
         {
-            if (File.Exists(SettingsPath))
+            try
             {
-                string raw = File.ReadAllText(SettingsPath);
+                string raw = ReadAllTextShared(SettingsPath);
                 var parsed = JsonSerializer.Deserialize<FlowSettings>(raw, JsonOpts);
-                if (parsed is not null)
+                if (parsed is null) return new FlowSettings();
+
+                parsed.Dictionary ??= new List<string>();
+                parsed.Corrections ??= new List<FlowCorrectionRule>();
+                parsed.Snippets ??= new List<FlowSnippet>();
+                parsed.MicDeviceName ??= "";
+
+                string rawStoredKey = (parsed.GroqApiKey ?? "").Trim();
+                if (OpalSecurity.IsProtectedFormat(rawStoredKey))
                 {
-                    parsed.Dictionary ??= new List<string>();
-                    parsed.Corrections ??= new List<FlowCorrectionRule>();
-                    parsed.Snippets ??= new List<FlowSnippet>();
-
-                    // Transparently migrate legacy plaintext Groq API key to Windows DPAPI CurrentUser encryption
-                    bool needsMigration = !string.IsNullOrWhiteSpace(parsed.GroqApiKey)
-                        && !OpalSecurity.IsProtectedFormat(parsed.GroqApiKey);
-                    parsed.GroqApiKey = OpalSecurity.UnprotectSecret(parsed.GroqApiKey);
-                    if (needsMigration)
-                        parsed.Save();
-
-                    return parsed;
+                    string decrypted = OpalSecurity.UnprotectSecret(rawStoredKey);
+                    if (string.IsNullOrEmpty(decrypted))
+                    {
+                        // Preserve undecryptable ciphertext so subsequent unrelated saves never blank it out
+                        parsed._preservedEncryptedGroqKey = rawStoredKey;
+                        parsed.GroqApiKey = string.Empty;
+                    }
+                    else
+                    {
+                        parsed._preservedEncryptedGroqKey = null;
+                        parsed.GroqApiKey = decrypted;
+                    }
                 }
+                else if (!string.IsNullOrEmpty(rawStoredKey))
+                {
+                    // Transparently migrate legacy plaintext Groq API key to Windows DPAPI CurrentUser encryption
+                    parsed.GroqApiKey = rawStoredKey;
+                    try { parsed.Save(); } catch { }
+                }
+
+                return parsed;
+            }
+            catch (FileNotFoundException)
+            {
+                return new FlowSettings();
+            }
+            catch (DirectoryNotFoundException)
+            {
+                return new FlowSettings();
+            }
+            catch (IOException) when (attempt < 2)
+            {
+                Thread.Sleep(25);
+            }
+            catch (JsonException)
+            {
+                // Corrupt JSON: do not overwrite the file; return safe in-memory defaults
+                return new FlowSettings();
+            }
+            catch
+            {
+                return new FlowSettings();
             }
         }
-        catch { }
         return new FlowSettings();
+    }
+
+    private static void EnsureHardenedDirectoryOnce(string? dir)
+    {
+        if (string.IsNullOrEmpty(dir)) return;
+        if (Volatile.Read(ref _dirHardened) == 1 && Directory.Exists(dir)) return;
+        if (OpalSecurity.HardenUserDirectory(dir))
+        {
+            Volatile.Write(ref _dirHardened, 1);
+        }
+        else
+        {
+            Directory.CreateDirectory(dir);
+        }
     }
 
     public void Save()
     {
-        try
+        lock (SaveLock)
         {
             string? dir = Path.GetDirectoryName(SettingsPath);
-            if (!string.IsNullOrEmpty(dir))
-            {
-                Directory.CreateDirectory(dir);
-                OpalSecurity.HardenUserDirectory(dir);
-            }
-            Dictionary = Dictionary
-                .Select(w => w.Trim())
+            EnsureHardenedDirectoryOnce(dir);
+
+            var cleanDict = (Dictionary ?? new List<string>())
+                .Select(w => (w ?? "").Trim())
                 .Where(w => w.Length > 0 && w.Length <= 80)
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .Take(1000)
                 .ToList();
-            Corrections = Corrections
-                .Where(c => !string.IsNullOrWhiteSpace(c.Wrong) && !string.IsNullOrWhiteSpace(c.Right))
+            var cleanCorr = (Corrections ?? new List<FlowCorrectionRule>())
+                .Where(c => c is not null && !string.IsNullOrWhiteSpace(c.Wrong) && !string.IsNullOrWhiteSpace(c.Right))
+                .Select(c => new FlowCorrectionRule { Wrong = c.Wrong.Trim(), Right = c.Right.Trim() })
                 .ToList();
-            Snippets = Snippets
-                .Where(s => !string.IsNullOrWhiteSpace(s.Trigger) && !string.IsNullOrWhiteSpace(s.Expansion))
+            var cleanSnip = (Snippets ?? new List<FlowSnippet>())
+                .Where(s => s is not null && !string.IsNullOrWhiteSpace(s.Trigger) && !string.IsNullOrWhiteSpace(s.Expansion))
+                .Select(s => new FlowSnippet { Trigger = s.Trigger.Trim(), Expansion = s.Expansion.Trim() })
                 .ToList();
 
-            // Never write plaintext API keys to disk — encrypt with Windows DPAPI (CurrentUser scope)
-            string plainGroq = GroqApiKey;
+            Dictionary = cleanDict;
+            Corrections = cleanCorr;
+            Snippets = cleanSnip;
+
+            // Never mutate this.GroqApiKey in place and NEVER write plaintext secrets to disk.
+            string plainGroq = (GroqApiKey ?? "").Trim();
+            string storedGroq;
+            if (!string.IsNullOrEmpty(plainGroq))
+            {
+                // Fail-closed: if DPAPI throws CryptographicException, propagate without writing plaintext.
+                storedGroq = OpalSecurity.ProtectSecret(plainGroq);
+                _preservedEncryptedGroqKey = null;
+            }
+            else if (!string.IsNullOrEmpty(_preservedEncryptedGroqKey))
+            {
+                storedGroq = _preservedEncryptedGroqKey;
+            }
+            else
+            {
+                storedGroq = string.Empty;
+            }
+
+            var snapshot = new FlowSettingsSnapshot
+            {
+                Provider = Provider ?? "Auto",
+                LocalWhisperModel = LocalWhisperModel ?? "small",
+                GroqApiKey = storedGroq,
+                SmartCleanup = SmartCleanup,
+                VoiceEditEnabled = VoiceEditEnabled,
+                ToneMode = ToneMode ?? "Auto",
+                Language = Language ?? "Auto",
+                SwissGermanToHighGerman = SwissGermanToHighGerman,
+                SwissOrthographySs = SwissOrthographySs,
+                TranslateToEnglish = TranslateToEnglish,
+                WhisperQuietBoost = WhisperQuietBoost,
+                PreserveClipboard = PreserveClipboard,
+                MicDeviceId = MicDeviceId,
+                MicDeviceName = MicDeviceName ?? "",
+                Dictionary = cleanDict,
+                Corrections = cleanCorr,
+                Snippets = cleanSnip
+            };
+
+            string tmp = $"{SettingsPath}.{Guid.NewGuid():N}.tmp";
             try
             {
-                GroqApiKey = OpalSecurity.ProtectSecret(plainGroq);
-                string tmp = SettingsPath + ".tmp";
-                File.WriteAllText(tmp, JsonSerializer.Serialize(this, JsonOpts));
+                File.WriteAllText(tmp, JsonSerializer.Serialize(snapshot, JsonOpts), new UTF8Encoding(false));
+                OpalSecurity.HardenUserFile(tmp);
                 File.Move(tmp, SettingsPath, overwrite: true);
+                OpalSecurity.HardenUserFile(SettingsPath);
             }
-            finally
+            catch (CryptographicException)
             {
-                GroqApiKey = plainGroq;
+                try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+                throw;
+            }
+            catch
+            {
+                try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+                throw;
             }
         }
-        catch { }
     }
 
     public static List<FlowHistoryItem> LoadHistory()
@@ -220,7 +357,7 @@ public sealed class FlowSettings
         {
             if (File.Exists(HistoryPath))
             {
-                var list = JsonSerializer.Deserialize<List<FlowHistoryItem>>(File.ReadAllText(HistoryPath), JsonOpts);
+                var list = JsonSerializer.Deserialize<List<FlowHistoryItem>>(ReadAllTextShared(HistoryPath), JsonOpts);
                 if (list is not null) return list;
             }
         }
@@ -230,22 +367,33 @@ public sealed class FlowSettings
 
     public static void AppendHistory(FlowHistoryItem item)
     {
-        try
+        lock (HistoryLock)
         {
-            var list = LoadHistory();
-            list.Insert(0, item);
-            if (list.Count > 60) list.RemoveRange(60, list.Count - 60);
-            string? dir = Path.GetDirectoryName(HistoryPath);
-            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-            string tmp = HistoryPath + ".tmp";
-            File.WriteAllText(tmp, JsonSerializer.Serialize(list, JsonOpts));
-            File.Move(tmp, HistoryPath, overwrite: true);
+            string tmp = $"{HistoryPath}.{Guid.NewGuid():N}.tmp";
+            try
+            {
+                var list = LoadHistory();
+                list.Insert(0, item);
+                if (list.Count > 60) list.RemoveRange(60, list.Count - 60);
+                string? dir = Path.GetDirectoryName(HistoryPath);
+                EnsureHardenedDirectoryOnce(dir);
+                File.WriteAllText(tmp, JsonSerializer.Serialize(list, JsonOpts), new UTF8Encoding(false));
+                OpalSecurity.HardenUserFile(tmp);
+                File.Move(tmp, HistoryPath, overwrite: true);
+                OpalSecurity.HardenUserFile(HistoryPath);
+            }
+            catch
+            {
+                try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+            }
         }
-        catch { }
     }
 
     public static void ClearHistory()
     {
-        try { if (File.Exists(HistoryPath)) File.Delete(HistoryPath); } catch { }
+        lock (HistoryLock)
+        {
+            try { if (File.Exists(HistoryPath)) File.Delete(HistoryPath); } catch { }
+        }
     }
 }

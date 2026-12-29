@@ -1,9 +1,11 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
+  getDownloadUrls,
   OPAL_APPLICATIONS,
   OPAL_INTERACTIVE_DEMOS,
   OpalAudience,
 } from '../data/opalFilms';
+import { claimMedia, releaseMedia } from '../mediaBus';
 
 export type OpalRoute =
   | 'overview'
@@ -14,40 +16,72 @@ export type OpalRoute =
   | 'notfound';
 
 const INSTALL_CMD = 'irm https://opalbridge.ch/install.ps1 | iex';
-const EXE_RELEASE_URL =
-  'https://github.com/simoneggert16-png/opal/releases/latest/download/Opal-Setup.exe';
-const ZIP_RELEASE_URL =
-  'https://github.com/simoneggert16-png/opal/releases/latest/download/Opal-Portable-Win64.zip';
+const DEFAULT_X64_URLS = getDownloadUrls('x64');
+
+const WORKFLOWS_PROMPT_MEDIA_ID = 'workflows-prompt';
+const WORKFLOWS_FILM_MEDIA_ID = 'workflows-film';
 
 export const WorkflowsPage: React.FC<{ onOpenDownload: () => void }> = ({
   onOpenDownload,
 }) => {
   const [filter, setFilter] = useState<'All' | OpalAudience>('All');
-  const [playingSrc, setPlayingSrc] = useState<string | null>(null);
+  const [activeControlKey, setActiveControlKey] = useState<string | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
 
   const visibleApps =
     filter === 'All'
       ? OPAL_APPLICATIONS
       : OPAL_APPLICATIONS.filter((a) => a.category === filter);
 
-  const togglePromptAudio = (src: string) => {
+  const stopPromptAudio = () => {
+    if (audioRef.current) {
+      audioRef.current.onended = null;
+      audioRef.current.onerror = null;
+      audioRef.current.pause();
+    }
+    releaseMedia(WORKFLOWS_PROMPT_MEDIA_ID);
+    setActiveControlKey(null);
+  };
+
+  useEffect(() => {
+    return () => {
+      stopPromptAudio();
+      audioRef.current = null;
+      releaseMedia(WORKFLOWS_FILM_MEDIA_ID);
+    };
+  }, []);
+
+  const togglePromptAudio = (controlKey: string, src: string) => {
     try {
       if (!audioRef.current) audioRef.current = new Audio();
       const a = audioRef.current;
-      if (playingSrc === src && !a.paused) {
-        a.pause();
-        setPlayingSrc(null);
+      if (activeControlKey === controlKey && !a.paused) {
+        stopPromptAudio();
         return;
       }
       a.pause();
       a.src = src;
-      a.currentTime = 0;
-      a.onended = () => setPlayingSrc(null);
-      setPlayingSrc(src);
-      a.play().catch(() => setPlayingSrc(null));
+      a.onended = () => {
+        setActiveControlKey(null);
+        releaseMedia(WORKFLOWS_PROMPT_MEDIA_ID);
+      };
+      a.onerror = () => {
+        setActiveControlKey(null);
+        releaseMedia(WORKFLOWS_PROMPT_MEDIA_ID);
+      };
+      claimMedia(WORKFLOWS_PROMPT_MEDIA_ID, () => {
+        a.pause();
+        setActiveControlKey(null);
+      });
+      setActiveControlKey(controlKey);
+      a.play().catch(() => {
+        setActiveControlKey(null);
+        releaseMedia(WORKFLOWS_PROMPT_MEDIA_ID);
+      });
     } catch {
-      setPlayingSrc(null);
+      setActiveControlKey(null);
+      releaseMedia(WORKFLOWS_PROMPT_MEDIA_ID);
     }
   };
 
@@ -93,17 +127,29 @@ export const WorkflowsPage: React.FC<{ onOpenDownload: () => void }> = ({
           </div>
           <div className="aspect-video w-full bg-black">
             <video
+              ref={videoRef}
               src="/opal/v4/opal_official_film.mp4"
               poster="/opal/v4/v4_02_flow_studio.jpg"
               controls
               playsInline
+              onPlay={() =>
+                claimMedia(WORKFLOWS_FILM_MEDIA_ID, () => {
+                  videoRef.current?.pause();
+                })
+              }
+              onPause={() => releaseMedia(WORKFLOWS_FILM_MEDIA_ID)}
+              onEnded={() => releaseMedia(WORKFLOWS_FILM_MEDIA_ID)}
               className="w-full h-full object-contain"
             />
           </div>
         </div>
 
         {/* Filter Bar */}
-        <div className="mt-12 flex flex-wrap items-center p-1.5 rounded-full bg-white shadow-[0_6px_24px_rgba(0,0,0,0.05)] border border-black/[0.05] w-fit gap-1">
+        <div
+          className="mt-12 flex flex-wrap items-center p-1.5 rounded-2xl sm:rounded-full bg-white shadow-[0_6px_24px_rgba(0,0,0,0.05)] border border-black/[0.05] w-fit gap-1"
+          role="group"
+          aria-label="Filter workflow cards"
+        >
           {(
             [
               'All',
@@ -118,6 +164,7 @@ export const WorkflowsPage: React.FC<{ onOpenDownload: () => void }> = ({
             <button
               key={tab}
               type="button"
+              aria-pressed={filter === tab}
               onClick={() => setFilter(tab)}
               className={`px-4 py-1.5 rounded-full text-[13px] font-medium transition-all cursor-pointer ${
                 filter === tab
@@ -132,53 +179,60 @@ export const WorkflowsPage: React.FC<{ onOpenDownload: () => void }> = ({
 
         {/* REAL FILM-GRADE APPLICATIONS GRID */}
         <div className="mt-10 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-          {visibleApps.map((app) => (
-            <div
-              key={app.id}
-              className="bg-white rounded-[22px] overflow-hidden border border-black/[0.05] shadow-[0_4px_22px_rgba(0,0,0,0.03)] flex flex-col justify-between"
-            >
-              <div>
-                <div className="relative aspect-[16/10] w-full bg-[#090a0f] overflow-hidden">
-                  <img
-                    src={app.image}
-                    alt={app.title}
-                    loading="lazy"
-                    className="w-full h-full object-cover"
-                  />
-                  <span className="absolute top-3 left-3 px-2.5 py-1 rounded-full bg-[#090a0f]/86 border border-white/15 text-white text-[11px] font-medium backdrop-blur-md">
-                    {app.modeBadge}
-                  </span>
-                  <span className="absolute top-3 right-3 px-2.5 py-1 rounded-full bg-white/94 text-[#1d1d1f] text-[11px] font-semibold tabular">
-                    {app.timeSaved}
-                  </span>
-                </div>
+          {visibleApps.map((app) => {
+            const controlKey = `card:${app.id}`;
+            const isPlaying = activeControlKey === controlKey;
+            return (
+              <div
+                key={app.id}
+                className="bg-white rounded-[22px] overflow-hidden border border-black/[0.05] shadow-[0_4px_22px_rgba(0,0,0,0.03)] flex flex-col justify-between"
+              >
+                <div>
+                  <div className="relative aspect-[16/10] w-full bg-[#090a0f] overflow-hidden flex items-center justify-center">
+                    <img
+                      src={app.image}
+                      alt={app.title}
+                      loading="lazy"
+                      className={`w-full h-full ${
+                        app.isPortrait ? 'object-contain p-2 bg-[#090a0f]' : 'object-cover'
+                      }`}
+                    />
+                    <span className="absolute top-3 left-3 px-2.5 py-1 rounded-full bg-[#090a0f]/86 border border-white/15 text-white text-[11px] font-medium backdrop-blur-md">
+                      {app.modeBadge}
+                    </span>
+                    <span className="absolute top-3 right-3 px-2.5 py-1 rounded-full bg-white/94 text-[#1d1d1f] text-[11px] font-semibold tabular">
+                      {app.timeSaved}
+                    </span>
+                  </div>
 
-                <div className="p-6">
-                  <div className="text-[11.5px] font-medium text-[#8e8e93] mb-1.5">
-                    {app.apps}
+                  <div className="p-6">
+                    <div className="text-[11.5px] font-medium text-[#6e6e73] mb-1.5">
+                      {app.apps}
+                    </div>
+                    <h3 className="text-[20px] font-normal leading-[1.18] tracking-[-0.025em] text-[#1d1d1f] mb-2">
+                      {app.title}
+                    </h3>
+                    <p className="text-[13.5px] leading-[1.48] text-[#515154] mb-4">
+                      {app.desc}
+                    </p>
+                    <div className="rounded-[12px] bg-[#f5f5f7] px-3.5 py-2.5 mb-3 text-[12px] text-[#1d1d1f]">
+                      <span className="text-[#6e6e73] font-medium">Spoken prompt: </span>
+                      “{app.spokenPrompt}”
+                    </div>
+                    <button
+                      type="button"
+                      aria-pressed={isPlaying}
+                      onClick={() => togglePromptAudio(controlKey, app.promptAudio)}
+                      className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-[#090a0f] text-white text-[12px] font-medium hover:bg-black cursor-pointer"
+                    >
+                      <span className="w-1.5 h-1.5 rounded-full bg-[#38bdf8]" />
+                      <span>{isPlaying ? '■ Stop Prompt Audio' : '▶ Play Spoken Prompt'}</span>
+                    </button>
                   </div>
-                  <h3 className="text-[20px] font-normal leading-[1.18] tracking-[-0.025em] text-[#1d1d1f] mb-2">
-                    {app.title}
-                  </h3>
-                  <p className="text-[13.5px] leading-[1.48] text-[#515154] mb-4">
-                    {app.desc}
-                  </p>
-                  <div className="rounded-[12px] bg-[#f5f5f7] px-3.5 py-2.5 mb-3 text-[12px] text-[#1d1d1f]">
-                    <span className="text-[#6e6e73] font-medium">Spoken prompt: </span>
-                    “{app.spokenPrompt}”
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => togglePromptAudio(app.promptAudio)}
-                    className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-[#090a0f] text-white text-[12px] font-medium hover:bg-black cursor-pointer"
-                  >
-                    <span className="w-1.5 h-1.5 rounded-full bg-[#38bdf8]" />
-                    <span>{playingSrc === app.promptAudio ? '■ Stop Prompt Audio' : '▶ Play Spoken Prompt'}</span>
-                  </button>
                 </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
 
         {/* SPOKEN PROMPT INDEX TABLE */}
@@ -192,21 +246,26 @@ export const WorkflowsPage: React.FC<{ onOpenDownload: () => void }> = ({
             </span>
           </div>
           <div className="divide-y divide-[#f0f0f2]">
-            {OPAL_INTERACTIVE_DEMOS.map((d) => (
-              <div key={d.id} className="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div>
-                  <div className="text-[11.5px] font-mono text-[#0284c7]">{d.num} · {d.category}</div>
-                  <div className="text-[15px] font-medium text-[#1d1d1f] mt-0.5">“{d.spokenPrompt}”</div>
+            {OPAL_INTERACTIVE_DEMOS.map((d) => {
+              const controlKey = `row:${d.id}`;
+              const isPlaying = activeControlKey === controlKey;
+              return (
+                <div key={d.id} className="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <div className="text-[11.5px] font-mono text-[#0369a1]">{d.num} · {d.category}</div>
+                    <div className="text-[15px] font-medium text-[#1d1d1f] mt-0.5">“{d.spokenPrompt}”</div>
+                  </div>
+                  <button
+                    type="button"
+                    aria-pressed={isPlaying}
+                    onClick={() => togglePromptAudio(controlKey, d.promptAudio)}
+                    className="px-4 py-2 rounded-full bg-[#f5f5f7] text-[#1d1d1f] text-[12px] font-medium hover:bg-[#e5e5ea] shrink-0 cursor-pointer"
+                  >
+                    {isPlaying ? '■ Stop' : '▶ Hear Prompt'}
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => togglePromptAudio(d.promptAudio)}
-                  className="px-4 py-2 rounded-full bg-[#f5f5f7] text-[#1d1d1f] text-[12px] font-medium hover:bg-[#e5e5ea] shrink-0 cursor-pointer"
-                >
-                  {playingSrc === d.promptAudio ? '■ Stop' : '▶ Hear Prompt'}
-                </button>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
 
@@ -216,8 +275,8 @@ export const WorkflowsPage: React.FC<{ onOpenDownload: () => void }> = ({
             <h3 className="text-[30px] font-normal tracking-[-0.035em] text-white">
               Run Opal v2.0 natively on your Windows PC
             </h3>
-            <p className="text-[14px] text-white/65 mt-1">
-              23.9 MB RAM · Local Whisper Flow · Windows x64, ARM64 & x86 · DPAPI encrypted.
+            <p className="text-[14px] text-white/70 mt-1">
+              23.9 MB RAM · Local Whisper Flow · Windows x64, ARM64 &amp; x86 · DPAPI encrypted.
             </p>
           </div>
           <button
@@ -327,7 +386,7 @@ export const ArchitecturePage: React.FC = () => {
               key={b.k}
               className="bg-white rounded-[20px] p-6 border border-black/[0.05] shadow-[0_4px_20px_rgba(0,0,0,0.025)]"
             >
-              <div className="text-[12px] font-medium text-[#8e8e93]">{b.k}</div>
+              <div className="text-[12px] font-medium text-[#6e6e73]">{b.k}</div>
               <div className="text-[34px] font-normal tracking-[-0.04em] tabular text-[#1d1d1f] mt-2">
                 {b.v}
               </div>
@@ -347,7 +406,7 @@ export const ArchitecturePage: React.FC = () => {
                   <span className="px-2.5 py-0.5 rounded-full bg-[#090a0f] text-white text-[12px] font-mono">
                     {sub.num}
                   </span>
-                  <span className="px-3 py-0.5 rounded-full bg-[#f5f5f7] text-[12px] font-mono text-[#0284c7]">
+                  <span className="px-3 py-0.5 rounded-full bg-[#f5f5f7] text-[12px] font-mono text-[#0369a1]">
                     {sub.metric}
                   </span>
                 </div>
@@ -361,7 +420,7 @@ export const ArchitecturePage: React.FC = () => {
                 <ul className="divide-y divide-[#f0f0f2] border-t border-b border-[#f0f0f2] text-[13.5px] font-medium text-[#515154]">
                   {sub.points.map((pt) => (
                     <li key={pt} className="py-3 flex items-center gap-2.5">
-                      <span className="text-[#0284c7]">→</span>
+                      <span className="text-[#0369a1]" aria-hidden="true">→</span>
                       <span>{pt}</span>
                     </li>
                   ))}
@@ -398,7 +457,7 @@ export const PricingPage: React.FC<{ onOpenDownload: () => void }> = ({ onOpenDo
             </span>
           </h1>
           <p className="mt-6 text-[15px] font-medium leading-[1.52] text-[#515154] max-w-[650px]">
-            MIT / Apache-2.0 open source. Replaces $12/mo Wispr Flow subscriptions with built-in local faster-whisper and $20/mo desktop agents with local Ollama & stdio MCP.
+            MIT / Apache-2.0 open source. Replaces $12/mo Wispr Flow subscriptions with built-in local faster-whisper and $20/mo desktop agents with local Ollama &amp; stdio MCP.
           </p>
         </div>
 
@@ -435,7 +494,7 @@ export const PricingPage: React.FC<{ onOpenDownload: () => void }> = ({ onOpenDo
             </div>
 
             <div className="rounded-[18px] bg-[#f5f5f7] p-6">
-              <div className="text-[12px] font-medium text-[#6e6e73]">Agent MCP & CLI Bridge</div>
+              <div className="text-[12px] font-medium text-[#6e6e73]">Agent MCP &amp; CLI Bridge</div>
               <div className="text-[44px] font-normal tracking-[-0.04em] tabular text-[#1d1d1f] mt-2">$0.00</div>
               <div className="text-[12.5px] text-[#6e6e73] mt-2">Uses your existing Claude / Codex / Antigravity</div>
             </div>
@@ -443,13 +502,13 @@ export const PricingPage: React.FC<{ onOpenDownload: () => void }> = ({ onOpenDo
             <div className="rounded-[18px] bg-[#090a0f] text-white p-6">
               <div className="text-[12px] font-medium text-[#7dd3fc]">Gemini 4 Live BYOK</div>
               <div className="text-[44px] font-normal tracking-[-0.04em] tabular mt-2">${byokMonthly}</div>
-              <div className="text-[12.5px] text-white/65 mt-2">Or $0.00 in AI Studio free tier · DPAPI locked</div>
+              <div className="text-[12.5px] text-white/70 mt-2">Or $0.00 in AI Studio free tier · DPAPI locked</div>
             </div>
 
-            <div className="rounded-[18px] bg-[#f5f5f7] p-6 opacity-65">
+            <div className="rounded-[18px] bg-[#f5f5f7] p-6 opacity-75">
               <div className="text-[12px] font-medium text-[#6e6e73]">Wispr Flow + Closed SaaS</div>
               <div className="text-[44px] font-normal tracking-[-0.04em] tabular text-[#1d1d1f] line-through mt-2">$32.00</div>
-              <div className="text-[12.5px] text-[#6e6e73] mt-2">Closed cloud subscriptions & telemetry</div>
+              <div className="text-[12.5px] text-[#6e6e73] mt-2">Closed cloud subscriptions &amp; telemetry</div>
             </div>
           </div>
         </div>
@@ -473,20 +532,50 @@ export const SetupAndCreditsPage: React.FC<{ onOpenDownload: () => void }> = ({
   onOpenDownload,
 }) => {
   const [copied, setCopied] = useState<string | null>(null);
+  const [copyError, setCopyError] = useState<string | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
 
   const mcpSnippet = `{
   "mcpServers": {
     "deskdive": {
-      "command": "%LOCALAPPDATA%\\\\Opal\\\\deskdive.exe",
+      "command": "C:\\\\Users\\\\<YOUR_USER>\\\\AppData\\\\Local\\\\Opal\\\\deskdive.exe",
       "args": ["mcp", "--headless"]
     }
   }
 }`;
 
-  const copyText = (key: string, val: string) => {
-    navigator.clipboard?.writeText(val);
-    setCopied(key);
-    window.setTimeout(() => setCopied(null), 1800);
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  const copyText = async (key: string, val: string) => {
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+    try {
+      if (!navigator.clipboard?.writeText) {
+        throw new Error('Clipboard API unavailable');
+      }
+      await navigator.clipboard.writeText(val);
+      setCopyError(null);
+      setCopied(key);
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopied(null);
+        copyTimerRef.current = null;
+      }, 1800);
+    } catch {
+      setCopied(null);
+      setCopyError(key);
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopyError(null);
+        copyTimerRef.current = null;
+      }, 2400);
+    }
   };
 
   return (
@@ -511,11 +600,11 @@ export const SetupAndCreditsPage: React.FC<{ onOpenDownload: () => void }> = ({
         {/* Verified Install + Real Controls Tab Preview */}
         <div className="mt-12 bg-white rounded-[24px] p-8 md:p-10 border border-black/[0.05] grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
           <div className="lg:col-span-6 space-y-5">
-            <span className="px-3 py-1 rounded-full bg-[#f5f5f7] text-[12px] font-mono text-[#0284c7]">
+            <span className="px-3 py-1 rounded-full bg-[#f5f5f7] text-[12px] font-mono text-[#0369a1]">
               SHA-256 VERIFIED · WIN X64 · ARM64 · X86
             </span>
             <h2 className="text-[32px] font-normal leading-[1.08] tracking-[-0.035em] text-[#1d1d1f]">
-              Install in 5 seconds & auto-detect any mouse
+              Install in 5 seconds &amp; auto-detect any mouse
             </h2>
             <p className="text-[13.5px] leading-[1.52] text-[#515154]">
               Paste one command into Windows PowerShell — verifies SHA-256, applies per-user NTFS ACL hardening, and opens Opal with built-in local Whisper Flow:
@@ -524,10 +613,10 @@ export const SetupAndCreditsPage: React.FC<{ onOpenDownload: () => void }> = ({
               <code className="text-[13px] truncate">{INSTALL_CMD}</code>
               <button
                 type="button"
-                onClick={() => copyText('ps1', INSTALL_CMD)}
+                onClick={() => void copyText('ps1', INSTALL_CMD)}
                 className="px-3.5 py-1.5 rounded-full bg-white text-[#090a0f] text-[12px] font-semibold shrink-0 cursor-pointer hover:bg-white/90"
               >
-                {copied === 'ps1' ? 'Copied ✓' : 'Copy'}
+                {copied === 'ps1' ? 'Copied ✓' : copyError === 'ps1' ? 'Copy failed' : 'Copy'}
               </button>
             </div>
 
@@ -541,16 +630,16 @@ export const SetupAndCreditsPage: React.FC<{ onOpenDownload: () => void }> = ({
                 <span aria-hidden="true">→</span>
               </button>
               <a
-                href={EXE_RELEASE_URL}
+                href={DEFAULT_X64_URLS.exeUrl}
                 className="px-5 py-3 rounded-full bg-[#f5f5f7] text-[#1d1d1f] text-[13.5px] font-medium hover:bg-[#e5e5ea] transition-colors"
               >
-                Opal-Setup.exe ↓
+                {DEFAULT_X64_URLS.exeName} ↓
               </a>
               <a
-                href={ZIP_RELEASE_URL}
+                href={DEFAULT_X64_URLS.zipUrl}
                 className="px-5 py-3 rounded-full bg-[#f5f5f7] text-[#1d1d1f] text-[13.5px] font-medium hover:bg-[#e5e5ea] transition-colors"
               >
-                Portable .zip ↓
+                {DEFAULT_X64_URLS.zipName} ↓
               </a>
             </div>
           </div>
@@ -568,24 +657,33 @@ export const SetupAndCreditsPage: React.FC<{ onOpenDownload: () => void }> = ({
         <div className="mt-8 grid grid-cols-1 lg:grid-cols-2 gap-8">
           <div className="bg-white rounded-[24px] p-8 md:p-9 border border-black/[0.05] flex flex-col justify-between">
             <div>
-              <div className="text-[12px] font-mono text-[#0284c7] mb-2">FOR CODING AGENTS · $0.00 LOCAL STDIO</div>
+              <div className="text-[12px] font-mono text-[#0369a1] mb-2">
+                FOR CODING AGENTS · $0.00 LOCAL STDIO
+              </div>
               <h3 className="text-[28px] font-normal tracking-[-0.03em] text-[#1d1d1f] mb-3">
-                Connect Claude Code, OpenAI Codex, Cursor & Antigravity
+                Connect Claude Code, OpenAI Codex, Cursor &amp; Antigravity
               </h3>
               <p className="text-[13.5px] leading-[1.48] text-[#515154] mb-5">
-                Opal bundles deskdive.exe locally with zero open ports. Add this snippet to your agent’s mcp.json:
+                Opal bundles deskdive.exe locally with zero open ports. Add this snippet to your agent’s mcp.json (replacing <code className="text-[#1d1d1f]">&lt;YOUR_USER&gt;</code> with your Windows username):
               </p>
               <pre className="rounded-[16px] bg-[#090a0f] text-[#f5f5f7] p-5 text-[12.5px] leading-relaxed overflow-x-auto">
                 <code>{mcpSnippet}</code>
               </pre>
+              <p className="mt-3 text-[12.5px] text-[#6e6e73]">
+                Tip: Run <code className="px-1.5 py-0.5 rounded bg-[#f5f5f7] text-[#1d1d1f]">deskdive mcp --print-config</code> to print your exact local path automatically.
+              </p>
             </div>
             <div className="mt-6">
               <button
                 type="button"
-                onClick={() => copyText('mcp', mcpSnippet)}
+                onClick={() => void copyText('mcp', mcpSnippet)}
                 className="px-5 py-2.5 rounded-full bg-[#f5f5f7] text-[#1d1d1f] text-[13px] font-medium hover:bg-[#e5e5ea] transition-colors cursor-pointer"
               >
-                {copied === 'mcp' ? 'Copied mcp.json ✓' : 'Copy mcp.json snippet'}
+                {copied === 'mcp'
+                  ? 'Copied mcp.json ✓'
+                  : copyError === 'mcp'
+                    ? 'Copy failed — select manually'
+                    : 'Copy mcp.json snippet'}
               </button>
             </div>
           </div>

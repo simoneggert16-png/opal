@@ -133,9 +133,22 @@
                             </Grid>
                             <Border Background="#090A0E" BorderBrush="#2EFFFFFF" BorderThickness="1" CornerRadius="10" Padding="10,7">
                                 <Grid>
-                                    <TextBox x:Name="ApiKeyBox" Background="Transparent" BorderThickness="0" Foreground="#FFFFFF" CaretBrush="#FFFFFF"
-                                             FontSize="13" FontFamily="Consolas" TextChanged="OnKeyTextChanged"/>
-                                    <TextBlock x:Name="ApiKeyPlaceholder" Text="Paste AIzaSy... key here (stored only on your PC)" Foreground="#636366" FontSize="12.5" IsHitTestVisible="False" VerticalAlignment="Center"/>
+                                    <PasswordBox x:Name="ApiKeyBox"
+                                                 Background="Transparent"
+                                                 BorderThickness="0"
+                                                 Foreground="#FFFFFF"
+                                                 CaretBrush="#FFFFFF"
+                                                 FontSize="13"
+                                                 FontFamily="Consolas"
+                                                 PasswordChar="•"
+                                                 PasswordChanged="OnKeyPasswordChanged"/>
+                                    <TextBlock x:Name="ApiKeyPlaceholder"
+                                               Text="Paste AIzaSy... key here (stored only on your PC)"
+                                               Foreground="#636366"
+                                               FontSize="12.5"
+                                               TextTrimming="CharacterEllipsis"
+                                               IsHitTestVisible="False"
+                                               VerticalAlignment="Center"/>
                                 </Grid>
                             </Border>
                         </StackPanel>
@@ -157,8 +170,8 @@
                         <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
 
-                    <StackPanel VerticalAlignment="Center">
-                        <TextBlock x:Name="StatusLabel" Text="Open Source · MIT / Apache-2.0" Foreground="#30D158" FontSize="12.5" FontWeight="Medium"/>
+                    <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
+                        <TextBlock x:Name="StatusLabel" Text="Open Source · MIT / Apache-2.0" Foreground="#30D158" FontSize="12.5" FontWeight="Medium" TextTrimming="CharacterEllipsis"/>
                         <TextBlock Text="Core engine: DeskDive by @lymvista" Foreground="#6E6E73" FontSize="11.5" Margin="0,2,0,0"/>
                     </StackPanel>
 

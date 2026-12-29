@@ -390,15 +390,21 @@ async fn sample_edges_preserve_trajectory_timing_and_only_clicks_ripple() {
             matches!(result, ResultMsg::Verified(Evidence { observation_id: 2, elapsed, .. }) if elapsed == Duration::from_millis(75))
         );
         let button = MouseButton::Left;
-        assert_eq!(
-            *hud.io.applied.lock().unwrap(),
-            [
+        let expected_applied = if drag {
+            vec![
                 (1, Primitive::Move { point: start }),
                 (1, Primitive::Press { button }),
                 (1, Primitive::Move { point: dest }),
                 (1, Primitive::Release { button }),
             ]
-        );
+        } else {
+            vec![
+                (1, Primitive::Move { point: start }),
+                (1, Primitive::Press { button }),
+                (1, Primitive::Release { button }),
+            ]
+        };
+        assert_eq!(*hud.io.applied.lock().unwrap(), expected_applied);
         let cues = hud.cues.lock().unwrap();
         assert_eq!(
             cues.iter().any(|c| matches!(
@@ -459,7 +465,7 @@ async fn destructive_query_waits_for_confirmation_and_uses_the_rechecked_frame()
     assert_eq!(hud.io.goals.lock().unwrap().len(), 1);
     assert!(matches!(
         hud.io.applied.lock().unwrap().as_slice(),
-        [(2, Primitive::Click { .. })]
+        [(3, Primitive::Click { .. })]
     ));
     let cues = hud.cues.lock().unwrap();
     assert!(

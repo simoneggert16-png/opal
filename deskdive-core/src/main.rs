@@ -443,6 +443,16 @@ async fn execute(cli: Cli) -> Result<(), Error> {
         return doctor::run(cli.routes(), json, cli.hud_options()).await;
     }
     let config = cli.routes()?;
+    if let Command::Run {
+        voice_name: Some(ref raw),
+        ..
+    } = cli.command
+    {
+        let vname = raw.trim();
+        if !vname.is_empty() {
+            routing::set_voice_name_override(vname.to_owned());
+        }
+    }
     let models = routing::build_models(&config)?;
     #[cfg(target_os = "linux")]
     let desktop = linux_desktop(&cli.command)?;
@@ -453,14 +463,10 @@ async fn execute(cli: Cli) -> Result<(), Error> {
         Command::Run {
             prompt,
             voice,
-            voice_name,
+            voice_name: _,
             text_only,
             headless,
         } => {
-            if let Some(vname) = voice_name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                // Safe before spawning the audio/control session tasks on single CLI startup.
-                unsafe { std::env::set_var("DESKDIVE_VOICE", vname) };
-            }
             if config.routing.brain == "disabled" {
                 eprintln!(
                     "No brain selected. Set DEEPSEEK_API_KEY or GEMINI_API_KEY, or choose a profile with --config."
@@ -469,8 +475,9 @@ async fn execute(cli: Cli) -> Result<(), Error> {
             let voice_mode = voice || models.capabilities.brain_audio_output;
             let control = session(desktop, models, headless, !text_only, hud).await?;
             let result = interactive::run(&control, prompt, voice_mode).await;
-            control.stop().await?;
+            let stop = control.stop().await;
             result?;
+            stop?;
         }
         Command::Bench { output, gui, json } => {
             let control = if gui {
@@ -479,10 +486,13 @@ async fn execute(cli: Cli) -> Result<(), Error> {
                 None
             };
             let result = bench::run_benchmarks(&output, &*desktop, &models, control.as_ref()).await;
-            if let Some(control) = control {
-                control.stop().await?;
-            }
+            let stop = if let Some(control) = control {
+                control.stop().await
+            } else {
+                Ok(())
+            };
             result?;
+            stop?;
             if json {
                 let mut report = std::fs::File::open(output.join(bench::SUMMARY_JSON))?;
                 let mut stdout = io::stdout().lock();
@@ -497,8 +507,9 @@ async fn execute(cli: Cli) -> Result<(), Error> {
             let control = session(desktop, models, headless, false, hud).await?;
             tracing::info!("MCP ready on standard I/O");
             let result = mcp::serve_stdio(control.clone()).await;
-            control.stop().await?;
+            let stop = control.stop().await;
             result?;
+            stop?;
         }
         Command::Doctor { .. } => unreachable!(),
         #[cfg(all(target_os = "linux", feature = "wayland"))]
@@ -509,6 +520,19 @@ async fn execute(cli: Cli) -> Result<(), Error> {
 
 fn start(cli: Cli) -> Result<(), Error> {
     tokio::runtime::Runtime::new()?.block_on(execute(cli))
+}
+
+fn strip_windows_verbatim_prefix(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Some(s) = path.to_str()
+            && let Some(stripped) = s.strip_prefix(r"\\?\")
+            && !stripped.starts_with(r"UNC\")
+        {
+            return PathBuf::from(stripped);
+        }
+    }
+    path
 }
 
 fn dispatch(cli: Cli) -> Result<(), Error> {
@@ -527,10 +551,8 @@ fn dispatch(cli: Cli) -> Result<(), Error> {
                     .into(),
             );
         }
-        let mut command = vec![
-            std::env::current_exe()?.canonicalize()?,
-            PathBuf::from("mcp"),
-        ];
+        let exe = strip_windows_verbatim_prefix(std::env::current_exe()?.canonicalize()?);
+        let mut command = vec![exe, PathBuf::from("mcp")];
         if headless {
             command.push(PathBuf::from("--headless"));
         }

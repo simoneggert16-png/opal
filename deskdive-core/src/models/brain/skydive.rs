@@ -152,9 +152,84 @@ struct FastLaunch {
 fn url_host_brand(url: &str) -> Option<String> {
     let parsed = url::Url::parse(url).ok()?;
     let host = parsed.host_str()?.to_ascii_lowercase();
-    let trimmed = host.strip_prefix("www.").unwrap_or(&host);
-    let stem = trimmed.split('.').next().unwrap_or("");
+    if host == "x.com"
+        || host.ends_with(".x.com")
+        || host == "twitter.com"
+        || host.ends_with(".twitter.com")
+    {
+        return Some("x".into());
+    }
+    if host == "spotify.com" || host.ends_with(".spotify.com") {
+        return Some("spotify".into());
+    }
+    if host == "steampowered.com"
+        || host.ends_with(".steampowered.com")
+        || host == "steamcommunity.com"
+        || host.ends_with(".steamcommunity.com")
+    {
+        return Some("steam".into());
+    }
+    if host == "mail.google.com" {
+        return Some("gmail".into());
+    }
+    let labels: Vec<&str> = host.split('.').collect();
+    let mut start = 0usize;
+    while start + 2 <= labels.len()
+        && matches!(
+            labels[start],
+            "www" | "m" | "mobile" | "open" | "store" | "app" | "web" | "play" | "shop" | "de"
+                | "en" | "fr" | "it"
+        )
+    {
+        start += 1;
+    }
+    let stem = *labels.get(start)?;
     (stem.len() >= 3).then(|| stem.to_owned())
+}
+
+fn validate_direct_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let parsed = url::Url::parse(trimmed).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
+    }
+    if parsed.host_str().is_none_or(str::is_empty) {
+        return None;
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+
+/// Distinguish explicit resource deep-links (`/watch?v=...`, `/org/repo`, `/status/...`) from
+/// homepages and generic search URLs so navigating to a specific video/repo isn't suppressed
+/// just because the browser is already on the same domain.
+fn is_specific_deep_link(url: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(url) else {
+        return false;
+    };
+    let path = parsed.path().trim_matches('/');
+    if path.is_empty()
+        || matches!(
+            path.to_ascii_lowercase().as_str(),
+            "de" | "en" | "fr" | "it" | "home" | "index" | "index.html"
+        )
+    {
+        return false;
+    }
+    let path_lower = path.to_ascii_lowercase();
+    let query_lower = parsed.query().unwrap_or("").to_ascii_lowercase();
+    if path_lower == "search"
+        || path_lower.ends_with("/search")
+        || path_lower == "results"
+        || query_lower.contains("search_query=")
+        || query_lower.starts_with("query=")
+        || query_lower.contains("&query=")
+    {
+        return false;
+    }
+    true
 }
 
 fn active_window_matches_url(url: &str, active_window: Option<&str>) -> bool {
@@ -167,7 +242,256 @@ fn active_window_matches_url(url: &str, active_window: Option<&str>) -> bool {
     if !is_browser {
         return false;
     }
-    url_host_brand(url).is_some_and(|brand| win.contains(&brand))
+    let Some(brand) = url_host_brand(url) else {
+        return false;
+    };
+    if brand == "x" {
+        win.contains("/ x")
+            || win.contains("x.com")
+            || win.starts_with("x -")
+            || win.contains("twitter")
+    } else {
+        win.contains(&brand)
+    }
+}
+
+fn contains_whole_phrase(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return false;
+    }
+    let mut start = 0;
+    while let Some(rel) = haystack[start..].find(needle) {
+        let idx = start + rel;
+        let end = idx + needle.len();
+        let prev_ok = haystack[..idx]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_alphanumeric());
+        let next_ok = haystack[end..]
+            .chars()
+            .next()
+            .is_none_or(|c| !c.is_alphanumeric());
+        if prev_ok && next_ok {
+            return true;
+        }
+        start = end;
+    }
+    false
+}
+
+fn has_word_with_prefix(haystack: &str, prefix: &str) -> bool {
+    if prefix.is_empty() {
+        return false;
+    }
+    let mut start = 0;
+    while let Some(rel) = haystack[start..].find(prefix) {
+        let idx = start + rel;
+        let prev_ok = haystack[..idx]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_alphanumeric());
+        if prev_ok {
+            return true;
+        }
+        start = idx + prefix.len();
+    }
+    false
+}
+
+/// True only for German separable-verb open phrasing `"mach ... auf"` without `"zu"`/`"aus"`.
+fn has_mach_auf(lower: &str) -> bool {
+    contains_whole_phrase(lower, "mach")
+        && contains_whole_phrase(lower, "auf")
+        && !contains_whole_phrase(lower, "zu")
+        && !contains_whole_phrase(lower, "aus")
+}
+
+/// Word-bounded check for interactive follow-up verbs so substrings like `"display"` (`play`),
+/// `"legal"` (`leg`), `"beispiel"` (`spiel`), or `"address"` (`add`) never false-trigger!
+/// URL tokens (`http://...`, `https://...`) are excluded so `/search?` inside a URL doesn't false-trigger.
+fn goal_has_interactive_followup(goal: &str) -> bool {
+    let lower: String = goal
+        .split_whitespace()
+        .filter(|w| !w.starts_with("http://") && !w.starts_with("https://"))
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
+    const WHOLE_WORDS: &[&str] = &[
+        "click",
+        "clicks",
+        "klick",
+        "klicke",
+        "klicken",
+        "play",
+        "plays",
+        "spiel",
+        "spiele",
+        "spielen",
+        "login",
+        "scroll",
+        "scrollen",
+        "download",
+        "herunterladen",
+        "draw",
+        "zeichne",
+        "zeichnen",
+        "send",
+        "sende",
+        "senden",
+        "schick",
+        "schicke",
+        "schicken",
+        "write",
+        "schreib",
+        "schreibe",
+        "schreiben",
+        "type",
+        "tipp",
+        "tippe",
+        "tippen",
+        "buy",
+        "kauf",
+        "kaufe",
+        "kaufen",
+        "cart",
+        "warenkorb",
+        "add",
+        "leg",
+        "lege",
+        "legen",
+        "anmelden",
+        "anmeldung",
+        "such",
+        "suche",
+        "search",
+        "find",
+        "finde",
+        "chat",
+        "message",
+        "nachricht",
+        "skip",
+        "vorspulen",
+        "fazit",
+        "conclusion",
+        "verdict",
+    ];
+    if WHOLE_WORDS.iter().any(|w| contains_whole_phrase(&lower, w)) {
+        return true;
+    }
+    const PHRASES: &[&str] = &[
+        "suche hier",
+        "such hier",
+        "search here",
+        "sign in",
+        "add to cart",
+        "in den warenkorb",
+    ];
+    PHRASES.iter().any(|p| contains_whole_phrase(&lower, p))
+}
+
+fn is_explicit_x_open(lower: &str) -> bool {
+    const EXPLICIT_X_PHRASES: &[&str] = &[
+        "x.com",
+        "twitter",
+        "öffne x",
+        "oeffne x",
+        "öffne bitte x",
+        "oeffne bitte x",
+        "öffne mal x",
+        "oeffne mal x",
+        "geh auf x",
+        "gehe auf x",
+        "open x",
+        "go to x",
+        "navigate to x",
+        "mach x auf",
+        "mach bitte x auf",
+        "mach mal x auf",
+    ];
+    EXPLICIT_X_PHRASES
+        .iter()
+        .any(|p| contains_whole_phrase(lower, p))
+}
+
+fn is_modified_editor_phrase(lower: &str) -> bool {
+    const MODIFIERS: &[&str] = &[
+        "video",
+        "code",
+        "photo",
+        "foto",
+        "bild",
+        "image",
+        "audio",
+        "sound",
+        "musik",
+        "music",
+        "text",
+        "pdf",
+        "3d",
+        "level",
+        "map",
+        "hex",
+        "shader",
+        "registry",
+        "registrierungs",
+    ];
+    MODIFIERS.iter().any(|m| {
+        contains_whole_phrase(lower, &format!("{m} editor"))
+            || contains_whole_phrase(lower, &format!("{m}-editor"))
+            || contains_whole_phrase(lower, &format!("{m}editor"))
+    })
+}
+
+fn is_desktop_or_no_window(active_window: Option<&str>) -> bool {
+    let Some(w) = active_window.map(|s| s.trim().to_ascii_lowercase()) else {
+        return true;
+    };
+    w.is_empty()
+        || w == "program manager"
+        || w == "desktop"
+        || w == "task switching"
+        || w == "windows shell experience host"
+}
+
+fn allows_windows_settings_launch(lower: &str, active_window: Option<&str>) -> bool {
+    let explicit_os = contains_whole_phrase(lower, "windows")
+        || contains_whole_phrase(lower, "system")
+        || contains_whole_phrase(lower, "systemeinstellungen")
+        || contains_whole_phrase(lower, "ms-settings")
+        || contains_whole_phrase(lower, "pc einstellungen")
+        || contains_whole_phrase(lower, "pc-einstellungen");
+    if explicit_os {
+        return true;
+    }
+    // Never steal focus to Windows Settings when a real app/browser window is active!
+    if !is_desktop_or_no_window(active_window) {
+        return false;
+    }
+    // Only allow bare "Öffne Einstellungen" / "Open settings" when no other app/noun is mentioned.
+    const ALLOWED_TOKENS: &[&str] = &[
+        "open",
+        "launch",
+        "start",
+        "show",
+        "please",
+        "the",
+        "öffne",
+        "oeffne",
+        "starte",
+        "mach",
+        "auf",
+        "bitte",
+        "mal",
+        "mir",
+        "die",
+        "settings",
+        "einstellungen",
+        "app",
+    ];
+    lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|t| !t.is_empty())
+        .all(|t| ALLOWED_TOKENS.contains(&t))
 }
 
 fn is_browser_loading_shell(title: Option<&str>, url: &str) -> bool {
@@ -210,27 +534,49 @@ fn extract_dynamic_app_name(goal: &str) -> Option<String> {
         return None;
     }
     let lower = trimmed.to_lowercase();
-    let prefixes = [
-        "öffne bitte ",
-        "oeffne bitte ",
-        "öffne mal ",
-        "oeffne mal ",
-        "öffne mir ",
-        "oeffne mir ",
-        "öffne ",
-        "oeffne ",
-        "starte bitte ",
-        "starte mal ",
-        "starte ",
-        "open please ",
-        "please open ",
-        "open ",
-        "launch ",
-        "start ",
-        "mach bitte ",
-        "mach mal ",
-        "mach ",
-    ];
+    let mach_auf = has_mach_auf(&lower);
+    let prefixes: &[&str] = if mach_auf {
+        &[
+            "öffne bitte ",
+            "oeffne bitte ",
+            "öffne mal ",
+            "oeffne mal ",
+            "öffne mir ",
+            "oeffne mir ",
+            "öffne ",
+            "oeffne ",
+            "starte bitte ",
+            "starte mal ",
+            "starte ",
+            "open please ",
+            "please open ",
+            "open ",
+            "launch ",
+            "start ",
+            "mach bitte ",
+            "mach mal ",
+            "mach ",
+        ]
+    } else {
+        &[
+            "öffne bitte ",
+            "oeffne bitte ",
+            "öffne mal ",
+            "oeffne mal ",
+            "öffne mir ",
+            "oeffne mir ",
+            "öffne ",
+            "oeffne ",
+            "starte bitte ",
+            "starte mal ",
+            "starte ",
+            "open please ",
+            "please open ",
+            "open ",
+            "launch ",
+            "start ",
+        ]
+    };
     let mut rest: Option<String> = None;
     for p in prefixes {
         if let Some(idx) = lower.find(p) {
@@ -338,6 +684,13 @@ fn extract_dynamic_app_name(goal: &str) -> Option<String> {
         "zweite",
         "letzte",
         "browser",
+        "settings",
+        "einstellungen",
+        "systemeinstellungen",
+        "editor",
+        "painting",
+        "zu",
+        "aus",
     ];
     if words
         .iter()
@@ -388,11 +741,11 @@ fn detect_fast_launch(goal: &str, active_window: Option<&str>) -> Option<FastLau
         });
     }
     let wants_open = [
-        "open ", "launch ", "start ", "öffne ", "oeffne ", "starte ", "geh auf ", "gehe auf ",
-        "mach ", "show ",
+        "open", "launch", "start", "öffne", "oeffne", "starte", "geh auf", "gehe auf", "show",
     ]
     .iter()
-    .any(|kw| lower.contains(kw))
+    .any(|kw| contains_whole_phrase(&lower, kw))
+        || has_mach_auf(&lower)
         || lower.starts_with("http://")
         || lower.starts_with("https://");
     if !wants_open {
@@ -422,31 +775,29 @@ fn detect_fast_launch(goal: &str, active_window: Option<&str>) -> Option<FastLau
     ] {
         normalized_for_followup = normalized_for_followup.replace(boilerplate, " ");
     }
-    let has_followup = [
-        " and ", " und ", " then ", " dann ", "draw", "zeichne", "mal ", "male ", "search",
-        "suche", "find", "finde", "type", "schreib", "tipp", "click", "klick", "play", "spiel",
-        "chat", "message", "nachricht", "scroll", "login", "sign in", "anmeld", "fazit",
-        "conclusion", "verdict", "skip", "vorspul", "review", "video", "kapitel", "chapter",
-    ]
-    .iter()
-    .any(|kw| normalized_for_followup.contains(kw));
+    let has_followup = ["and", "und", "then", "dann", "review", "video", "kapitel", "chapter"]
+        .iter()
+        .any(|kw| contains_whole_phrase(&normalized_for_followup, kw))
+        || goal_has_interactive_followup(&normalized_for_followup);
 
     // Check explicit URL first
     if let Some(url) = goal
         .split_whitespace()
         .find(|w| w.starts_with("https://") || w.starts_with("http://"))
     {
-        let clean = url.trim_end_matches(|c: char| matches!(c, '.' | ',' | ')' | '"' | '\''));
-        if active_window_matches_url(clean, active_window) {
-            return None;
+        let raw_clean = url.trim_end_matches(|c: char| matches!(c, '.' | ',' | ')' | '"' | '\''));
+        if let Some(clean) = validate_direct_url(raw_clean) {
+            if active_window_matches_url(&clean, active_window) && !is_specific_deep_link(&clean) {
+                return None;
+            }
+            return Some(FastLaunch {
+                intent: "open_url",
+                target: clean,
+                window_hint: String::new(),
+                display_name: "die Website".into(),
+                is_only_open: !has_followup,
+            });
         }
-        return Some(FastLaunch {
-            intent: "open_url",
-            target: clean.to_owned(),
-            window_hint: String::new(),
-            display_name: "die Website".into(),
-            is_only_open: !has_followup,
-        });
     }
 
     let sites: &[(&[&str], &str, &str)] = &[
@@ -467,10 +818,14 @@ fn detect_fast_launch(goal: &str, active_window: Option<&str>) -> Option<FastLau
         (&["edeka"], "https://www.edeka.de", "EDEKA"),
         (&["wikipedia"], "https://de.wikipedia.org", "Wikipedia"),
         (&["sbb"], "https://www.sbb.ch", "SBB"),
-        (&["google.com", "google.de", "google.ch"], "https://www.google.com", "Google"),
+        (
+            &["google.com", "google.de", "google.ch"],
+            "https://www.google.com",
+            "Google",
+        ),
     ];
     for (keys, url, label) in sites {
-        if keys.iter().any(|k| lower.contains(k)) {
+        if keys.iter().any(|k| contains_whole_phrase(&lower, k)) {
             if active_window_matches_url(url, active_window) {
                 return None;
             }
@@ -483,14 +838,7 @@ fn detect_fast_launch(goal: &str, active_window: Option<&str>) -> Option<FastLau
             });
         }
     }
-    if lower
-        .split(|c: char| !c.is_alphanumeric())
-        .any(|tok| tok == "x")
-        && !active_window
-            .unwrap_or_default()
-            .to_ascii_lowercase()
-            .contains("/ x")
-    {
+    if is_explicit_x_open(&lower) && !active_window_matches_url("https://x.com", active_window) {
         return Some(FastLaunch {
             intent: "open_url",
             target: "https://x.com".into(),
@@ -501,7 +849,18 @@ fn detect_fast_launch(goal: &str, active_window: Option<&str>) -> Option<FastLau
     }
 
     let apps: &[(&[&str], &str, &str, &str)] = &[
-        (&["mspaint", "ms paint", "paint"], "mspaint", "paint", "Microsoft Paint"),
+        (
+            &["visual studio code", "vs code", "vscode"],
+            "Visual Studio Code",
+            "visual studio code",
+            "Visual Studio Code",
+        ),
+        (
+            &["mspaint", "ms paint", "paint"],
+            "mspaint",
+            "paint",
+            "Microsoft Paint",
+        ),
         (&["steam"], "Steam", "steam", "Steam"),
         (&["notepad", "editor"], "Notepad", "editor", "Editor"),
         (&["calculator", "rechner"], "Calculator", "rechner", "Rechner"),
@@ -511,15 +870,28 @@ fn detect_fast_launch(goal: &str, active_window: Option<&str>) -> Option<FastLau
         (&["discord"], "Discord", "discord", "Discord"),
         (&["obsidian"], "Obsidian", "obsidian", "Obsidian"),
         (&["notion"], "Notion", "notion", "Notion"),
-        (&["visual studio code", "vs code", "vscode"], "Visual Studio Code", "visual studio code", "Visual Studio Code"),
         (&["whatsapp"], "WhatsApp", "whatsapp", "WhatsApp"),
         (&["onenote"], "OneNote", "onenote", "OneNote"),
-        (&["settings", "einstellungen"], "Settings", "einstellungen", "Einstellungen"),
+        (
+            &["settings", "einstellungen", "systemeinstellungen"],
+            "Settings",
+            "einstellungen",
+            "Einstellungen",
+        ),
         (&["explorer", "datei-explorer"], "Explorer", "explorer", "Explorer"),
     ];
     let active_lower = active_window.unwrap_or_default().to_ascii_lowercase();
     for (keys, target, hint, label) in apps {
-        if keys.iter().any(|k| lower.contains(k)) {
+        if keys.iter().any(|k| contains_whole_phrase(&lower, k)) {
+            if *target == "Notepad"
+                && !contains_whole_phrase(&lower, "notepad")
+                && is_modified_editor_phrase(&lower)
+            {
+                continue;
+            }
+            if *target == "Settings" && !allows_windows_settings_launch(&lower, active_window) {
+                continue;
+            }
             if !hint.is_empty() && active_lower.contains(hint) {
                 // Already open & focused!
                 return None;
@@ -681,27 +1053,114 @@ pub(super) fn is_long_horizon_goal(goal: &str, hint: bool) -> bool {
     if starts_single_ui && !has_chain {
         return false;
     }
-    const PLAY_KEYWORDS: &[&str] = &[
-        "spiele ",
+    let is_media = [
+        "youtube", "video", "song", "musik", "music", "spotify", "podcast",
+    ]
+    .iter()
+    .any(|m| contains_whole_phrase(&lower, m));
+
+    if !is_media
+        && (has_word_with_prefix(&lower, "play ") || has_word_with_prefix(&lower, "spiele "))
+    {
+        return true;
+    }
+
+    const PLAY_PHRASES: &[&str] = &[
         "spiel das",
         "spiel dieses",
         "spiel eine",
         "spiel gegen",
         "spielen",
-        "play ",
         "chess",
         "schach",
         "stockfish",
         "lichess",
         "chess.com",
         "runde",
+        "runden",
         "round",
-        "nisch",
+        "rounds",
         "obscure",
         "kategorie",
         "category",
     ];
-    PLAY_KEYWORDS.iter().any(|kw| lower.contains(kw))
+    PLAY_PHRASES.iter().any(|kw| contains_whole_phrase(&lower, kw))
+        || has_word_with_prefix(&lower, "nischig")
+}
+
+struct ExecOutbox {
+    queue: VecDeque<BrainInput>,
+}
+
+impl ExecOutbox {
+    fn new() -> Self {
+        Self {
+            queue: VecDeque::new(),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.queue.is_empty()
+    }
+
+    fn push_observation(&mut self, observation: Observation, scene_revision: u64) {
+        if let Some(BrainInput::Observation { .. }) = self.queue.back() {
+            *self.queue.back_mut().expect("non-empty") = BrainInput::Observation {
+                observation,
+                scene_revision,
+            };
+        } else {
+            self.queue.push_back(BrainInput::Observation {
+                observation,
+                scene_revision,
+            });
+        }
+    }
+
+    fn push_other(&mut self, item: BrainInput) {
+        self.queue.push_back(item);
+    }
+
+    fn pop_front(&mut self) -> Option<BrainInput> {
+        self.queue.pop_front()
+    }
+
+    fn clear(&mut self) {
+        self.queue.clear();
+    }
+
+    fn flush_nonblocking(&mut self, tx: &mpsc::Sender<BrainInput>) {
+        while let Some(front) = self.queue.pop_front() {
+            match tx.try_send(front) {
+                Ok(()) => {}
+                Err(mpsc::error::TrySendError::Full(item)) => {
+                    self.queue.push_front(item);
+                    break;
+                }
+                Err(mpsc::error::TrySendError::Closed(_)) => {
+                    self.queue.clear();
+                    break;
+                }
+            }
+        }
+    }
+}
+
+struct TranscriptCleanup {
+    executor: Arc<chat::Chat>,
+    session_id: String,
+}
+
+impl Drop for TranscriptCleanup {
+    fn drop(&mut self) {
+        self.executor.remove_session(&self.session_id);
+    }
+}
+
+fn live_tool_cancelled(value: &serde_json::Value, live_call_id: &str) -> bool {
+    value["toolCallCancellation"]["ids"]
+        .as_array()
+        .is_some_and(|ids| ids.iter().any(|v| v.as_str() == Some(live_call_id)))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -712,7 +1171,7 @@ pub(super) async fn execute_task(
     live_call_id: String,
     goal: String,
     direct_url: Option<String>,
-    _open_only_hint: bool,
+    open_only_hint: bool,
     open_speakers: bool,
     barge_grace_ms: u64,
     executor_tag: &'static str,
@@ -757,11 +1216,11 @@ pub(super) async fn execute_task(
     let mut steps = 0usize;
     let mut socket_closed = false;
     let mut latest_scene_rev: u64 = last_observation.as_ref().map(|(_, rev)| *rev).unwrap_or(0);
+    let mut buffered_inputs: VecDeque<BrainInput> = VecDeque::new();
 
     // If `last_observation` was invalidated (e.g., right after a voice barge-in bumped
     // Owner::scene_revision), pull a guaranteed fresh Observation + live scene_revision first
-    // (auto-adapting if Owner's revision is already > 0) so NO tool call can ever fail with
-    // `Stale scene revision`!
+    // (bounded by a 3s deadline so we can never hang permanently!).
     if last_observation.is_none() {
         for _attempt in 0..3 {
             *live_seq += 1;
@@ -779,53 +1238,119 @@ pub(super) async fn execute_task(
                     update: Update::Ready(Action::Inspect { target: None }),
                 })
                 .await?;
+            let sync_deadline = tokio::time::Instant::now() + Duration::from_secs(3);
             let mut synced = false;
             let mut need_retry = false;
             while !synced {
-                tokio::select! {
-                    biased;
-                    _ = ctx.cancellation_token.cancelled() => {
-                        return Ok(TaskOutcome::Cancelled);
-                    }
-                    item = input.next(), if *open => match item {
-                        None => {
-                            *open = false;
+                let next_buffered = buffered_inputs.pop_front();
+                let item_opt = if let Some(b) = next_buffered {
+                    Some(Some(b))
+                } else {
+                    tokio::select! {
+                        biased;
+                        _ = ctx.cancellation_token.cancelled() => {
                             return Ok(TaskOutcome::Cancelled);
                         }
-                        Some(BrainInput::Observation { observation, scene_revision }) => {
-                            latest_scene_rev = scene_revision;
-                            *last_observation = Some((observation, scene_revision));
+                        _ = tokio::time::sleep_until(sync_deadline) => {
+                            crate::session_log::record("skydive_sync_timeout", json!({ "task_seq": task_seq }));
+                            None
                         }
-                        Some(BrainInput::ToolResult { command_id, result }) if command_id == sync_id => {
-                            if let ResultMsg::Nack { current_revision, .. } = &result {
-                                latest_scene_rev = *current_revision;
-                                need_retry = true;
+                        item = input.next(), if *open => Some(item),
+                        live_msg = receive(socket), if !socket_closed => {
+                            match live_msg {
+                                Ok(Some(value)) => {
+                                    if let Some(h) = value["sessionResumptionUpdate"]["newHandle"].as_str()
+                                        && value["sessionResumptionUpdate"]["resumable"] == true
+                                        && !h.is_empty()
+                                    {
+                                        *resumption_handle = Some(h.to_owned());
+                                        pool.save_handle(&ctx.session_id, h).await;
+                                    }
+                                    if live_tool_cancelled(&value, &live_call_id) {
+                                        return Ok(TaskOutcome::Cancelled);
+                                    }
+                                }
+                                Ok(None) | Err(_) => socket_closed = true,
                             }
-                            while let Some(next_item) = tokio::task::unconstrained(input.next()).now_or_never() {
-                                if let Some(BrainInput::Observation { observation, scene_revision }) = next_item {
+                            continue;
+                        }
+                    }
+                };
+                let Some(item) = item_opt else {
+                    break;
+                };
+                match item {
+                    None => {
+                        *open = false;
+                        return Ok(TaskOutcome::Cancelled);
+                    }
+                    Some(BrainInput::Observation {
+                        observation,
+                        scene_revision,
+                    }) => {
+                        latest_scene_rev = scene_revision;
+                        *last_observation = Some((observation, scene_revision));
+                    }
+                    Some(BrainInput::Audio(pcm)) => {
+                        if let Some(pre_roll) = busy_voice.push(pcm) {
+                            return Ok(TaskOutcome::VoiceInterrupted {
+                                pre_roll,
+                                socket_closed,
+                            });
+                        }
+                    }
+                    Some(BrainInput::Text(extra)) if !extra.trim().is_empty() => {
+                        return Ok(TaskOutcome::Completed {
+                            report: format!(
+                                "Aufgabe vor Start durch neue Benutzereingabe unterbrochen: {}",
+                                extra.trim()
+                            ),
+                            steps,
+                            socket_closed,
+                        });
+                    }
+                    Some(BrainInput::ToolResult { command_id, result })
+                        if command_id == sync_id =>
+                    {
+                        if let ResultMsg::Nack {
+                            current_revision, ..
+                        } = &result
+                        {
+                            latest_scene_rev = *current_revision;
+                            need_retry = true;
+                        }
+                        while let Some(next_item) =
+                            tokio::task::unconstrained(input.next()).now_or_never()
+                        {
+                            match next_item {
+                                Some(BrainInput::Observation {
+                                    observation,
+                                    scene_revision,
+                                }) => {
                                     latest_scene_rev = scene_revision;
                                     *last_observation = Some((observation, scene_revision));
-                                } else if next_item.is_none() {
+                                }
+                                Some(BrainInput::Audio(pcm)) => {
+                                    if let Some(pre_roll) = busy_voice.push(pcm) {
+                                        return Ok(TaskOutcome::VoiceInterrupted {
+                                            pre_roll,
+                                            socket_closed,
+                                        });
+                                    }
+                                }
+                                Some(other) => {
+                                    buffered_inputs.push_back(other);
+                                    break;
+                                }
+                                None => {
                                     *open = false;
                                     break;
                                 }
                             }
-                            synced = true;
                         }
-                        Some(_) => {}
-                    },
-                    live_msg = receive(socket), if !socket_closed => match live_msg {
-                        Ok(Some(value)) => {
-                            if let Some(h) = value["sessionResumptionUpdate"]["newHandle"].as_str()
-                                && value["sessionResumptionUpdate"]["resumable"] == true
-                                && !h.is_empty()
-                            {
-                                *resumption_handle = Some(h.to_owned());
-                                pool.save_handle(&ctx.session_id, h).await;
-                            }
-                        }
-                        Ok(None) | Err(_) => socket_closed = true,
+                        synced = true;
                     }
+                    Some(_) => {}
                 }
             }
             if !need_retry || last_observation.is_some() {
@@ -839,42 +1364,35 @@ pub(super) async fn execute_task(
         .and_then(|(o, _)| o.active_window.as_ref())
         .map(|w| w.title.clone());
 
-    // 0-LLM instant fast-launch pre-pass: use Gemini Live's direct `url` first (5 ms!),
+    // 0-LLM instant fast-launch pre-pass: use Gemini Live's validated direct `url` first (5 ms!),
     // or auto-detect known apps/URLs/screenshots BEFORE invoking the secondary vision model!
-    // Never reload a duplicate tab if the user asked to interact on a website that is ALREADY open.
+    // Never reload a duplicate tab if the user asked to interact on a website that is ALREADY open
+    // (unless navigating to an explicit deep-link URL like `/watch?v=...` or `/org/repo`).
     let mut prepass_note: Option<String> = None;
     let fast_launch = direct_url
         .as_deref()
-        .map(str::trim)
-        .filter(|u| u.starts_with("https://") || u.starts_with("http://"))
+        .and_then(validate_direct_url)
         .and_then(|u| {
-            // NEVER open a duplicate tab if the user is ALREADY on this website in the active
-            // foreground browser window (e.g. "Suche hier nach Mangos" while Migros is open)!
-            // Fall through to `helium-fast` so it directly clicks the visible search input / UI
-            // inside the existing tab instead of spawning a new tab!
-            if active_window_matches_url(u, active_window.as_deref()) {
+            if active_window_matches_url(&u, active_window.as_deref())
+                && !is_specific_deep_link(&u)
+            {
                 return None;
             }
-            let lower_goal = goal.to_lowercase();
-            let needs_extra_ui = [
-                "click", "klick", "play", "spiel", "login", "anmeld", "scroll", "download",
-                "herunterlad", "draw", "zeichne", "send", "schick", "write", "schreib",
-                "type", "tipp", "buy", "kauf", "cart", "warenkorb", "add", "leg",
-                "suche hier", "such hier", "search here",
-            ]
-            .iter()
-            .any(|kw| lower_goal.contains(kw));
-            let is_only_open = !needs_extra_ui;
+            let is_only_open = open_only_hint && !goal_has_interactive_followup(&goal);
             Some(FastLaunch {
                 intent: "open_url",
-                target: u.to_owned(),
+                target: u,
                 window_hint: String::new(),
                 display_name: "die Website".into(),
                 is_only_open,
             })
         })
         .or_else(|| detect_fast_launch(&goal, active_window.as_deref()));
-    if let Some(fast) = fast_launch {
+    if let Some(mut fast) = fast_launch {
+        // Respect `open_only_hint`: when `false`, always continue to the visual executor;
+        // when `true`, fast-exit unless word-bounded interactive verbs contradict it.
+        fast.is_only_open =
+            open_only_hint && fast.is_only_open && !goal_has_interactive_followup(&goal);
         let mut launch_result: Option<ResultMsg> = None;
         for fast_attempt in 0..2 {
             *live_seq += 1;
@@ -909,57 +1427,123 @@ pub(super) async fn execute_task(
                 })
                 .await?;
 
-            // Wait for Owner's ToolResult + fresh post-launch Observation.
+            // Wait for Owner's ToolResult + fresh post-launch Observation (8s deadline).
+            let fast_deadline = tokio::time::Instant::now() + Duration::from_secs(8);
             let mut launch_done = false;
             launch_result = None;
             while !launch_done {
-                tokio::select! {
-                    biased;
-                    _ = ctx.cancellation_token.cancelled() => {
-                        return Ok(TaskOutcome::Cancelled);
-                    }
-                    item = input.next(), if *open => match item {
-                        None => {
-                            *open = false;
+                let next_buffered = buffered_inputs.pop_front();
+                let item_opt = if let Some(b) = next_buffered {
+                    Some(Some(b))
+                } else {
+                    tokio::select! {
+                        biased;
+                        _ = ctx.cancellation_token.cancelled() => {
                             return Ok(TaskOutcome::Cancelled);
                         }
-                        Some(BrainInput::Observation { observation, scene_revision }) => {
-                            latest_scene_rev = scene_revision;
-                            *last_observation = Some((observation, scene_revision));
+                        _ = tokio::time::sleep_until(fast_deadline) => {
+                            crate::session_log::record("skydive_fast_launch_timeout", json!({ "task_seq": task_seq, "target": fast.target }));
+                            None
                         }
-                        Some(BrainInput::ToolResult { command_id, result }) if command_id == cmd_id => {
-                            if let ResultMsg::Nack { current_revision, .. } = &result {
-                                latest_scene_rev = *current_revision;
-                                if let Some((_, rev)) = last_observation.as_mut() {
-                                    *rev = *current_revision;
+                        item = input.next(), if *open => Some(item),
+                        live_msg = receive(socket), if !socket_closed => {
+                            match live_msg {
+                                Ok(Some(value)) => {
+                                    if let Some(h) = value["sessionResumptionUpdate"]["newHandle"].as_str()
+                                        && value["sessionResumptionUpdate"]["resumable"] == true
+                                        && !h.is_empty()
+                                    {
+                                        *resumption_handle = Some(h.to_owned());
+                                        pool.save_handle(&ctx.session_id, h).await;
+                                    }
+                                    if live_tool_cancelled(&value, &live_call_id) {
+                                        return Ok(TaskOutcome::Cancelled);
+                                    }
                                 }
+                                Ok(None) | Err(_) => socket_closed = true,
                             }
-                            launch_result = Some(result);
-                            while let Some(next_item) = tokio::task::unconstrained(input.next()).now_or_never() {
-                                if let Some(BrainInput::Observation { observation, scene_revision }) = next_item {
+                            continue;
+                        }
+                    }
+                };
+                let Some(item) = item_opt else {
+                    break;
+                };
+                match item {
+                    None => {
+                        *open = false;
+                        return Ok(TaskOutcome::Cancelled);
+                    }
+                    Some(BrainInput::Observation {
+                        observation,
+                        scene_revision,
+                    }) => {
+                        latest_scene_rev = scene_revision;
+                        *last_observation = Some((observation, scene_revision));
+                    }
+                    Some(BrainInput::Audio(pcm)) => {
+                        if let Some(pre_roll) = busy_voice.push(pcm) {
+                            return Ok(TaskOutcome::VoiceInterrupted {
+                                pre_roll,
+                                socket_closed,
+                            });
+                        }
+                    }
+                    Some(BrainInput::Text(extra)) if !extra.trim().is_empty() => {
+                        return Ok(TaskOutcome::Completed {
+                            report: format!(
+                                "Aufgabe nach {steps} Schritten durch neue Benutzereingabe unterbrochen: {}",
+                                extra.trim()
+                            ),
+                            steps,
+                            socket_closed,
+                        });
+                    }
+                    Some(BrainInput::ToolResult { command_id, result })
+                        if command_id == cmd_id =>
+                    {
+                        if let ResultMsg::Nack {
+                            current_revision, ..
+                        } = &result
+                        {
+                            latest_scene_rev = *current_revision;
+                            if let Some((_, rev)) = last_observation.as_mut() {
+                                *rev = *current_revision;
+                            }
+                        }
+                        launch_result = Some(result);
+                        while let Some(next_item) =
+                            tokio::task::unconstrained(input.next()).now_or_never()
+                        {
+                            match next_item {
+                                Some(BrainInput::Observation {
+                                    observation,
+                                    scene_revision,
+                                }) => {
                                     latest_scene_rev = scene_revision;
                                     *last_observation = Some((observation, scene_revision));
-                                } else if next_item.is_none() {
+                                }
+                                Some(BrainInput::Audio(pcm)) => {
+                                    if let Some(pre_roll) = busy_voice.push(pcm) {
+                                        return Ok(TaskOutcome::VoiceInterrupted {
+                                            pre_roll,
+                                            socket_closed,
+                                        });
+                                    }
+                                }
+                                Some(other) => {
+                                    buffered_inputs.push_back(other);
+                                    break;
+                                }
+                                None => {
                                     *open = false;
                                     break;
                                 }
                             }
-                            launch_done = true;
                         }
-                        Some(_) => {}
-                    },
-                    live_msg = receive(socket), if !socket_closed => match live_msg {
-                        Ok(Some(value)) => {
-                            if let Some(h) = value["sessionResumptionUpdate"]["newHandle"].as_str()
-                                && value["sessionResumptionUpdate"]["resumable"] == true
-                                && !h.is_empty()
-                            {
-                                *resumption_handle = Some(h.to_owned());
-                                pool.save_handle(&ctx.session_id, h).await;
-                            }
-                        }
-                        Ok(None) | Err(_) => socket_closed = true,
+                        launch_done = true;
                     }
+                    Some(_) => {}
                 }
             }
             // Instant 0ms recovery if Owner NACKed due to a stale scene_revision/observation!
@@ -1020,6 +1604,37 @@ pub(super) async fn execute_task(
                     });
                 }
                 _ => {
+                    // Process any trailing inputs preserved during fast-launch before returning/snapping.
+                    while let Some(buffered) = buffered_inputs.pop_front() {
+                        match buffered {
+                            BrainInput::Observation {
+                                observation,
+                                scene_revision,
+                            } => {
+                                latest_scene_rev = scene_revision;
+                                *last_observation = Some((observation, scene_revision));
+                            }
+                            BrainInput::Audio(pcm) => {
+                                if let Some(pre_roll) = busy_voice.push(pcm) {
+                                    return Ok(TaskOutcome::VoiceInterrupted {
+                                        pre_roll,
+                                        socket_closed,
+                                    });
+                                }
+                            }
+                            BrainInput::Text(extra) if !extra.trim().is_empty() => {
+                                return Ok(TaskOutcome::Completed {
+                                    report: format!(
+                                        "Aufgabe nach {steps} Schritten durch neue Benutzereingabe unterbrochen: {}",
+                                        extra.trim()
+                                    ),
+                                    steps,
+                                    socket_closed,
+                                });
+                            }
+                            _ => {}
+                        }
+                    }
                     // For direct `open_url` fast-launches, wait for the SPA/page to actually paint
                     // (taking a second snap if the browser is still on a loading shell title) so
                     // Gemini Live can read real prices/content straight off the loaded page!
@@ -1029,9 +1644,10 @@ pub(super) async fn execute_task(
                                 .as_ref()
                                 .and_then(|(o, _)| o.active_window.as_ref())
                                 .map(|w| w.title.as_str());
-                            let already_titled = !is_browser_loading_shell(cur_title_now, &fast.target);
+                            let already_titled =
+                                !is_browser_loading_shell(cur_title_now, &fast.target);
                             let wait_ms = if snap_round == 0 {
-                                if already_titled { 650 } else { 1150 }
+                                if already_titled { 200 } else { 1150 }
                             } else {
                                 900
                             };
@@ -1061,7 +1677,34 @@ pub(super) async fn execute_task(
                                                 });
                                             }
                                         }
-                                        Some(_) => {}
+                                        Some(BrainInput::Text(extra)) if !extra.trim().is_empty() => {
+                                            return Ok(TaskOutcome::Completed {
+                                                report: format!(
+                                                    "Aufgabe nach {steps} Schritten durch neue Benutzereingabe unterbrochen: {}",
+                                                    extra.trim()
+                                                ),
+                                                steps,
+                                                socket_closed,
+                                            });
+                                        }
+                                        Some(other) => {
+                                            buffered_inputs.push_back(other);
+                                        }
+                                    },
+                                    live_msg = receive(socket), if !socket_closed => match live_msg {
+                                        Ok(Some(value)) => {
+                                            if let Some(h) = value["sessionResumptionUpdate"]["newHandle"].as_str()
+                                                && value["sessionResumptionUpdate"]["resumable"] == true
+                                                && !h.is_empty()
+                                            {
+                                                *resumption_handle = Some(h.to_owned());
+                                                pool.save_handle(&ctx.session_id, h).await;
+                                            }
+                                            if live_tool_cancelled(&value, &live_call_id) {
+                                                return Ok(TaskOutcome::Cancelled);
+                                            }
+                                        }
+                                        Ok(None) | Err(_) => socket_closed = true,
                                     }
                                 }
                             }
@@ -1099,22 +1742,72 @@ pub(super) async fn execute_task(
                                             latest_scene_rev = scene_revision;
                                             *last_observation = Some((observation, scene_revision));
                                         }
+                                        Some(BrainInput::Audio(pcm)) => {
+                                            if let Some(pre_roll) = busy_voice.push(pcm) {
+                                                return Ok(TaskOutcome::VoiceInterrupted {
+                                                    pre_roll,
+                                                    socket_closed,
+                                                });
+                                            }
+                                        }
+                                        Some(BrainInput::Text(extra)) if !extra.trim().is_empty() => {
+                                            return Ok(TaskOutcome::Completed {
+                                                report: format!(
+                                                    "Aufgabe nach {steps} Schritten durch neue Benutzereingabe unterbrochen: {}",
+                                                    extra.trim()
+                                                ),
+                                                steps,
+                                                socket_closed,
+                                            });
+                                        }
                                         Some(BrainInput::ToolResult { command_id, result }) if command_id == snap_id => {
                                             if let ResultMsg::Nack { current_revision, .. } = &result {
                                                 latest_scene_rev = *current_revision;
                                             }
                                             while let Some(next_item) = tokio::task::unconstrained(input.next()).now_or_never() {
-                                                if let Some(BrainInput::Observation { observation, scene_revision }) = next_item {
-                                                    latest_scene_rev = scene_revision;
-                                                    *last_observation = Some((observation, scene_revision));
-                                                } else if next_item.is_none() {
-                                                    *open = false;
-                                                    break;
+                                                match next_item {
+                                                    Some(BrainInput::Observation { observation, scene_revision }) => {
+                                                        latest_scene_rev = scene_revision;
+                                                        *last_observation = Some((observation, scene_revision));
+                                                    }
+                                                    Some(BrainInput::Audio(pcm)) => {
+                                                        if let Some(pre_roll) = busy_voice.push(pcm) {
+                                                            return Ok(TaskOutcome::VoiceInterrupted {
+                                                                pre_roll,
+                                                                socket_closed,
+                                                            });
+                                                        }
+                                                    }
+                                                    Some(other) => {
+                                                        buffered_inputs.push_back(other);
+                                                        break;
+                                                    }
+                                                    None => {
+                                                        *open = false;
+                                                        break;
+                                                    }
                                                 }
                                             }
                                             break;
                                         }
-                                        Some(_) => {}
+                                        Some(other) => {
+                                            buffered_inputs.push_back(other);
+                                        }
+                                    },
+                                    live_msg = receive(socket), if !socket_closed => match live_msg {
+                                        Ok(Some(value)) => {
+                                            if let Some(h) = value["sessionResumptionUpdate"]["newHandle"].as_str()
+                                                && value["sessionResumptionUpdate"]["resumable"] == true
+                                                && !h.is_empty()
+                                            {
+                                                *resumption_handle = Some(h.to_owned());
+                                                pool.save_handle(&ctx.session_id, h).await;
+                                            }
+                                            if live_tool_cancelled(&value, &live_call_id) {
+                                                return Ok(TaskOutcome::Cancelled);
+                                            }
+                                        }
+                                        Ok(None) | Err(_) => socket_closed = true,
                                     }
                                 }
                             }
@@ -1169,32 +1862,73 @@ pub(super) async fn execute_task(
         let _ = fast.window_hint;
     }
 
+    // Drain any preserved trailing inputs captured during initial sync / fast-launch.
+    while let Some(buffered) = buffered_inputs.pop_front() {
+        match buffered {
+            BrainInput::Observation {
+                observation,
+                scene_revision,
+            } => {
+                latest_scene_rev = scene_revision;
+                *last_observation = Some((observation, scene_revision));
+            }
+            BrainInput::Audio(pcm) => {
+                if let Some(pre_roll) = busy_voice.push(pcm) {
+                    return Ok(TaskOutcome::VoiceInterrupted {
+                        pre_roll,
+                        socket_closed,
+                    });
+                }
+            }
+            BrainInput::Text(extra) if !extra.trim().is_empty() => {
+                return Ok(TaskOutcome::Completed {
+                    report: format!(
+                        "Aufgabe nach {steps} Schritten durch neue Benutzereingabe unterbrochen: {}",
+                        extra.trim()
+                    ),
+                    steps,
+                    socket_closed,
+                });
+            }
+            _ => {}
+        }
+    }
+
     let exec_cancel = ctx.cancellation_token.child_token();
+    let exec_session_id = format!("{}-skydive-{task_seq}", ctx.session_id);
+    // Always evict this ephemeral task session from `Chat::transcripts` on every exit path!
+    let _transcript_cleanup = TranscriptCleanup {
+        executor: Arc::clone(&executor),
+        session_id: exec_session_id.clone(),
+    };
     let exec_ctx = Ctx {
-        session_id: format!("{}-skydive-{task_seq}", ctx.session_id),
+        session_id: exec_session_id,
         generation_id: ctx.generation_id,
         deadline: ctx.deadline,
         cancellation_token: exec_cancel.clone(),
     };
     let (exec_tx, mut exec_rx) = mpsc::channel::<BrainInput>(64);
+    let mut outbox = ExecOutbox::new();
     if let Some((obs, rev)) = last_observation.clone() {
-        let _ = exec_tx
-            .send(BrainInput::Observation {
-                observation: obs,
-                scene_revision: rev,
-            })
-            .await;
+        outbox.push_observation(obs, rev);
     }
     let exec_goal = match prepass_note {
         Some(note) => format!("{goal}\n\n{note}"),
         None => goal.clone(),
     };
-    let _ = exec_tx.send(BrainInput::Text(exec_goal)).await;
+    outbox.push_other(BrainInput::Text(exec_goal));
+    outbox.flush_nonblocking(&exec_tx);
 
     let mut exec_events = executor.open(
         exec_ctx,
         stream::poll_fn(move |cx| exec_rx.poll_recv(cx)).boxed(),
     );
+
+    let mut keepalive = tokio::time::interval_at(
+        tokio::time::Instant::now() + Duration::from_secs(18),
+        Duration::from_secs(18),
+    );
+    keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
     let mut report = String::new();
 
@@ -1205,6 +1939,11 @@ pub(super) async fn execute_task(
                 exec_cancel.cancel();
                 crate::session_log::record("skydive_task_cancelled", json!({ "task_seq": task_seq, "reason": "ctx_cancelled", "steps": steps }));
                 return Ok(TaskOutcome::Cancelled);
+            }
+            _ = keepalive.tick() => {
+                // Keep Owner's `model_timeout` refreshed during multi-minute autonomous games/tasks
+                // without spamming an empty TextDelta before every single Update!
+                let _ = events.emit(BrainEvent::TextDelta(String::new())).await;
             }
             ev = exec_events.next() => {
                 match ev {
@@ -1220,9 +1959,6 @@ pub(super) async fn execute_task(
                         if !matches!(update, Update::Cancelled(_)) {
                             envelope.observation_id = None;
                         }
-                        // Refresh Owner's deadline on every autonomous step so multi-minute
-                        // games (40+ chess moves, Krillion) never hit model_timeout.
-                        let _ = events.emit(BrainEvent::TextDelta(String::new())).await;
                         events.emit(BrainEvent::Update { envelope, update }).await?;
                     }
                     Some(Ok(BrainEvent::TextDelta(delta))) => {
@@ -1241,6 +1977,19 @@ pub(super) async fn execute_task(
                     }
                 }
             }
+            permit = exec_tx.reserve(), if !outbox.is_empty() => {
+                match permit {
+                    Ok(permit) => {
+                        if let Some(item) = outbox.pop_front() {
+                            permit.send(item);
+                        }
+                        outbox.flush_nonblocking(&exec_tx);
+                    }
+                    Err(_) => {
+                        outbox.clear();
+                    }
+                }
+            }
             item = input.next(), if *open => {
                 match item {
                     None => {
@@ -1252,7 +2001,8 @@ pub(super) async fn execute_task(
                     Some(BrainInput::Observation { observation, scene_revision }) => {
                         latest_scene_rev = scene_revision;
                         *last_observation = Some((observation.clone(), scene_revision));
-                        let _ = exec_tx.send(BrainInput::Observation { observation, scene_revision }).await;
+                        outbox.push_observation(observation, scene_revision);
+                        outbox.flush_nonblocking(&exec_tx);
                     }
                     Some(BrainInput::ToolResult { command_id, result }) => {
                         if let ResultMsg::Nack { current_revision, .. } = &result {
@@ -1263,17 +2013,36 @@ pub(super) async fn execute_task(
                         }
                         // Owner::respond enqueues Observation synchronously right behind ToolResult.
                         // Forward immediately queued Observations BEFORE this ToolResult, while
-                        // preserving strict FIFO order for any subsequent ToolResult/Text items
-                        // (so back-to-back Nacks NEVER get inverted into `Unexpected tool result`!).
+                        // preserving strict FIFO order for subsequent ToolResult items and never
+                        // dropping Audio or crashing Chat with mid-task Text!
                         let mut trailing = VecDeque::new();
+                        let mut text_interrupt: Option<String> = None;
                         while let Some(next_item) = tokio::task::unconstrained(input.next()).now_or_never() {
                             match next_item {
                                 Some(BrainInput::Observation { observation, scene_revision }) => {
                                     latest_scene_rev = scene_revision;
                                     *last_observation = Some((observation.clone(), scene_revision));
-                                    let _ = exec_tx.send(BrainInput::Observation { observation, scene_revision }).await;
+                                    outbox.push_observation(observation, scene_revision);
                                 }
-                                Some(BrainInput::Audio(_)) => {}
+                                Some(BrainInput::Audio(pcm)) => {
+                                    if let Some(pre_roll) = busy_voice.push(pcm) {
+                                        exec_cancel.cancel();
+                                        crate::session_log::record(
+                                            "skydive_voice_barge_in",
+                                            json!({ "task_seq": task_seq, "steps": steps, "pre_roll_chunks": pre_roll.len() }),
+                                        );
+                                        return Ok(TaskOutcome::VoiceInterrupted {
+                                            pre_roll,
+                                            socket_closed,
+                                        });
+                                    }
+                                }
+                                Some(BrainInput::Text(extra)) => {
+                                    if !extra.trim().is_empty() {
+                                        text_interrupt = Some(extra);
+                                    }
+                                    break;
+                                }
                                 Some(other) => {
                                     trailing.push_back(other);
                                     break;
@@ -1284,10 +2053,26 @@ pub(super) async fn execute_task(
                                 }
                             }
                         }
-                        let _ = exec_tx.send(BrainInput::ToolResult { command_id, result }).await;
-                        while let Some(other) = trailing.pop_front() {
-                            let _ = exec_tx.send(other).await;
+                        if let Some(extra) = text_interrupt {
+                            exec_cancel.cancel();
+                            crate::session_log::record(
+                                "skydive_task_text_interrupt",
+                                json!({ "task_seq": task_seq, "steps": steps }),
+                            );
+                            return Ok(TaskOutcome::Completed {
+                                report: format!(
+                                    "Aufgabe nach {steps} Schritten durch neue Benutzereingabe unterbrochen: {}",
+                                    extra.trim()
+                                ),
+                                steps,
+                                socket_closed,
+                            });
                         }
+                        outbox.push_other(BrainInput::ToolResult { command_id, result });
+                        while let Some(other) = trailing.pop_front() {
+                            outbox.push_other(other);
+                        }
+                        outbox.flush_nonblocking(&exec_tx);
                     }
                     Some(BrainInput::Audio(pcm)) => {
                         if let Some(pre_roll) = busy_voice.push(pcm) {
@@ -1303,8 +2088,24 @@ pub(super) async fn execute_task(
                         }
                     }
                     Some(BrainInput::Text(extra)) => {
-                        // Treat unexpected typed text during a task as an interruption hint.
-                        let _ = exec_tx.send(BrainInput::Text(extra)).await;
+                        if extra.trim().is_empty() {
+                            continue;
+                        }
+                        // Cancel the active visual executor cleanly instead of forwarding Text into
+                        // Chat while pending tool results exist (which would crash with "Missing tool results").
+                        exec_cancel.cancel();
+                        crate::session_log::record(
+                            "skydive_task_text_interrupt",
+                            json!({ "task_seq": task_seq, "steps": steps }),
+                        );
+                        return Ok(TaskOutcome::Completed {
+                            report: format!(
+                                "Aufgabe nach {steps} Schritten durch neue Benutzereingabe unterbrochen: {}",
+                                extra.trim()
+                            ),
+                            steps,
+                            socket_closed,
+                        });
                     }
                 }
             }
@@ -1318,9 +2119,7 @@ pub(super) async fn execute_task(
                             *resumption_handle = Some(h.to_owned());
                             pool.save_handle(&ctx.session_id, h).await;
                         }
-                        if let Some(ids) = value["toolCallCancellation"]["ids"].as_array()
-                            && ids.iter().any(|v| v.as_str() == Some(live_call_id.as_str()))
-                        {
+                        if live_tool_cancelled(&value, &live_call_id) {
                             exec_cancel.cancel();
                             crate::session_log::record("skydive_task_cancelled", json!({ "task_seq": task_seq, "reason": "live_tool_cancelled", "steps": steps }));
                             return Ok(TaskOutcome::Cancelled);
@@ -1480,5 +2279,68 @@ mod tests {
         );
         assert!(lh);
         assert!(upgraded.contains("chess_play"));
+
+        // Media playback and substring false positives must stay quick-executor
+        assert!(!is_long_horizon_goal("Play the latest video on YouTube", false));
+        assert!(!is_long_horizon_goal("Play my favorite song on Spotify", false));
+        assert!(!is_long_horizon_goal("Change the background color", false));
+        assert!(!is_long_horizon_goal("Lies den technischen Artikel", false));
+    }
+
+    #[test]
+    fn fast_launch_blocks_false_positive_tabs_and_focus_stealing() {
+        // Closing X button must NEVER open x.com
+        assert!(detect_fast_launch("Mach das X oben rechts zu", None).is_none());
+        assert!(detect_fast_launch("Mach das Fenster zu", None).is_none());
+        assert!(detect_fast_launch("Mach den Ton aus", None).is_none());
+        // Explicit X open phrasing works (unless already on X)
+        let open_x = detect_fast_launch("Öffne X", None).expect("explicit open X");
+        assert_eq!(open_x.target, "https://x.com");
+        assert!(
+            detect_fast_launch("Öffne X", Some("Home / X - Google Chrome")).is_none()
+        );
+        assert!(detect_fast_launch("Mach bitte Blender auf", None).is_some());
+
+        // Whole-word / modifier guards for settings, editor, paint
+        assert!(detect_fast_launch("Open video editor", None).is_none());
+        assert!(detect_fast_launch("Open code editor", None).is_none());
+        assert!(detect_fast_launch("Open painting app", None).is_none());
+        assert!(detect_fast_launch("Öffne die Einstellungen", Some("Discord")).is_none());
+        assert!(detect_fast_launch("Open Telegram settings", None).is_none());
+        assert_eq!(
+            detect_fast_launch("Öffne Windows Einstellungen", Some("Discord"))
+                .unwrap()
+                .target,
+            "Settings"
+        );
+
+        // Brand parsing + deep links + URL validation
+        assert_eq!(url_host_brand("https://x.com").as_deref(), Some("x"));
+        assert_eq!(
+            url_host_brand("https://open.spotify.com/track/123").as_deref(),
+            Some("spotify")
+        );
+        assert_eq!(
+            url_host_brand("https://store.steampowered.com/app/10").as_deref(),
+            Some("steam")
+        );
+        assert!(is_specific_deep_link("https://www.youtube.com/watch?v=abc123"));
+        assert!(is_specific_deep_link("https://github.com/lymvista/DeskDive"));
+        assert!(!is_specific_deep_link("https://www.migros.ch/de/search?query=Mangos"));
+        assert!(validate_direct_url("https://user:pass@evil.example/").is_none());
+        assert!(validate_direct_url("javascript:alert(1)").is_none());
+        assert!(validate_direct_url("https://example.com/path").is_some());
+
+        // Deep link on same domain is NOT suppressed
+        let yt_deep = detect_fast_launch(
+            "Open https://www.youtube.com/watch?v=abc123",
+            Some("YouTube - Google Chrome"),
+        )
+        .expect("deep link should open");
+        assert_eq!(yt_deep.target, "https://www.youtube.com/watch?v=abc123");
+
+        // Interactive followup word-boundary check doesn't false-trigger on substrings
+        assert!(!goal_has_interactive_followup("Show the display legal example"));
+        assert!(goal_has_interactive_followup("Open Migros and leg Mangos in den Warenkorb"));
     }
 }

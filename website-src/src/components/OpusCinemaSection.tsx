@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { OPAL_INTERACTIVE_DEMOS, OpalAudience, OpalInteractiveDemo } from '../data/opalFilms';
+import { claimMedia, releaseMedia } from '../mediaBus';
 import { OpalMark } from './OpalMark';
 
 interface OpusCinemaSectionProps {
@@ -18,11 +19,14 @@ const PILLARS: Array<'All' | OpalAudience> = [
 type StageMode = 'interactive' | 'film';
 type DemoPhase = 'prompt' | 'action';
 
+const PROMPT_MEDIA_ID = 'opus-cinema-prompt';
+const FILM_MEDIA_ID = 'opus-cinema-film';
+
 /**
  * Film-Grade Interactive Demo Stage in pure Black & White + subtle Sky-Blue (#38BDF8).
- * Every interactive demo strictly plays the SPOKEN DEMO PROMPT FIRST inside the real monochrome
- * Opal Dynamic Island (with Charon voiceover audio), and ONLY AFTER the spoken prompt finishes
- * does the real 1:1 Windows 11 main action animate in.
+ * Every interactive demo strictly plays the SPOKEN DEMO PROMPT FIRST (synced to real Charon audio
+ * when unmuted, or ffprobe-verified duration when muted/autoplay-blocked), and ONLY AFTER the
+ * spoken prompt completes does the real 1:1 Windows 11 action reveal — with zero duplicate islands.
  */
 export const OpusCinemaSection: React.FC<OpusCinemaSectionProps> = ({
   onOpenAllWorkflows,
@@ -33,12 +37,19 @@ export const OpusCinemaSection: React.FC<OpusCinemaSectionProps> = ({
   const [phase, setPhase] = useState<DemoPhase>('prompt');
   const [promptProgress, setPromptProgress] = useState(0);
   const [audioEnabled, setAudioEnabled] = useState(true);
-  const [cursorMoved, setCursorMoved] = useState(false);
+  const [autoplayBlocked, setAutoplayBlocked] = useState(false);
+  const [spotlightVisible, setSpotlightVisible] = useState(false);
   const [visibleSteps, setVisibleSteps] = useState(0);
   const [runNonce, setRunNonce] = useState(0);
+  const [hasEnteredView, setHasEnteredView] = useState(false);
 
+  const sectionRef = useRef<HTMLElement>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
-  const userInteractedRef = useRef(false);
+  const filmVideoRef = useRef<HTMLVideoElement | null>(null);
+  const phase1RafRef = useRef<number>(0);
+  const phase1CancelledRef = useRef<boolean>(false);
+  const audioEnabledRef = useRef<boolean>(audioEnabled);
+  audioEnabledRef.current = audioEnabled;
 
   const filtered =
     pillar === 'All'
@@ -50,61 +61,155 @@ export const OpusCinemaSection: React.FC<OpusCinemaSectionProps> = ({
     filtered[0] ||
     OPAL_INTERACTIVE_DEMOS[0];
 
+  // Gate initial demo playback until section enters viewport (threshold: 0.25)
+  useEffect(() => {
+    const el = sectionRef.current;
+    if (!el) return;
+    const io = new IntersectionObserver(
+      ([entry]) => {
+        if (entry.isIntersecting) {
+          setHasEnteredView(true);
+          io.disconnect();
+        }
+      },
+      { threshold: 0.25 }
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, []);
+
+  const stopPromptAudio = () => {
+    if (audioRef.current) {
+      audioRef.current.onended = null;
+      audioRef.current.onerror = null;
+      audioRef.current.pause();
+    }
+    releaseMedia(PROMPT_MEDIA_ID);
+  };
+
   // Phase 1 (Spoken Prompt First) -> Phase 2 (Real Windows 11 Main Action)
+  // Note: audioEnabled is read via audioEnabledRef so toggling mute never restarts the demo.
   useEffect(() => {
     if (stageMode !== 'interactive') {
-      if (audioRef.current) audioRef.current.pause();
+      stopPromptAudio();
+      if (phase1RafRef.current) {
+        cancelAnimationFrame(phase1RafRef.current);
+        phase1RafRef.current = 0;
+      }
       return;
     }
+    if (!hasEnteredView) return;
 
+    phase1CancelledRef.current = false;
     setPhase('prompt');
     setPromptProgress(0);
-    setCursorMoved(false);
+    setSpotlightVisible(false);
     setVisibleSteps(0);
 
-    let cancelled = false;
     const duration = demo.promptDurationMs;
     const startMs = performance.now();
+    let audioDriving = false;
 
-    // Play real Charon spoken prompt audio if enabled and user has interacted
-    if (audioEnabled && userInteractedRef.current) {
+    const finishToAction = () => {
+      if (phase1CancelledRef.current) return;
+      phase1CancelledRef.current = true;
+      if (phase1RafRef.current) {
+        cancelAnimationFrame(phase1RafRef.current);
+        phase1RafRef.current = 0;
+      }
+      releaseMedia(PROMPT_MEDIA_ID);
+      setPromptProgress(1);
+      setPhase('action');
+    };
+
+    if (audioEnabledRef.current) {
       try {
         if (!audioRef.current) audioRef.current = new Audio();
         const a = audioRef.current;
         a.pause();
         a.src = demo.promptAudio;
-        a.currentTime = 0;
-        a.play().catch(() => {});
+        a.onended = () => {
+          audioDriving = false;
+          finishToAction();
+        };
+        a.onerror = () => {
+          audioDriving = false;
+          releaseMedia(PROMPT_MEDIA_ID);
+        };
+        claimMedia(PROMPT_MEDIA_ID, () => {
+          audioDriving = false;
+          a.pause();
+        });
+        audioDriving = true;
+        const playPromise = a.play();
+        if (playPromise) {
+          playPromise
+            .then(() => {
+              if (!phase1CancelledRef.current) setAutoplayBlocked(false);
+            })
+            .catch(() => {
+              audioDriving = false;
+              releaseMedia(PROMPT_MEDIA_ID);
+              if (!phase1CancelledRef.current) setAutoplayBlocked(true);
+            });
+        }
       } catch {
-        /* ignore autoplay guard */
+        audioDriving = false;
+        setAutoplayBlocked(true);
       }
-    } else if (audioRef.current) {
-      audioRef.current.pause();
+    } else {
+      stopPromptAudio();
     }
 
-    let raf = 0;
     const tick = (now: number) => {
-      if (cancelled) return;
+      if (phase1CancelledRef.current) {
+        phase1RafRef.current = 0;
+        return;
+      }
+
+      const a = audioRef.current;
+      if (
+        audioDriving &&
+        audioEnabledRef.current &&
+        a &&
+        !a.paused &&
+        Number.isFinite(a.duration) &&
+        a.duration > 0
+      ) {
+        const pct = Math.min(1, a.currentTime / a.duration);
+        setPromptProgress(pct);
+        phase1RafRef.current = requestAnimationFrame(tick);
+        return;
+      }
+
       const pct = Math.min(1, (now - startMs) / duration);
       setPromptProgress(pct);
       if (pct < 1) {
-        raf = requestAnimationFrame(tick);
+        phase1RafRef.current = requestAnimationFrame(tick);
       } else {
-        setPhase('action');
+        finishToAction();
       }
     };
-    raf = requestAnimationFrame(tick);
+
+    phase1RafRef.current = requestAnimationFrame(tick);
 
     return () => {
-      cancelled = true;
-      cancelAnimationFrame(raf);
+      phase1CancelledRef.current = true;
+      if (phase1RafRef.current) {
+        cancelAnimationFrame(phase1RafRef.current);
+        phase1RafRef.current = 0;
+      }
+      if (audioRef.current) {
+        audioRef.current.onended = null;
+        audioRef.current.onerror = null;
+      }
     };
-  }, [demo.id, stageMode, runNonce, audioEnabled]);
+  }, [demo.id, demo.promptAudio, demo.promptDurationMs, stageMode, runNonce, hasEnteredView]);
 
-  // Animate Obsidian Cursor + Execution Steps once Phase 2 ('action') begins
+  // Animate Spotlight + Execution Steps once Phase 2 ('action') begins
   useEffect(() => {
     if (stageMode !== 'interactive' || phase !== 'action') return;
-    const t1 = window.setTimeout(() => setCursorMoved(true), 220);
+    const t1 = window.setTimeout(() => setSpotlightVisible(true), 220);
     const t2 = window.setTimeout(() => setVisibleSteps(1), 420);
     const t3 = window.setTimeout(() => setVisibleSteps(2), 1150);
     const t4 = window.setTimeout(() => setVisibleSteps(3), 1850);
@@ -118,25 +223,69 @@ export const OpusCinemaSection: React.FC<OpusCinemaSectionProps> = ({
 
   useEffect(() => {
     return () => {
-      if (audioRef.current) {
-        audioRef.current.pause();
-        audioRef.current = null;
+      phase1CancelledRef.current = true;
+      if (phase1RafRef.current) {
+        cancelAnimationFrame(phase1RafRef.current);
+        phase1RafRef.current = 0;
       }
+      stopPromptAudio();
+      audioRef.current = null;
+      releaseMedia(FILM_MEDIA_ID);
     };
   }, []);
 
   const selectDemo = (id: string) => {
-    userInteractedRef.current = true;
+    setHasEnteredView(true);
     setStageMode('interactive');
     setSelectedId(id);
     setRunNonce((n) => n + 1);
   };
 
   const replayPromptFirst = () => {
-    userInteractedRef.current = true;
+    setHasEnteredView(true);
     setAudioEnabled(true);
+    audioEnabledRef.current = true;
+    setAutoplayBlocked(false);
     setStageMode('interactive');
     setRunNonce((n) => n + 1);
+  };
+
+  const skipToAction = () => {
+    phase1CancelledRef.current = true;
+    if (phase1RafRef.current) {
+      cancelAnimationFrame(phase1RafRef.current);
+      phase1RafRef.current = 0;
+    }
+    stopPromptAudio();
+    setPromptProgress(1);
+    setPhase('action');
+  };
+
+  const toggleVoice = () => {
+    const next = !audioEnabled;
+    setAudioEnabled(next);
+    audioEnabledRef.current = next;
+    if (!next) {
+      setAutoplayBlocked(false);
+      stopPromptAudio();
+    } else if (phase === 'prompt' && stageMode === 'interactive') {
+      // Unmuting during Phase 1 resumes/starts audio from current progress without restarting demo
+      setAutoplayBlocked(false);
+      try {
+        if (!audioRef.current) audioRef.current = new Audio();
+        const a = audioRef.current;
+        if (!a.src || !a.src.endsWith(demo.promptAudio)) {
+          a.src = demo.promptAudio;
+        }
+        claimMedia(PROMPT_MEDIA_ID, () => a.pause());
+        a.play().catch(() => {
+          releaseMedia(PROMPT_MEDIA_ID);
+          setAutoplayBlocked(true);
+        });
+      } catch {
+        setAutoplayBlocked(true);
+      }
+    }
   };
 
   const words = demo.spokenPrompt.split(' ');
@@ -145,6 +294,7 @@ export const OpusCinemaSection: React.FC<OpusCinemaSectionProps> = ({
   return (
     <section
       id="films"
+      ref={sectionRef}
       className="relative w-full py-24 md:py-32 px-6 md:px-14 bg-[#f5f5f7] border-t border-black/[0.06]"
     >
       <div className="max-w-[1340px] mx-auto">
@@ -166,11 +316,16 @@ export const OpusCinemaSection: React.FC<OpusCinemaSectionProps> = ({
             </h2>
           </div>
 
-          <div className="inline-flex items-center p-1.5 rounded-full bg-white border border-black/[0.06] shadow-[0_6px_24px_rgba(0,0,0,0.05)] w-fit">
+          <div
+            className="inline-flex flex-wrap items-center p-1.5 rounded-full bg-white border border-black/[0.06] shadow-[0_6px_24px_rgba(0,0,0,0.05)] w-fit"
+            role="group"
+            aria-label="Demo stage mode"
+          >
             <button
               type="button"
+              aria-pressed={stageMode === 'interactive'}
               onClick={() => {
-                userInteractedRef.current = true;
+                setHasEnteredView(true);
                 setStageMode('interactive');
                 setRunNonce((n) => n + 1);
               }}
@@ -184,7 +339,11 @@ export const OpusCinemaSection: React.FC<OpusCinemaSectionProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => setStageMode('film')}
+              aria-pressed={stageMode === 'film'}
+              onClick={() => {
+                stopPromptAudio();
+                setStageMode('film');
+              }}
               className={`px-4 py-2 rounded-full text-[13px] font-medium transition-all cursor-pointer ${
                 stageMode === 'film'
                   ? 'bg-[#1d1d1f] text-white'
@@ -203,7 +362,7 @@ export const OpusCinemaSection: React.FC<OpusCinemaSectionProps> = ({
               <div className="flex items-center gap-3">
                 <OpalMark size={20} inverted />
                 <span className="text-[14px] font-medium text-white">
-                  Opal Official Film — Local Whisper Flow, Ledger Auto-Fill, Explorer, Excel & Agents
+                  Opal Official Film — Local Whisper Flow, Ledger Auto-Fill, Explorer, Excel &amp; Agents
                 </span>
               </div>
               <span className="px-3 py-1 rounded-full bg-[#38bdf8]/15 border border-[#38bdf8]/35 text-[#7dd3fc] text-[11.5px] font-mono">
@@ -212,10 +371,18 @@ export const OpusCinemaSection: React.FC<OpusCinemaSectionProps> = ({
             </div>
             <div className="aspect-video w-full bg-black">
               <video
+                ref={filmVideoRef}
                 src="/opal/v4/opal_official_film.mp4"
                 poster="/opal/v4/v4_02_flow_studio.jpg"
                 controls
                 playsInline
+                onPlay={() =>
+                  claimMedia(FILM_MEDIA_ID, () => {
+                    filmVideoRef.current?.pause();
+                  })
+                }
+                onPause={() => releaseMedia(FILM_MEDIA_ID)}
+                onEnded={() => releaseMedia(FILM_MEDIA_ID)}
                 className="w-full h-full object-contain"
               />
             </div>
@@ -226,13 +393,18 @@ export const OpusCinemaSection: React.FC<OpusCinemaSectionProps> = ({
             {/* LEFT 5 COLS: Category Filter, Demo Picker & Editorial Details */}
             <div className="lg:col-span-5 flex flex-col">
               {/* Category Pills */}
-              <div className="flex flex-wrap items-center p-1.5 rounded-2xl bg-white border border-black/[0.05] shadow-[0_4px_20px_rgba(0,0,0,0.03)] mb-3 gap-1">
+              <div
+                className="flex flex-wrap items-center p-1.5 rounded-2xl bg-white border border-black/[0.05] shadow-[0_4px_20px_rgba(0,0,0,0.03)] mb-3 gap-1"
+                role="group"
+                aria-label="Filter interactive demos"
+              >
                 {PILLARS.map((cat) => (
                   <button
                     key={cat}
                     type="button"
+                    aria-pressed={pillar === cat}
                     onClick={() => {
-                      userInteractedRef.current = true;
+                      setHasEnteredView(true);
                       setPillar(cat);
                       const next =
                         cat === 'All'
@@ -259,6 +431,7 @@ export const OpusCinemaSection: React.FC<OpusCinemaSectionProps> = ({
                     <button
                       key={item.id}
                       type="button"
+                      aria-pressed={active}
                       onClick={() => selectDemo(item.id)}
                       className={`w-full text-left rounded-[16px] px-4 py-3.5 transition-all cursor-pointer border flex items-center justify-between gap-3 ${
                         active
@@ -270,7 +443,7 @@ export const OpusCinemaSection: React.FC<OpusCinemaSectionProps> = ({
                         <div className="flex items-center gap-2 mb-0.5">
                           <span
                             className={`text-[11px] font-mono ${
-                              active ? 'text-[#7dd3fc]' : 'text-[#8e8e93]'
+                              active ? 'text-[#7dd3fc]' : 'text-[#6e6e73]'
                             }`}
                           >
                             {item.num}
@@ -281,7 +454,7 @@ export const OpusCinemaSection: React.FC<OpusCinemaSectionProps> = ({
                         </div>
                         <div
                           className={`text-[12px] truncate ${
-                            active ? 'text-white/65' : 'text-[#6e6e73]'
+                            active ? 'text-white/70' : 'text-[#6e6e73]'
                           }`}
                         >
                           “{item.spokenPrompt}”
@@ -326,7 +499,7 @@ export const OpusCinemaSection: React.FC<OpusCinemaSectionProps> = ({
             {/* RIGHT 7 COLS: REAL 16:10 FILM-GRADE WINDOWS 11 STAGE */}
             <div className="lg:col-span-7 flex flex-col gap-4">
               <div className="relative w-full aspect-[16/10] rounded-[24px] bg-[#090a0f] border border-black/15 shadow-[0_28px_72px_rgba(0,0,0,0.20)] overflow-hidden select-none">
-                {/* Real 1:1 Windows 11 Scene */}
+                {/* Real 1:1 Windows 11 Scene (already contains genuine Opal Dynamic Island + Obsidian Cursor) */}
                 <img
                   src={demo.image}
                   alt={demo.title}
@@ -339,13 +512,14 @@ export const OpusCinemaSection: React.FC<OpusCinemaSectionProps> = ({
 
                 {/* PHASE 1 OVERLAY: SPOKEN USER PROMPT FIRST (Monochrome Dynamic Island + Waveform + Transcript) */}
                 {phase === 'prompt' && (
-                  <div className="absolute inset-0 z-30 flex flex-col items-center justify-center p-6 text-center">
-                    <div className="inline-flex items-center gap-2.5 px-4 py-2 rounded-full bg-[#090a0f]/95 border border-white/20 shadow-2xl mb-5">
+                  <div className="absolute inset-0 z-30 flex flex-col items-center justify-center p-5 sm:p-6 text-center">
+                    <div className="inline-flex items-center gap-2.5 px-4 py-2 rounded-full bg-[#090a0f]/95 border border-white/20 shadow-2xl mb-4 sm:mb-5">
                       <span className="w-2 h-2 rounded-full bg-[#38bdf8] animate-pulse" />
                       <span className="text-[12px] font-medium text-white tracking-tight">
-                        Step 1 of 2 · Spoken User Prompt (Charon)
+                        Step 1 of 2 · Spoken User Prompt
+                        {audioEnabled && !autoplayBlocked ? ' (Charon)' : ' (Visual Preview)'}
                       </span>
-                      <div className="flex items-end gap-[2.5px] h-3.5 ml-1">
+                      <div className="flex items-end gap-[2.5px] h-3.5 ml-1" aria-hidden="true">
                         {[0.45, 0.9, 0.65, 1.0, 0.55].map((h, i) => (
                           <span
                             key={i}
@@ -358,8 +532,8 @@ export const OpusCinemaSection: React.FC<OpusCinemaSectionProps> = ({
                       </div>
                     </div>
 
-                    <div className="max-w-[540px] rounded-[22px] bg-[#090a0f]/88 border border-white/16 px-7 py-6 backdrop-blur-xl shadow-2xl">
-                      <p className="text-[clamp(1.2rem,2.1vw,1.65rem)] font-normal leading-[1.32] tracking-[-0.02em] text-white">
+                    <div className="max-w-[540px] rounded-[22px] bg-[#090a0f]/88 border border-white/16 px-6 sm:px-7 py-5 sm:py-6 backdrop-blur-xl shadow-2xl">
+                      <p className="text-[clamp(1.1rem,2.1vw,1.65rem)] font-normal leading-[1.32] tracking-[-0.02em] text-white">
                         “{words.slice(0, revealedWords).join(' ')}”
                       </p>
                       <div className="mt-5 h-1 w-full rounded-full bg-white/15 overflow-hidden">
@@ -368,7 +542,7 @@ export const OpusCinemaSection: React.FC<OpusCinemaSectionProps> = ({
                           style={{ width: `${Math.round(promptProgress * 100)}%` }}
                         />
                       </div>
-                      <div className="mt-2.5 flex items-center justify-between gap-6 text-[11px] font-mono text-white/60">
+                      <div className="mt-2.5 flex items-center justify-between gap-4 text-[11px] font-mono text-white/65">
                         <span>OPAL DYNAMIC ISLAND</span>
                         <span className="text-[#7dd3fc]">MAIN DEMO NEXT →</span>
                       </div>
@@ -376,18 +550,18 @@ export const OpusCinemaSection: React.FC<OpusCinemaSectionProps> = ({
                   </div>
                 )}
 
-                {/* PHASE 2 OVERLAY: REAL WINDOWS 11 ACTION (Spotlight Box + Compact Obsidian Cursor) */}
+                {/* PHASE 2 OVERLAY: Spotlight Box ONLY (no duplicate HTML island or cursor over baked captures!) */}
                 {phase === 'action' && (
                   <>
-                    {/* Top Monochrome Dynamic Island Active Status */}
-                    <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20 px-4 py-1.5 rounded-full bg-[#090a0f]/94 border border-white/20 shadow-xl flex items-center gap-2.5 backdrop-blur-md">
-                      <span className="w-2 h-2 rounded-full bg-[#38bdf8]" />
-                      <span className="text-[11.5px] font-medium text-white">
-                        {demo.islandActionLabel}
-                      </span>
-                    </div>
+                    {!demo.hasBakedIsland && (
+                      <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20 px-4 py-1.5 rounded-full bg-[#090a0f]/94 border border-white/20 shadow-xl flex items-center gap-2.5 backdrop-blur-md">
+                        <span className="w-2 h-2 rounded-full bg-[#38bdf8]" />
+                        <span className="text-[11.5px] font-medium text-white">
+                          {demo.islandActionLabel}
+                        </span>
+                      </div>
+                    )}
 
-                    {/* Monochrome Liquid Glass Spotlight Box */}
                     {demo.spotlight && (
                       <div
                         className="pointer-events-none absolute z-20 rounded-[12px] border-2 border-white/90 bg-[#38bdf8]/10 shadow-[0_0_24px_rgba(56,189,248,0.28)] transition-all duration-500"
@@ -396,7 +570,7 @@ export const OpusCinemaSection: React.FC<OpusCinemaSectionProps> = ({
                           top: `${demo.spotlight.y}%`,
                           width: `${demo.spotlight.w}%`,
                           height: `${demo.spotlight.h}%`,
-                          opacity: cursorMoved ? 1 : 0,
+                          opacity: spotlightVisible ? 1 : 0,
                         }}
                       >
                         <div className="absolute -top-8 left-0 px-2.5 py-1 rounded-full bg-[#090a0f]/95 border border-white/20 text-white text-[10.5px] font-medium whitespace-nowrap shadow-xl flex items-center gap-1.5">
@@ -405,34 +579,6 @@ export const OpusCinemaSection: React.FC<OpusCinemaSectionProps> = ({
                         </div>
                       </div>
                     )}
-
-                    {/* Compact Rounded Obsidian Cursor */}
-                    <div
-                      className="pointer-events-none absolute z-30 transition-all duration-700 ease-[cubic-bezier(0.22,1,0.36,1)]"
-                      style={{
-                        left: `${cursorMoved ? demo.cursorEnd.x : demo.cursorStart.x}%`,
-                        top: `${cursorMoved ? demo.cursorEnd.y : demo.cursorStart.y}%`,
-                      }}
-                    >
-                      <svg
-                        width="22"
-                        height="22"
-                        viewBox="0 0 24 24"
-                        className="drop-shadow-[0_3px_8px_rgba(0,0,0,0.65)]"
-                      >
-                        <path
-                          d="M4.2 3.2 C4.2 2.4 5.1 2.0 5.7 2.5 L18.2 12.1 C18.9 12.6 18.5 13.7 17.6 13.8 L12.3 14.3 L9.4 18.9 C8.9 19.6 7.8 19.3 7.7 18.4 L4.2 3.2 Z"
-                          fill="#090a0f"
-                          stroke="#ffffff"
-                          strokeWidth="1.7"
-                          strokeLinejoin="round"
-                        />
-                      </svg>
-                      <div className="ml-4 -mt-1 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#090a0f]/94 border border-white/22 text-white text-[10px] font-medium whitespace-nowrap shadow-lg">
-                        <span className="w-1.5 h-1.5 rounded-full bg-white" />
-                        <span>{demo.cursorTag}</span>
-                      </div>
-                    </div>
                   </>
                 )}
               </div>
@@ -440,7 +586,7 @@ export const OpusCinemaSection: React.FC<OpusCinemaSectionProps> = ({
               {/* Playback Controls + Phase Indicator + Live Execution Log */}
               <div className="rounded-[20px] bg-white border border-black/[0.06] p-5">
                 <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-black/[0.06]">
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
                       onClick={replayPromptFirst}
@@ -451,7 +597,7 @@ export const OpusCinemaSection: React.FC<OpusCinemaSectionProps> = ({
                     {phase === 'prompt' && (
                       <button
                         type="button"
-                        onClick={() => setPhase('action')}
+                        onClick={skipToAction}
                         className="px-3.5 py-2 rounded-full bg-[#f5f5f7] text-[#1d1d1f] text-[12px] font-medium hover:bg-[#e5e5ea] transition-colors cursor-pointer"
                       >
                         Skip to Action →
@@ -461,15 +607,15 @@ export const OpusCinemaSection: React.FC<OpusCinemaSectionProps> = ({
 
                   <button
                     type="button"
-                    onClick={() => {
-                      userInteractedRef.current = true;
-                      const next = !audioEnabled;
-                      setAudioEnabled(next);
-                      if (!next && audioRef.current) audioRef.current.pause();
-                    }}
+                    aria-pressed={audioEnabled && !autoplayBlocked}
+                    onClick={toggleVoice}
                     className="px-3.5 py-1.5 rounded-full bg-[#f5f5f7] text-[#1d1d1f] text-[12px] font-medium border border-black/[0.06] hover:border-black/25 cursor-pointer"
                   >
-                    {audioEnabled ? 'Charon Voice: On' : 'Charon Voice: Muted'}
+                    {!audioEnabled
+                      ? 'Charon Voice: Muted'
+                      : autoplayBlocked
+                        ? 'Voice Blocked (Tap Play)'
+                        : 'Charon Voice: On'}
                   </button>
                 </div>
 
@@ -481,13 +627,13 @@ export const OpusCinemaSection: React.FC<OpusCinemaSectionProps> = ({
                       <div
                         key={stepText}
                         className="flex items-center gap-3 text-[13px] transition-opacity duration-300"
-                        style={{ opacity: done ? 1 : 0.35 }}
+                        style={{ opacity: done ? 1 : 0.4 }}
                       >
                         <span
                           className={`w-5 h-5 rounded-full flex items-center justify-center text-[10.5px] font-mono shrink-0 ${
                             done
                               ? 'bg-[#1d1d1f] text-white'
-                              : 'bg-[#f0f0f2] text-[#8e8e93]'
+                              : 'bg-[#f0f0f2] text-[#6e6e73]'
                           }`}
                         >
                           {done ? '✓' : idx + 1}
@@ -505,7 +651,7 @@ export const OpusCinemaSection: React.FC<OpusCinemaSectionProps> = ({
                   onClick={onOpenAllWorkflows}
                   className="inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-white border border-black/[0.08] text-[#1d1d1f] text-[13px] font-medium hover:border-[#1d1d1f] transition-colors cursor-pointer"
                 >
-                  <span>Explore all workflows & Launch Film</span>
+                  <span>Explore all workflows &amp; Launch Film</span>
                   <span aria-hidden="true">→</span>
                 </button>
               </div>

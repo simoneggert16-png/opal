@@ -1,5 +1,9 @@
 @import "tailwindcss";
 
+@theme {
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
 :root {
   --bg: #f5f5f7;
   --fg: #1d1d1f;
@@ -38,7 +42,12 @@
   }
 
   code, pre {
-    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Consolas, monospace;
+    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+
+  :where(a, button, input, select, textarea, [tabindex]):focus-visible {
+    outline: 2px solid #0284c7;
+    outline-offset: 2px;
   }
 }
 
@@ -103,20 +112,9 @@
   line-height: 20px;
 }
 
-.pm-roll-link:hover > span {
+.pm-roll-link:hover > span,
+.pm-roll-link:focus-visible > span {
   transform: translateY(-20px);
-}
-
-/* Vertical millimeter tick ruler */
-.pm-tick-ruler {
-  width: 14px;
-  background-image: repeating-linear-gradient(
-    to bottom,
-    var(--tick) 0px,
-    var(--tick) 1px,
-    transparent 1px,
-    transparent 7px
-  );
 }
 
 /* Tabular figures for pricing, benchmarks & sliders */
@@ -124,7 +122,7 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Custom hairline range input */
+/* Custom hairline range input (WebKit + Firefox parity) */
 .pm-range {
   -webkit-appearance: none;
   appearance: none;
@@ -135,7 +133,7 @@
 .pm-range::-webkit-slider-runnable-track {
   height: 4px;
   border-radius: 999px;
-  background: rgba(29, 29, 31, 0.14);
+  background: rgba(29, 29, 31, 0.16);
 }
 
 .pm-range::-webkit-slider-thumb {
@@ -153,7 +151,58 @@
   transform: scale(1.12);
 }
 
-@keyframes pm-mcp-ring-spin {
-  0% { transform: rotateY(0deg); }
-  100% { transform: rotateY(360deg); }
+.pm-range::-moz-range-track {
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(29, 29, 31, 0.16);
+  border: none;
+}
+
+.pm-range::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  background: #1d1d1f;
+  border: none;
+  transition: transform 150ms var(--ease-out);
+}
+
+.pm-range::-moz-range-thumb:hover {
+  transform: scale(1.12);
+}
+
+/* High-contrast dark-surface range variant for smoked-obsidian controls */
+.pm-range--dark::-webkit-slider-runnable-track {
+  background: rgba(255, 255, 255, 0.24);
+}
+
+.pm-range--dark::-webkit-slider-thumb {
+  background: #ffffff;
+}
+
+.pm-range--dark::-moz-range-track {
+  background: rgba(255, 255, 255, 0.24);
+}
+
+.pm-range--dark::-moz-range-thumb {
+  background: #ffffff;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pm-bracket-track {
+    animation: none !important;
+  }
+
+  .pm-roll-link > span {
+    transition: none;
+  }
+
+  .pm-roll-link:hover > span,
+  .pm-roll-link:focus-visible > span {
+    transform: none;
+  }
+
+  *, *::before, *::after {
+    scroll-behavior: auto !important;
+  }
 }

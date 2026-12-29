@@ -13,6 +13,7 @@ use std::{
 use super::*;
 
 const HISTORY_LEN: usize = 16;
+const MAX_SCROLL_NOTCHES: u32 = 200;
 
 pub(super) trait Driver: Clone + Send + Sync + 'static {
     fn core(&self) -> &DesktopCore;
@@ -25,6 +26,9 @@ pub(super) trait Driver: Clone + Send + Sync + 'static {
     fn click_count(&self, _count: u8) {}
     fn wheel(&self, delta: i32) -> Result<(), DesktopError>;
     fn key(&self, key: &str, pressed: bool) -> Result<(), DesktopError>;
+    fn validate_key(&self, _key: &str) -> Result<(), DesktopError> {
+        Ok(())
+    }
     fn type_text(&self, text: &str) -> impl Future<Output = Result<(), DesktopError>> + Send;
     fn input_events(&self) -> BoxStream<'static, Result<InputEvent, DesktopError>>;
     fn caps(&self) -> Capabilities;
@@ -48,9 +52,19 @@ pub(super) async fn type_chars(
     Ok(())
 }
 
+#[derive(Clone, Debug)]
+struct ObservationMeta {
+    observation_id: u64,
+    captured_at: Instant,
+    bounds: Rect,
+    monitors: Vec<MonitorInfo>,
+    active_window: Option<WindowInfo>,
+    pointer: Option<PointerState>,
+}
+
 #[derive(Default)]
 pub(super) struct DesktopCore {
-    history: Mutex<VecDeque<Observation>>,
+    history: Mutex<VecDeque<ObservationMeta>>,
     sequence: AtomicU64,
     actions: tokio::sync::Mutex<()>,
     interrupt: Mutex<CancellationToken>,
@@ -62,6 +76,49 @@ pub(super) struct DesktopCore {
 pub(super) enum Held {
     Button(MouseButton),
     Key(String),
+}
+
+fn canonical_key_name(key: &str) -> String {
+    if key == " " {
+        return "Space".into();
+    }
+    let lower = key.trim().to_ascii_lowercase();
+    match lower.as_str() {
+        "ctrl" | "control" => "Ctrl".into(),
+        "alt" | "option" => "Alt".into(),
+        "shift" => "Shift".into(),
+        "super" | "meta" | "win" | "windows" | "cmd" | "command" => "Super".into(),
+        "esc" | "escape" => "Escape".into(),
+        "return" | "enter" => "Enter".into(),
+        "tab" => "Tab".into(),
+        "backspace" => "Backspace".into(),
+        "space" => "Space".into(),
+        "delete" | "del" => "Delete".into(),
+        "insert" => "Insert".into(),
+        "home" => "Home".into(),
+        "end" => "End".into(),
+        "left" | "arrowleft" => "Left".into(),
+        "right" | "arrowright" => "Right".into(),
+        "up" | "arrowup" => "Up".into(),
+        "down" | "arrowdown" => "Down".into(),
+        "pageup" | "page_up" => "PageUp".into(),
+        "pagedown" | "page_down" => "PageDown".into(),
+        "capslock" | "caps_lock" => "CapsLock".into(),
+        "printscreen" | "print_screen" | "prtsc" | "prtscn" | "print" | "snapshot" => {
+            "PrintScreen".into()
+        }
+        "pause" | "break" => "Pause".into(),
+        "numlock" | "num_lock" => "NumLock".into(),
+        "scrolllock" | "scroll_lock" => "ScrollLock".into(),
+        "menu" | "apps" | "contextmenu" => "Menu".into(),
+        "volumemute" | "mute" => "VolumeMute".into(),
+        "volumedown" => "VolumeDown".into(),
+        "volumeup" => "VolumeUp".into(),
+        "mediaplaypause" | "playpause" => "MediaPlayPause".into(),
+        "medianext" | "nexttrack" => "MediaNext".into(),
+        "mediaprev" | "prevtrack" => "MediaPrev".into(),
+        _ => lower,
+    }
 }
 
 impl Held {
@@ -79,15 +136,29 @@ impl DesktopCore {
     }
 
     pub(super) fn observations(&self) -> Vec<Observation> {
-        self.history.lock().unwrap().iter().cloned().collect()
+        let empty = Arc::new(RgbaImage::new(0, 0));
+        self.history
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|meta| Observation {
+                observation_id: meta.observation_id,
+                captured_at: meta.captured_at,
+                bounds: meta.bounds,
+                frame: Arc::clone(&empty),
+                monitors: meta.monitors.clone(),
+                active_window: meta.active_window.clone(),
+                pointer: meta.pointer,
+            })
+            .collect()
     }
 
     pub(super) fn held(&self) -> Vec<Held> {
-        self.held.lock().unwrap().clone()
+        self.held.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     fn release(&self, driver: &impl Driver) -> Result<(), DesktopError> {
-        let mut held = self.held.lock().unwrap();
+        let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
         let mut error = None;
         // Release in reverse press order. A failed release must not strand the
         // other inputs, and stays tracked for a subsequent release attempt.
@@ -103,8 +174,33 @@ impl DesktopCore {
         error.map_or(Ok(()), Err)
     }
 
+    fn remember(
+        &self,
+        captured_at: Instant,
+        bounds: Rect,
+        monitors: &[MonitorInfo],
+        active_window: Option<&WindowInfo>,
+        pointer: Option<PointerState>,
+    ) -> u64 {
+        let mut history = self.history.lock().unwrap_or_else(|e| e.into_inner());
+        let observation_id = self.sequence.fetch_add(1, Ordering::Relaxed) + 1;
+        history.retain(|o| o.monitors == monitors);
+        if history.len() == HISTORY_LEN {
+            history.pop_front();
+        }
+        history.push_back(ObservationMeta {
+            observation_id,
+            captured_at,
+            bounds,
+            monitors: monitors.to_vec(),
+            active_window: active_window.cloned(),
+            pointer,
+        });
+        observation_id
+    }
+
     fn resolve(&self, id: u64, monitors: &[MonitorInfo]) -> Result<Rect, DesktopError> {
-        let mut history = self.history.lock().unwrap();
+        let mut history = self.history.lock().unwrap_or_else(|e| e.into_inner());
         history.retain(|o| o.monitors == monitors);
         history
             .iter()
@@ -112,6 +208,22 @@ impl DesktopCore {
             .map(|o| o.bounds)
             .ok_or(DesktopError::StaleObservation(id))
     }
+}
+
+fn intersection_area(a: Rect, b: Rect) -> u64 {
+    let ax1 = i64::from(a.x);
+    let ay1 = i64::from(a.y);
+    let ax2 = ax1 + i64::from(a.width);
+    let ay2 = ay1 + i64::from(a.height);
+
+    let bx1 = i64::from(b.x);
+    let by1 = i64::from(b.y);
+    let bx2 = bx1 + i64::from(b.width);
+    let by2 = by1 + i64::from(b.height);
+
+    let overlap_w = (ax2.min(bx2) - ax1.max(bx1)).max(0) as u64;
+    let overlap_h = (ay2.min(by2) - ay1.max(by1)).max(0) as u64;
+    overlap_w.saturating_mul(overlap_h)
 }
 
 fn select_active_monitor_bounds(
@@ -133,13 +245,21 @@ fn select_active_monitor_bounds(
     let pointer_monitor = raw_pointer.and_then(|(px, py, ..)| {
         monitors.iter().find(|m| m.bounds.contains(px, py))
     });
-    let window_monitor = active_window
-        .and_then(|w| w.bounds)
-        .and_then(|wb| {
-            let cx = wb.x.saturating_add((wb.width / 2) as i32);
-            let cy = wb.y.saturating_add((wb.height / 2) as i32);
-            monitors.iter().find(|m| m.bounds.contains(cx, cy))
-        });
+    let window_monitor = active_window.and_then(|w| w.bounds).and_then(|wb| {
+        monitors
+            .iter()
+            .filter_map(|m| {
+                let area = intersection_area(m.bounds, wb);
+                (area > 0).then_some((area, m))
+            })
+            .max_by_key(|(area, _)| *area)
+            .map(|(_, m)| m)
+            .or_else(|| {
+                let cx = wb.x.saturating_add((wb.width / 2) as i32);
+                let cy = wb.y.saturating_add((wb.height / 2) as i32);
+                monitors.iter().find(|m| m.bounds.contains(cx, cy))
+            })
+    });
     // Always prioritize the monitor where the user's physical mouse pointer currently lives:
     // on dual-monitor setups, users look at and hover over Monitor B (e.g. Chrome on ultrawide)
     // and press their mouse side button without clicking to focus Chrome first.
@@ -202,23 +322,22 @@ fn observe(driver: &impl Driver, request: CaptureRequest) -> Result<Observation,
     } else {
         frame
     };
-    let core = driver.core();
-    let mut history = core.history.lock().unwrap();
-    let obs = Observation {
-        observation_id: core.sequence.fetch_add(1, Ordering::Relaxed) + 1,
+    let observation_id = driver.core().remember(
+        captured_at,
+        bounds,
+        &monitors,
+        active_window.as_ref(),
+        pointer,
+    );
+    Ok(Observation {
+        observation_id,
         captured_at,
         bounds,
         frame: Arc::new(frame),
         monitors,
         active_window,
         pointer,
-    };
-    history.retain(|o| o.monitors == obs.monitors);
-    if history.len() == HISTORY_LEN {
-        history.pop_front();
-    }
-    history.push_back(obs.clone());
-    Ok(obs)
+    })
 }
 
 /// Drop runs on task abort too, including while a drag is asleep between samples.
@@ -231,8 +350,10 @@ struct Action<'a, D: Driver> {
 
 impl<D: Driver> Drop for Action<'_, D> {
     fn drop(&mut self) {
-        if self.armed {
-            let _ = self.driver.core().release(self.driver);
+        if self.armed
+            && let Err(error) = self.driver.core().release(self.driver)
+        {
+            tracing::error!("Failed to release held desktop inputs on action drop: {error}");
         }
     }
 }
@@ -247,7 +368,16 @@ impl<D: Driver> Action<'_, D> {
     }
 
     fn set(&self, input: Held, pressed: bool) -> Result<(), DesktopError> {
-        let mut held = self.driver.core().held.lock().unwrap();
+        let input = match input {
+            Held::Key(k) => Held::Key(canonical_key_name(&k)),
+            other => other,
+        };
+        let mut held = self
+            .driver
+            .core()
+            .held
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         self.check()?;
         if pressed {
             if held.contains(&input) {
@@ -430,17 +560,25 @@ impl<D: Driver> Action<'_, D> {
                 let step_ms = if pixels.len() > 16 { 5 } else { 8 };
                 for pair in pixels.windows(2) {
                     let (a, b) = (pair[0], pair[1]);
-                    let dist = f64::from(b.0 - a.0).hypot(f64::from(b.1 - a.1));
+                    let dx = f64::from(b.0) - f64::from(a.0);
+                    let dy = f64::from(b.1) - f64::from(a.1);
+                    let dist = dx.hypot(dy);
                     let sub = (dist / 22.0).ceil().clamp(1.0, 12.0) as usize;
                     for s in 1..=sub {
                         let t = s as f64 / sub as f64;
-                        let px = (f64::from(a.0) + f64::from(b.0 - a.0) * t).round() as i32;
-                        let py = (f64::from(a.1) + f64::from(b.1 - a.1) * t).round() as i32;
+                        let px = (f64::from(a.0) + dx * t).round() as i32;
+                        let py = (f64::from(a.1) + dy * t).round() as i32;
                         self.wait_until(Instant::now() + Duration::from_millis(step_ms))
                             .await?;
+                        if !monitors.is_empty()
+                            && !monitors.iter().any(|m| m.bounds.contains(px, py))
+                        {
+                            continue;
+                        }
                         self.motion((px, py))?;
                     }
                 }
+                self.resolve_current(id)?;
                 self.set(Held::Button(*button), false)?;
             }
             Primitive::Scroll { target, delta } => {
@@ -449,26 +587,54 @@ impl<D: Driver> Action<'_, D> {
                 tokio::task::yield_now().await;
                 self.check()?;
                 self.resolve_current(id)?;
-                for i in 0..delta.unsigned_abs() {
+                let notches = delta.unsigned_abs().min(MAX_SCROLL_NOTCHES);
+                let step = delta.signum();
+                for i in 0..notches {
                     if i > 0 {
                         self.wait_until(Instant::now() + Duration::from_millis(12))
                             .await?;
-                        self.resolve_current(id)?;
                     }
                     self.check()?;
-                    self.driver.wheel(delta.signum())?;
-                    self.driver.core().wheel(delta.signum());
+                    self.driver.wheel(step)?;
+                    self.driver.core().wheel(step);
                 }
             }
             Primitive::Key { chord } => {
                 if chord.is_empty() || chord.iter().any(String::is_empty) {
                     return Err(DesktopError::InvalidInput("chord".into()));
                 }
+                let mut canonical = Vec::with_capacity(chord.len());
                 for key in chord {
+                    let norm = canonical_key_name(key);
+                    if norm.is_empty() {
+                        return Err(DesktopError::InvalidInput("chord".into()));
+                    }
+                    self.driver.validate_key(&norm)?;
+                    if canonical.contains(&norm) {
+                        return Err(DesktopError::InvalidInput(format!("duplicate key {key}")));
+                    }
+                    canonical.push(norm);
+                }
+                {
+                    let held = self
+                        .driver
+                        .core()
+                        .held
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    for key in &canonical {
+                        if held.contains(&Held::Key(key.clone())) {
+                            return Err(DesktopError::InvalidInput(format!(
+                                "duplicate Held::Key({key:?})"
+                            )));
+                        }
+                    }
+                }
+                for key in &canonical {
                     self.set(Held::Key(key.clone()), true)?;
                     tokio::task::yield_now().await;
                 }
-                for key in chord.iter().rev() {
+                for key in canonical.iter().rev() {
                     self.set(Held::Key(key.clone()), false)?;
                 }
             }
@@ -502,7 +668,11 @@ impl<D: Driver> DesktopBackend for D {
         token: CancellationToken,
     ) -> BoxFuture<'_, Result<Receipt, DesktopError>> {
         let core = self.core();
-        let interrupted = core.interrupt.lock().unwrap().clone();
+        let interrupted = core
+            .interrupt
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         Box::pin(async move {
             let _serial = core.actions.lock().await;
             let started_at = Instant::now();
@@ -533,7 +703,14 @@ impl<D: Driver> DesktopBackend for D {
 
     fn release_all_inputs(&self) -> BoxFuture<'_, Result<(), DesktopError>> {
         Box::pin(async move {
-            std::mem::take(&mut *self.core().interrupt.lock().unwrap()).cancel();
+            std::mem::take(
+                &mut *self
+                    .core()
+                    .interrupt
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()),
+            )
+            .cancel();
             self.core().release(self)
         })
     }
@@ -544,5 +721,203 @@ impl<D: Driver> DesktopBackend for D {
 
     fn capture_backend(&self) -> Option<&'static str> {
         Driver::capture_backend(self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mon(id: &str, x: i32, y: i32, width: u32, height: u32, primary: bool) -> MonitorInfo {
+        MonitorInfo {
+            id: id.into(),
+            bounds: Rect {
+                x,
+                y,
+                width,
+                height,
+            },
+            scale_factor: 1.0,
+            primary,
+        }
+    }
+
+    fn win(title: &str, app: Option<&str>, bounds: Option<Rect>) -> WindowInfo {
+        WindowInfo {
+            id: "1".into(),
+            title: title.into(),
+            app: app.map(Into::into),
+            bounds,
+        }
+    }
+
+    #[test]
+    fn single_monitor_returns_none() {
+        let monitors = vec![mon("primary", 0, 0, 1920, 1080, true)];
+        let active = win("Browser", Some("Chrome_WidgetWin_1"), Some(monitors[0].bounds));
+        assert_eq!(
+            select_active_monitor_bounds(&monitors, Some(&active), Some((500, 500, false, false))),
+            None
+        );
+    }
+
+    #[test]
+    fn dual_monitor_pointer_takes_priority_over_active_window() {
+        let left = mon("left", 0, 0, 1920, 1080, true);
+        let right = mon("right", 1920, 0, 2560, 1440, false);
+        let monitors = vec![left.clone(), right.clone()];
+        let active = win(
+            "Docs",
+            Some("Chrome_WidgetWin_1"),
+            Some(Rect {
+                x: 100,
+                y: 100,
+                width: 800,
+                height: 600,
+            }),
+        );
+        assert_eq!(
+            select_active_monitor_bounds(
+                &monitors,
+                Some(&active),
+                Some((2500, 500, false, false))
+            ),
+            Some(right.bounds)
+        );
+    }
+
+    #[test]
+    fn pointer_absent_or_in_gap_falls_back_to_non_terminal_window() {
+        let left = mon("left", 0, 0, 1920, 1080, true);
+        let right = mon("right", 1920, 0, 2560, 1440, false);
+        let monitors = vec![left, right.clone()];
+        let active = win(
+            "Figma",
+            Some("Chrome_WidgetWin_1"),
+            Some(Rect {
+                x: 2000,
+                y: 100,
+                width: 1200,
+                height: 900,
+            }),
+        );
+        // Pointer absent
+        assert_eq!(
+            select_active_monitor_bounds(&monitors, Some(&active), None),
+            Some(right.bounds)
+        );
+        // Pointer in L-shaped display gap below the shorter left monitor
+        assert_eq!(
+            select_active_monitor_bounds(
+                &monitors,
+                Some(&active),
+                Some((500, 1300, false, false))
+            ),
+            Some(right.bounds)
+        );
+    }
+
+    #[test]
+    fn straddling_window_selects_monitor_with_largest_intersection() {
+        let left = mon("left", 0, 0, 1920, 1080, true);
+        let right = mon("right", 1920, 0, 1920, 1080, false);
+        let monitors = vec![left.clone(), right.clone()];
+
+        // 300px on left, 700px on right -> selects right
+        let mostly_right = win(
+            "Editor",
+            Some("Chrome_WidgetWin_1"),
+            Some(Rect {
+                x: 1620,
+                y: 100,
+                width: 1000,
+                height: 800,
+            }),
+        );
+        assert_eq!(
+            select_active_monitor_bounds(&monitors, Some(&mostly_right), None),
+            Some(right.bounds)
+        );
+
+        // 800px on left, 200px on right -> selects left
+        let mostly_left = win(
+            "Editor",
+            Some("Chrome_WidgetWin_1"),
+            Some(Rect {
+                x: 1120,
+                y: 100,
+                width: 1000,
+                height: 800,
+            }),
+        );
+        assert_eq!(
+            select_active_monitor_bounds(&monitors, Some(&mostly_left), None),
+            Some(left.bounds)
+        );
+    }
+
+    #[test]
+    fn terminal_windows_fall_back_to_primary_monitor() {
+        let primary = mon("primary", 0, 0, 1920, 1080, true);
+        let secondary = mon("secondary", 1920, 0, 2560, 1440, false);
+        let monitors = vec![primary.clone(), secondary.clone()];
+        let on_secondary = Some(Rect {
+            x: 2000,
+            y: 100,
+            width: 1000,
+            height: 700,
+        });
+
+        for active in [
+            win("Terminal", Some("Cascadia_Hosting_Window_Class"), on_secondary),
+            win("Windows PowerShell", Some("OtherClass"), on_secondary),
+            win("DeskDive Control", Some("OtherClass"), on_secondary),
+        ] {
+            assert_eq!(
+                select_active_monitor_bounds(&monitors, Some(&active), None),
+                Some(primary.bounds)
+            );
+        }
+    }
+
+    #[test]
+    fn negative_x_secondary_monitor_selected_by_pointer_and_window() {
+        let neg_left = mon("left", -2560, 0, 2560, 1440, false);
+        let primary = mon("primary", 0, 0, 1920, 1080, true);
+        let monitors = vec![neg_left.clone(), primary.clone()];
+
+        // Pointer on negative-X secondary monitor
+        assert_eq!(
+            select_active_monitor_bounds(&monitors, None, Some((-1200, 600, false, false))),
+            Some(neg_left.bounds)
+        );
+
+        // Window mostly on negative-X secondary monitor with no pointer
+        let straddling_neg = win(
+            "Browser",
+            Some("Chrome_WidgetWin_1"),
+            Some(Rect {
+                x: -900,
+                y: 100,
+                width: 1000,
+                height: 800,
+            }),
+        );
+        assert_eq!(
+            select_active_monitor_bounds(&monitors, Some(&straddling_neg), None),
+            Some(neg_left.bounds)
+        );
+    }
+
+    #[test]
+    fn canonical_key_names_collapse_aliases() {
+        assert_eq!(canonical_key_name("control"), "Ctrl");
+        assert_eq!(canonical_key_name("Ctrl"), "Ctrl");
+        assert_eq!(canonical_key_name("Win"), "Super");
+        assert_eq!(canonical_key_name("windows"), "Super");
+        assert_eq!(canonical_key_name("Super"), "Super");
+        assert_eq!(canonical_key_name("Esc"), "Escape");
+        assert_eq!(canonical_key_name("Return"), "Enter");
+        assert_eq!(canonical_key_name("A"), "a");
     }
 }

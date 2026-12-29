@@ -2,16 +2,20 @@
 
 import argparse
 import base64
+import hmac
 import inspect
 import json
 import logging
 import math
+import os
 from io import BytesIO
 from threading import Lock
 from time import perf_counter_ns
 
 import uvicorn
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
+from fastapi.responses import JSONResponse
 from PIL import Image
 
 
@@ -118,7 +122,17 @@ def normalize_answer(messages, answer: str) -> str:
 
 def create_app(model_id, generate, memory):
     app = FastAPI(title="DeskDive Grounder")
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
     lock = Lock()
+
+    @app.middleware("http")
+    async def require_worker_token(request: Request, call_next):
+        token = os.environ.get("DESKDIVE_WORKER_TOKEN", "").strip()
+        if token:
+            auth = request.headers.get("authorization", "")
+            if not hmac.compare_digest(auth, f"Bearer {token}"):
+                return JSONResponse(status_code=401, content={"detail": "Unauthorized"})
+        return await call_next(request)
 
     @app.get("/health")
     def health():
@@ -161,7 +175,7 @@ def memory_stats(torch_mod, target_device):
     return {"device": str(target_device)}
 
 
-def load(model_id, max_new_tokens, device="cuda:0"):
+def load(model_id, max_new_tokens, device="cuda:0", trust_remote_code=False):
     import torch
     from transformers import AutoModelForImageTextToText, AutoProcessor, PreTrainedConfig
 
@@ -171,7 +185,14 @@ def load(model_id, max_new_tokens, device="cuda:0"):
     target_device = torch.device(device)
     dtype = model_dtype(torch, target_device)
     config, _ = PreTrainedConfig.get_config_dict(model_id)
-    options = {"trust_remote_code": remote_code(config), "revision": config.get("_commit_hash")}
+    if remote_code(config) and not trust_remote_code:
+        raise ValueError(
+            "Model requires custom remote code; pass --trust-remote-code only for trusted checkpoints"
+        )
+    options = {
+        "trust_remote_code": bool(trust_remote_code),
+        "revision": config.get("_commit_hash"),
+    }
     logging.info("Using %s at %s on %s", model_id, options["revision"], target_device)
     processor = AutoProcessor.from_pretrained(model_id, **options)
     model = AutoModelForImageTextToText.from_pretrained(
@@ -198,6 +219,12 @@ def parse_args(argv=None):
     parser.add_argument("--port", type=int, default=8001)
     parser.add_argument("--max-new-tokens", type=int, default=128)
     parser.add_argument("--device", default="cuda:0")
+    parser.add_argument(
+        "--trust-remote-code",
+        action="store_true",
+        default=False,
+        help="Allow executing custom Python code from the model repository.",
+    )
     args = parser.parse_args(argv)
     if args.max_new_tokens <= 0:
         parser.error("--max-new-tokens must be positive")
@@ -210,7 +237,12 @@ def parse_args(argv=None):
 def main():
     args = parse_args()
     logging.basicConfig(level=logging.INFO)
-    app = load(args.model, args.max_new_tokens, args.device)
+    app = load(
+        args.model,
+        args.max_new_tokens,
+        args.device,
+        trust_remote_code=args.trust_remote_code,
+    )
     uvicorn.run(app, host=args.host, port=args.port, ws="none")
 
 

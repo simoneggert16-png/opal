@@ -1,5 +1,5 @@
 using System.IO;
-using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.WindowsRuntime;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using Windows.Graphics.Imaging;
@@ -13,16 +13,19 @@ namespace Opal.Services;
 /// Privacy-first Windows 11 native WinRT webcam capture for Opal Live Camera sharing.
 /// Only acquires the RGB color camera (skipping Windows Hello IR sensors) while explicitly
 /// toggled ON, and immediately disposes MediaCapture on Stop so the hardware LED turns off.
+/// Uses CsWinRT SoftwareBitmap.CopyToBuffer with a reusable pixel buffer (zero IMemoryBufferByteAccess COM casts).
 /// </summary>
 public sealed class WebcamService : IDisposable
 {
     private readonly SemaphoreSlim _lifecycle = new(1, 1);
     private MediaCapture? _capture;
     private MediaFrameReader? _reader;
+    private byte[]? _frameBuffer;
     private volatile bool _running;
     private long _lastPreviewTickMs;
     private long _lastStreamTickMs;
     private int _processingFrame;
+    private int _disposed;
 
     public bool IsRunning => _running;
     public string CameraName { get; private set; } = "Webcam";
@@ -33,9 +36,13 @@ public sealed class WebcamService : IDisposable
 
     public async Task<bool> StartAsync()
     {
+        if (Volatile.Read(ref _disposed) != 0) return false;
         await _lifecycle.WaitAsync().ConfigureAwait(false);
+        MediaCapture? cap = null;
+        MediaFrameReader? reader = null;
         try
         {
+            if (Volatile.Read(ref _disposed) != 0) return false;
             if (_running) return true;
             LastError = null;
 
@@ -84,7 +91,6 @@ public sealed class WebcamService : IDisposable
                 ? "Windows Webcam"
                 : chosenGroup.DisplayName;
 
-            MediaCapture? cap = null;
             foreach (var sharing in new[] { MediaCaptureSharingMode.ExclusiveControl, MediaCaptureSharingMode.SharedReadOnly })
             {
                 var attempt = new MediaCapture();
@@ -103,7 +109,7 @@ public sealed class WebcamService : IDisposable
                 }
                 catch
                 {
-                    attempt.Dispose();
+                    try { attempt.Dispose(); } catch { }
                 }
             }
 
@@ -113,13 +119,14 @@ public sealed class WebcamService : IDisposable
                 return false;
             }
 
+            cap.Failed += OnCaptureFailed;
+
             if (!cap.FrameSources.TryGetValue(chosenInfo.Id, out var frameSource))
             {
                 frameSource = cap.FrameSources.Values.FirstOrDefault(s => s.Info.SourceKind == MediaFrameSourceKind.Color);
             }
             if (frameSource is null)
             {
-                cap.Dispose();
                 LastError = "Color video stream unavailable";
                 return false;
             }
@@ -135,7 +142,7 @@ public sealed class WebcamService : IDisposable
                 catch { }
             }
 
-            var reader = await cap.CreateFrameReaderAsync(frameSource, MediaEncodingSubtypes.Bgra8)
+            reader = await cap.CreateFrameReaderAsync(frameSource, MediaEncodingSubtypes.Bgra8)
                 .AsTask()
                 .ConfigureAwait(false);
             reader.AcquisitionMode = MediaFrameReaderAcquisitionMode.Realtime;
@@ -144,17 +151,16 @@ public sealed class WebcamService : IDisposable
             var status = await reader.StartAsync().AsTask().ConfigureAwait(false);
             if (status != MediaFrameReaderStartStatus.Success)
             {
-                reader.FrameArrived -= OnFrameArrived;
-                reader.Dispose();
-                cap.Dispose();
                 LastError = $"Camera start failed ({status})";
                 return false;
             }
 
             _capture = cap;
             _reader = reader;
-            _lastPreviewTickMs = 0;
-            _lastStreamTickMs = 0;
+            cap = null;
+            reader = null;
+            Volatile.Write(ref _lastPreviewTickMs, 0);
+            Volatile.Write(ref _lastStreamTickMs, 0);
             _running = true;
             return true;
         }
@@ -166,40 +172,79 @@ public sealed class WebcamService : IDisposable
         }
         finally
         {
+            // Clean up partially initialized reader/capture if StartAsync failed before ownership transfer
+            if (reader is not null)
+            {
+                try { reader.FrameArrived -= OnFrameArrived; } catch { }
+                try { await reader.StopAsync().AsTask().ConfigureAwait(false); } catch { }
+                try { reader.Dispose(); } catch { }
+            }
+            if (cap is not null)
+            {
+                try { cap.Failed -= OnCaptureFailed; } catch { }
+                try { cap.Dispose(); } catch { }
+            }
             _lifecycle.Release();
+        }
+    }
+
+    private void OnCaptureFailed(MediaCapture sender, MediaCaptureFailedEventArgs errorEventArgs)
+    {
+        LastError = string.IsNullOrWhiteSpace(errorEventArgs.Message) ? "Camera capture failed" : errorEventArgs.Message;
+        _running = false;
+        if (Volatile.Read(ref _disposed) == 0)
+        {
+            _ = Task.Run(StopAsync);
         }
     }
 
     public async Task StopAsync()
     {
-        await _lifecycle.WaitAsync().ConfigureAwait(false);
+        if (Volatile.Read(ref _disposed) != 0 && _capture is null && _reader is null) return;
+        bool acquired = false;
         try
         {
+            await _lifecycle.WaitAsync().ConfigureAwait(false);
+            acquired = true;
             await StopInternalAsync().ConfigureAwait(false);
         }
+        catch (ObjectDisposedException) { }
         finally
         {
-            _lifecycle.Release();
+            if (acquired)
+            {
+                try { _lifecycle.Release(); } catch (ObjectDisposedException) { }
+            }
         }
     }
 
     private async Task StopInternalAsync()
     {
         _running = false;
-        var reader = _reader;
-        _reader = null;
+        var reader = Interlocked.Exchange(ref _reader, null);
         if (reader is not null)
         {
             try { reader.FrameArrived -= OnFrameArrived; } catch { }
             try { await reader.StopAsync().AsTask().ConfigureAwait(false); } catch { }
             try { reader.Dispose(); } catch { }
         }
-        var cap = _capture;
-        _capture = null;
+
+        // Wait for any in-flight OnFrameArrived callback to finish before disposing MediaCapture
+        int waitMs = 0;
+        while (Volatile.Read(ref _processingFrame) != 0 && waitMs < 500)
+        {
+            await Task.Delay(5).ConfigureAwait(false);
+            waitMs += 5;
+        }
+
+        var cap = Interlocked.Exchange(ref _capture, null);
         if (cap is not null)
         {
+            try { cap.Failed -= OnCaptureFailed; } catch { }
             try { cap.Dispose(); } catch { }
         }
+
+        _frameBuffer = null;
     }
 
     private void OnFrameArrived(MediaFrameReader sender, MediaFrameArrivedEventArgs args)
@@ -213,8 +258,9 @@ public sealed class WebcamService : IDisposable
 
         try
         {
+            if (!_running) return;
             using var frame = sender.TryAcquireLatestFrame();
-            var rawBmp = frame?.VideoMediaFrame?.SoftwareBitmap;
+            using var rawBmp = frame?.VideoMediaFrame?.SoftwareBitmap;
             if (rawBmp is null) return;
 
             SoftwareBitmap? converted = null;
@@ -231,10 +277,18 @@ public sealed class WebcamService : IDisposable
                 int h = bmp.PixelHeight;
                 if (w <= 0 || h <= 0) return;
 
-                byte[] bgra = CopyBgraBytes(bmp, w, h);
-                if (bgra.Length == 0) return;
+                int byteCount = w * h * 4;
+                byte[] dst = _frameBuffer is not null && _frameBuffer.Length == byteCount
+                    ? _frameBuffer
+                    : (_frameBuffer = new byte[byteCount]);
 
-                var bs = BitmapSource.Create(w, h, 96, 96, PixelFormats.Bgra32, null, bgra, w * 4);
+                bmp.CopyToBuffer(dst.AsBuffer());
+
+                var pixelFormat = bmp.BitmapAlphaMode == BitmapAlphaMode.Ignore
+                    ? PixelFormats.Bgr32
+                    : PixelFormats.Pbgra32;
+
+                var bs = BitmapSource.Create(w, h, 96, 96, pixelFormat, null, dst, w * 4);
                 bs.Freeze();
 
                 if (wantPreview)
@@ -265,29 +319,6 @@ public sealed class WebcamService : IDisposable
         }
     }
 
-    private static byte[] CopyBgraBytes(SoftwareBitmap bmp, int width, int height)
-    {
-        using var buffer = bmp.LockBuffer(BitmapBufferAccessMode.Read);
-        using var reference = buffer.CreateReference();
-        var desc = buffer.GetPlaneDescription(0);
-        byte[] dst = new byte[width * height * 4];
-
-        var byteAccess = reference as IMemoryBufferByteAccess;
-        if (byteAccess is null) return Array.Empty<byte>();
-
-        byteAccess.GetBuffer(out IntPtr srcPtr, out uint capacity);
-        if (srcPtr == IntPtr.Zero || capacity == 0) return Array.Empty<byte>();
-
-        int rowBytes = width * 4;
-        for (int y = 0; y < height; y++)
-        {
-            int srcOffset = desc.StartIndex + y * desc.Stride;
-            if (srcOffset + rowBytes > capacity) break;
-            Marshal.Copy(IntPtr.Add(srcPtr, srcOffset), dst, y * rowBytes, rowBytes);
-        }
-        return dst;
-    }
-
     private static string EncodeJpegBase64(BitmapSource source, int maxWidth, int quality)
     {
         BitmapSource toEncode = source;
@@ -307,15 +338,18 @@ public sealed class WebcamService : IDisposable
 
     public void Dispose()
     {
-        try { StopAsync().GetAwaiter().GetResult(); } catch { }
-        _lifecycle.Dispose();
-    }
-
-    [ComImport]
-    [Guid("5B0D3235-4DBA-4D44-865E-8F1D0E4FD04D")]
-    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    private interface IMemoryBufferByteAccess
-    {
-        void GetBuffer(out IntPtr buffer, out uint capacity);
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        _running = false;
+        bool completed = false;
+        try
+        {
+            // Offload StopAsync to thread pool so STA UI threads never deadlock waiting on WinRT tasks
+            completed = Task.Run(StopAsync).Wait(1500);
+        }
+        catch { }
+        if (completed)
+        {
+            try { _lifecycle.Dispose(); } catch { }
+        }
     }
 }

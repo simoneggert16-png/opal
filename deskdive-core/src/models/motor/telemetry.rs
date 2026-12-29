@@ -47,12 +47,20 @@ tokio::task_local! {
 pub(crate) async fn measure<T>(work: impl Future<Output = T>) -> (T, Trace) {
     let data = Arc::new(Mutex::new(Trace::default()));
     let result = TRACE.scope(data.clone(), work).await;
-    let trace = std::mem::take(&mut *data.lock().unwrap());
+    let trace = std::mem::take(&mut *data.lock().unwrap_or_else(|e| e.into_inner()));
     (result, trace)
 }
 
 pub(crate) fn record(update: impl FnOnce(&mut Trace)) {
-    let _ = TRACE.try_with(|data| update(&mut data.lock().unwrap()));
+    let _ = TRACE.try_with(|data| update(&mut data.lock().unwrap_or_else(|e| e.into_inner())));
+}
+
+pub(crate) fn record_server_latency_ms(ms: f64) {
+    if ms.is_finite() && ms >= 0.0 {
+        record(|trace| {
+            trace.server_latency_ms = Some(trace.server_latency_ms.unwrap_or(0.0) + ms);
+        });
+    }
 }
 
 /// Propagate this call's recorder into its WebSocket driver only.

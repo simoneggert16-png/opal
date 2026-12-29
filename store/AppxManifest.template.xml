@@ -14,7 +14,7 @@
     Name="__STORE_IDENTITY_NAME__"
     Publisher="__STORE_PUBLISHER_CN__"
     Version="__APP_VERSION__.0"
-    ProcessorArchitecture="x64" />
+    ProcessorArchitecture="__PROCESSOR_ARCH__" />
 
   <Properties>
     <DisplayName>Opal</DisplayName>
