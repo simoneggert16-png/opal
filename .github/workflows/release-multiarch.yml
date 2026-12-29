@@ -1,0 +1,68 @@
+name: Release Opal Multi-Arch (Windows x64 · ARM64 · x86)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            rid: win-x64
+            rust_target: x86_64-pc-windows-msvc
+            runner: windows-latest
+          - arch: arm64
+            rid: win-arm64
+            rust_target: aarch64-pc-windows-msvc
+            runner: windows-11-arm
+          - arch: x86
+            rid: win-x86
+            rust_target: i686-pc-windows-msvc
+            runner: windows-latest
+
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Setup Rust (${{ matrix.rust_target }})
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+
+      - name: Build Rust DeskDive Engine (${{ matrix.arch }})
+        working-directory: deskdive-core
+        run: cargo build --release --bin deskdive --target ${{ matrix.rust_target }}
+
+      - name: Publish Opal Liquid Glass HUD (${{ matrix.rid }})
+        working-directory: opal-hud
+        run: >
+          dotnet publish Opal.csproj -c Release -r ${{ matrix.rid }}
+          --self-contained true -p:PublishReadyToRun=true
+          -o ../dist/Opal-${{ matrix.rid }}
+
+      - name: Bundle Engine & Package ZIP
+        shell: pwsh
+        run: |
+          $out = "dist/Opal-${{ matrix.rid }}"
+          Copy-Item "deskdive-core/target/${{ matrix.rust_target }}/release/deskdive.exe" "$out/deskdive.exe" -Force
+          Compress-Archive -Path "$out/*" -DestinationPath "dist/Opal-Windows-${{ matrix.arch }}.zip" -Force
+
+      - name: Upload Multi-Arch Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Opal-Windows-${{ matrix.arch }}
+          path: dist/Opal-Windows-${{ matrix.arch }}.zip

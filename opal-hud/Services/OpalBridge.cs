@@ -21,6 +21,15 @@ public sealed record OpalCursorActionEvent(
     string Label,
     DateTime UtcTime);
 
+public sealed record OpalHighlightEvent(
+    int PixelX,
+    int PixelY,
+    int Width,
+    int Height,
+    string Label,
+    int DurationMs,
+    DateTime UtcTime);
+
 /// <summary>
 /// Connects Opal's Liquid Glass HUD to the native Rust DeskDive engine (created by @lymvista).
 /// Runs with DESKDIVE_NO_OVERLAY=1 and safe non-tree-killing teardown so user apps never close.
@@ -50,6 +59,8 @@ public sealed class OpalBridge : IDisposable
     public bool IsLiveCameraEnabled { get { lock (_gate) { return _liveCameraEnabled; } } }
     public bool IsMuted { get { lock (_gate) { return _isMuted; } } }
     public event Action<OpalCursorActionEvent>? CursorActionReceived;
+    public event Action<OpalHighlightEvent>? ScreenHighlightReceived;
+    public event Action? ScreenHighlightCleared;
 
     private void RaiseCursorAction(string kind, int? px, int? py, string label)
     {
@@ -57,6 +68,21 @@ public sealed class OpalBridge : IDisposable
         if (handler is null) return;
         var ev = new OpalCursorActionEvent(kind, px, py, label, DateTime.UtcNow);
         _ = Task.Run(() => { try { handler(ev); } catch { } });
+    }
+
+    private void RaiseScreenHighlight(int px, int py, int w, int h, string label, int durationMs)
+    {
+        var handler = ScreenHighlightReceived;
+        if (handler is null) return;
+        var ev = new OpalHighlightEvent(px, py, w, h, label, durationMs, DateTime.UtcNow);
+        _ = Task.Run(() => { try { handler(ev); } catch { } });
+    }
+
+    private void RaiseScreenHighlightCleared()
+    {
+        var handler = ScreenHighlightCleared;
+        if (handler is null) return;
+        _ = Task.Run(() => { try { handler(); } catch { } });
     }
 
     private static int? GetInt(JsonElement obj, string prop) =>
@@ -573,6 +599,24 @@ public sealed class OpalBridge : IDisposable
                                     : (cnt > 1 ? "Double Click" : "Clicking");
                                 RaiseCursorAction("click", px, py, lbl);
                             }
+                            break;
+                        case "screen_highlight":
+                            {
+                                int px = GetInt(payload, "pixel_x") ?? 0;
+                                int py = GetInt(payload, "pixel_y") ?? 0;
+                                int w = GetInt(payload, "width") ?? 140;
+                                int h = GetInt(payload, "height") ?? 52;
+                                int dur = GetInt(payload, "duration_ms") ?? 6500;
+                                string lbl = GetStr(payload, "label");
+                                if (string.IsNullOrWhiteSpace(lbl)) lbl = "Here";
+                                _statusText = $"Showing: {Truncate(lbl, 24)}";
+                                _detailText = "Opal Live Spotlight";
+                                RaiseScreenHighlight(px, py, w, h, lbl, dur);
+                                RaiseCursorAction("locate", px + w / 2, py + h / 2, lbl);
+                            }
+                            break;
+                        case "screen_highlight_clear":
+                            RaiseScreenHighlightCleared();
                             break;
                         case "grounder_locate":
                             {

@@ -16,7 +16,10 @@ namespace Opal;
 public partial class FlowSettingsWindow : Window
 {
     private readonly FlowDictationService? _flowService;
+    private readonly MainWindow? _hostWindow;
     private FlowSettings _settings;
+    private OpalInputBindings _bindings;
+    private string? _recordingHotkeyTag;
     private bool _loading = true;
     private string _activeTab = "General";
 
@@ -30,14 +33,18 @@ public partial class FlowSettingsWindow : Window
 
     private static SolidColorBrush Freeze(Color c) { var b = new SolidColorBrush(c); b.Freeze(); return b; }
 
-    public FlowSettingsWindow(FlowDictationService? flowService = null)
+    public FlowSettingsWindow(FlowDictationService? flowService = null, MainWindow? hostWindow = null, string initialTab = "General")
     {
         _flowService = flowService;
+        _hostWindow = hostWindow;
         _settings = FlowSettings.Load();
+        _bindings = hostWindow?.CurrentInputBindings ?? OpalInputBindings.Load();
         InitializeComponent();
         PopulateControls();
-        SwitchTab("General");
+        SwitchTab(initialTab);
         _loading = false;
+
+        PreviewKeyDown += OnWindowPreviewKeyDown;
 
         if (_flowService is not null)
         {
@@ -45,10 +52,13 @@ public partial class FlowSettingsWindow : Window
         }
         Closed += (_, _) =>
         {
+            _hostWindow?.InputMouseHook?.CancelCapture();
             if (_flowService is not null)
                 _flowService.HistoryUpdated -= OnHistoryUpdatedFromService;
         };
     }
+
+    public void SelectTab(string tab) => SwitchTab(tab);
 
     private void OnHistoryUpdatedFromService()
     {
@@ -91,7 +101,147 @@ public partial class FlowSettingsWindow : Window
         RefreshDictionaryUi();
         RefreshCorrectionsUi();
         RefreshSnippetsUi();
+        RefreshControlsUi();
         RefreshHistoryUi();
+    }
+
+    private void RefreshControlsUi()
+    {
+        LblVoiceMouse.Text = OpalInputBindings.FormatTriggerLabel(_bindings.VoiceMouseTrigger);
+        LblFlowMouse.Text = OpalInputBindings.FormatTriggerLabel(_bindings.FlowMouseTrigger);
+        BtnHkIsland.Content = _bindings.ToggleIslandHotkey;
+        BtnHkVoice.Content = _bindings.ToggleVoiceHotkey;
+        BtnHkFlow.Content = _bindings.ToggleFlowHotkey;
+        BtnHkCursor.Content = _bindings.ToggleCursorHotkey;
+        BtnHkVScreen.Content = _bindings.ToggleVirtualScreenHotkey;
+        ChkObsidianCursor.IsChecked = _hostWindow?.CursorOverlay?.Settings.Enabled ?? OpalCursorSettings.Load().Enabled;
+        BadgeArchText.Text = OpalSecurity.GetArchitectureLabel();
+
+        foreach (var b in new[] { BtnHkIsland, BtnHkVoice, BtnHkFlow, BtnHkCursor, BtnHkVScreen })
+        {
+            bool rec = _recordingHotkeyTag is not null && string.Equals(b.Tag?.ToString(), _recordingHotkeyTag, StringComparison.Ordinal);
+            b.Background = rec ? Freeze(Color.FromArgb(42, 56, 189, 248)) : Freeze(Color.FromArgb(18, 255, 255, 255));
+            b.BorderBrush = rec ? BrushCyan : Freeze(Color.FromArgb(36, 255, 255, 255));
+            b.Foreground = rec ? BrushCyan : BrushWhite;
+            if (rec) b.Content = "Press keys…";
+        }
+    }
+
+    private void PersistBindings(string note)
+    {
+        if (_hostWindow is not null)
+            _hostWindow.ApplyInputBindings(_bindings);
+        else
+            _bindings.Save();
+        RefreshControlsUi();
+        FooterStatusText.Text = note;
+    }
+
+    private void OnDetectVoiceMouseClick(object sender, RoutedEventArgs e)
+    {
+        var hook = _hostWindow?.InputMouseHook;
+        if (hook is null) { FooterStatusText.Text = "Launch live Opal to auto-detect mouse buttons."; return; }
+        BtnDetectVoiceMouse.Content = "Press mouse btn…";
+        FooterStatusText.Text = "Press ANY side/middle mouse button (or software-mapped key) · Esc to cancel";
+        hook.BeginCapture(token =>
+        {
+            _bindings.VoiceMouseTrigger = token;
+            BtnDetectVoiceMouse.Content = "Detect Button";
+            PersistBindings($"Voice trigger bound to {OpalInputBindings.FormatTriggerLabel(token)} ✓");
+        });
+    }
+
+    private void OnDisableVoiceMouseClick(object sender, RoutedEventArgs e)
+    {
+        _hostWindow?.InputMouseHook?.CancelCapture();
+        BtnDetectVoiceMouse.Content = "Detect Button";
+        _bindings.VoiceMouseTrigger = "None";
+        PersistBindings("Voice mouse trigger disabled ✓");
+    }
+
+    private void OnDetectFlowMouseClick(object sender, RoutedEventArgs e)
+    {
+        var hook = _hostWindow?.InputMouseHook;
+        if (hook is null) { FooterStatusText.Text = "Launch live Opal to auto-detect mouse buttons."; return; }
+        BtnDetectFlowMouse.Content = "Press mouse btn…";
+        FooterStatusText.Text = "Press ANY side/middle mouse button (or software-mapped key) · Esc to cancel";
+        hook.BeginCapture(token =>
+        {
+            _bindings.FlowMouseTrigger = token;
+            BtnDetectFlowMouse.Content = "Detect Button";
+            PersistBindings($"Flow trigger bound to {OpalInputBindings.FormatTriggerLabel(token)} ✓");
+        });
+    }
+
+    private void OnDisableFlowMouseClick(object sender, RoutedEventArgs e)
+    {
+        _hostWindow?.InputMouseHook?.CancelCapture();
+        BtnDetectFlowMouse.Content = "Detect Button";
+        _bindings.FlowMouseTrigger = "None";
+        PersistBindings("Flow mouse trigger disabled ✓");
+    }
+
+    private void OnRecordHotkeyClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button b && b.Tag is string tag)
+        {
+            _recordingHotkeyTag = tag;
+            RefreshControlsUi();
+            FooterStatusText.Text = "Press your desired key combo (e.g. Ctrl+Alt+Space) · Esc to cancel";
+        }
+    }
+
+    private void OnWindowPreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (_recordingHotkeyTag is null) return;
+        Key key = e.Key == Key.System ? e.SystemKey : e.Key;
+        if (key == Key.Escape)
+        {
+            _recordingHotkeyTag = null;
+            RefreshControlsUi();
+            FooterStatusText.Text = "Shortcut recording cancelled";
+            e.Handled = true;
+            return;
+        }
+        string chord = OpalInputBindings.FormatKeyChord(Keyboard.Modifiers, key);
+        if (string.IsNullOrEmpty(chord)) return;
+
+        switch (_recordingHotkeyTag)
+        {
+            case "Island": _bindings.ToggleIslandHotkey = chord; break;
+            case "Voice": _bindings.ToggleVoiceHotkey = chord; break;
+            case "Flow": _bindings.ToggleFlowHotkey = chord; break;
+            case "Cursor": _bindings.ToggleCursorHotkey = chord; break;
+            case "VScreen": _bindings.ToggleVirtualScreenHotkey = chord; break;
+        }
+        _recordingHotkeyTag = null;
+        PersistBindings($"Shortcut updated to {chord} (active live) ✓");
+        e.Handled = true;
+    }
+
+    private void OnResetBindingsClick(object sender, RoutedEventArgs e)
+    {
+        _recordingHotkeyTag = null;
+        _hostWindow?.InputMouseHook?.CancelCapture();
+        BtnDetectVoiceMouse.Content = "Detect Button";
+        BtnDetectFlowMouse.Content = "Detect Button";
+        _bindings = new OpalInputBindings();
+        PersistBindings("Mouse buttons & shortcuts reset to defaults ✓");
+    }
+
+    private void OnCursorToggleChanged(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        bool on = ChkObsidianCursor.IsChecked == true;
+        if (_hostWindow?.CursorOverlay is not null)
+            _hostWindow.CursorOverlay.UpdateSettings(s => s.Enabled = on);
+        else
+        {
+            var cs = OpalCursorSettings.Load();
+            cs.Enabled = on;
+            cs.Save();
+        }
+        FooterStatusText.Text = on ? "Opal Obsidian Cursor enabled ✓" : "Opal Obsidian Cursor hidden ✓";
     }
 
     private void PersistNow(string? statusNote = null)
@@ -109,6 +259,7 @@ public partial class FlowSettingsWindow : Window
         PanelGeneral.Visibility = tab == "General" ? Visibility.Visible : Visibility.Collapsed;
         PanelDictionary.Visibility = tab == "Dictionary" ? Visibility.Visible : Visibility.Collapsed;
         PanelSnippets.Visibility = tab == "Snippets" ? Visibility.Visible : Visibility.Collapsed;
+        PanelControls.Visibility = tab == "Controls" ? Visibility.Visible : Visibility.Collapsed;
         PanelHistory.Visibility = tab == "History" ? Visibility.Visible : Visibility.Collapsed;
 
         (Button btn, string key)[] tabs =
@@ -116,6 +267,7 @@ public partial class FlowSettingsWindow : Window
             (TabGeneralBtn, "General"),
             (TabDictBtn, "Dictionary"),
             (TabSnippetsBtn, "Snippets"),
+            (TabControlsBtn, "Controls"),
             (TabHistoryBtn, "History")
         };
         foreach (var (btn, key) in tabs)
@@ -126,6 +278,7 @@ public partial class FlowSettingsWindow : Window
             btn.Foreground = active ? BrushWhite : BrushMuted;
         }
 
+        if (tab == "Controls") RefreshControlsUi();
         if (tab == "History") RefreshHistoryUi();
     }
 
@@ -570,7 +723,7 @@ public partial class FlowSettingsWindow : Window
     {
         Directory.CreateDirectory(outDir);
         const double dpi = 192.0;
-        foreach (string tab in new[] { "General", "Dictionary", "Snippets" })
+        foreach (string tab in new[] { "General", "Dictionary", "Snippets", "Controls" })
         {
             var win = new FlowSettingsWindow();
             win.SwitchTab(tab);

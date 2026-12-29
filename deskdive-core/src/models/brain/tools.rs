@@ -529,6 +529,29 @@ pub(super) fn skydive_live_declarations() -> Vec<Value> {
             }
         }),
         json!({
+            "name": "highlight_on_screen",
+            "description": "Draw a real live pulsing Liquid Glass spotlight frame, label, and pointer directly on the user's Windows 11 screen around any visible button, input field, menu, or region WITHOUT clicking it. ALWAYS call this whenever the user asks 'zeig mir auf dem Bildschirm...', 'markier mir...', 'wo kann ich ... klicken/posten?', 'highlight...', or 'teach me where to click'. NEVER claim you marked or highlighted something without actually calling this tool!",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "box_2d": {
+                        "type": "array",
+                        "description": "Tight [ymin, xmin, ymax, xmax] bounding box in 0..1000 integers (0=top/left, 1000=bottom/right) around the exact UI element on your latest live screen frame.",
+                        "items": { "type": "integer", "minimum": 0, "maximum": 1000 }
+                    },
+                    "label": {
+                        "type": "string",
+                        "description": "Short helpful callout label shown next to the highlight box (e.g. 'Hier klicken zum Posten', 'Recommended Charts')."
+                    },
+                    "duration_sec": {
+                        "type": "number",
+                        "description": "How many seconds to keep the highlight visible (default 6.5, range 2..15)."
+                    }
+                },
+                "required": ["box_2d", "label"]
+            }
+        }),
+        json!({
             "name": "clear",
             "description": "Clear any annotations currently drawn on the screen overlay.",
             "parameters": {"type": "object", "properties": {}, "required": []}

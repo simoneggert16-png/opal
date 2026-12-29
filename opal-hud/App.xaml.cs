@@ -157,6 +157,9 @@ public partial class App : System.Windows.Application
             return;
         }
 
+        // Apply per-user NTFS ACL security hardening to %LOCALAPPDATA%\Opal & ~/.config/deskdive off the UI thread
+        _ = Task.Run(OpalSecurity.HardenDefaultOpalDirectories);
+
         _mainWindow = new MainWindow(showcaseMode: false);
         _mainWindow.Show();
         SetupTrayIcon();
@@ -235,9 +238,13 @@ public partial class App : System.Windows.Application
         flowItem.Click += (_, _) => Dispatcher.Invoke(() => _mainWindow?.ToggleFlowDictation());
         menu.Items.Add(flowItem);
 
-        var flowStudioItem = new Forms.ToolStripMenuItem("Opal Flow Studio (Dictionary, Snippets, Voice Edit & History)…");
-        flowStudioItem.Click += (_, _) => Dispatcher.Invoke(() => _mainWindow?.OpenFlowStudio());
+        var flowStudioItem = new Forms.ToolStripMenuItem("Opal Studio (Flow, Mouse, Shortcuts & Security)…");
+        flowStudioItem.Click += (_, _) => Dispatcher.Invoke(() => _mainWindow?.OpenFlowStudio("General"));
         menu.Items.Add(flowStudioItem);
+
+        var controlsItem = new Forms.ToolStripMenuItem("Controls, Any Mouse Button & Security…");
+        controlsItem.Click += (_, _) => Dispatcher.Invoke(() => _mainWindow?.OpenFlowStudio("Controls"));
+        menu.Items.Add(controlsItem);
 
         // Full Local Whisper + Cloud Flow Settings Submenu
         var flowMenu = new Forms.ToolStripMenuItem("Flow Quick Settings");

@@ -4,6 +4,9 @@
 **/publish_win64/
 **/qa_preview/
 **/target/
+**/node_modules/
+website-src/dist/
+*.tsbuildinfo
 .vs/
 .idea/
 

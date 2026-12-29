@@ -6,10 +6,10 @@ using System.Windows.Threading;
 namespace Opal.Services;
 
 /// <summary>
-/// Global low-level mouse/keyboard side-button hook running on its OWN dedicated
-/// high-priority Win32 message-pump thread (NEVER on the WPF UI thread!) so
-/// mouse movement packets complete in nanoseconds and Windows NEVER experiences
-/// cursor stutter or freeze regardless of WPF UI or disk activity.
+/// Universal low-level mouse &amp; keyboard hook running on a dedicated Win32 message-pump thread.
+/// Works with EVERY mouse (standard XButton1/XButton2, Middle click, BrowserBack/Forward, AND custom
+/// virtual keys emitted by Logitech Options+/G-Hub, Razer Synapse, Corsair iCUE, SteelSeries GG).
+/// Includes 1-click live auto-detection via BeginCapture() so users simply press any button on their mouse.
 /// </summary>
 public sealed class MouseButtonHook : IDisposable
 {
@@ -17,6 +17,8 @@ public sealed class MouseButtonHook : IDisposable
     private const int WH_KEYBOARD_LL = 13;
 
     private const int WM_QUIT = 0x0012;
+    private const int WM_MBUTTONDOWN = 0x0207;
+    private const int WM_MBUTTONUP = 0x0208;
     private const int WM_XBUTTONDOWN = 0x020B;
     private const int WM_XBUTTONUP = 0x020C;
     private const ushort XBUTTON1 = 0x0001;
@@ -27,6 +29,7 @@ public sealed class MouseButtonHook : IDisposable
     private const int WM_SYSKEYDOWN = 0x0104;
     private const int WM_SYSKEYUP = 0x0105;
     private const uint VK_BROWSER_BACK = 0xA6;
+    private const uint VK_BROWSER_FORWARD = 0xA7;
     private const uint VK_ESCAPE = 0x1B;
 
     private static readonly IntPtr DeskDiveMarker = new(0x4444_5645);
@@ -109,14 +112,18 @@ public sealed class MouseButtonHook : IDisposable
     private readonly LowLevelProc _kbdProc;
     private readonly Stopwatch _debounceClock = Stopwatch.StartNew();
 
+    private volatile string _voiceTrigger = "XButton1";
+    private volatile string _flowTrigger = "XButton2";
+    private Action<string>? _captureCallback;
+
     private Thread? _hookThread;
     private uint _hookThreadId;
     private IntPtr _mouseHookId = IntPtr.Zero;
     private IntPtr _kbdHookId = IntPtr.Zero;
     private long _lastTapMs = -1000;
-    private bool _swallowNextMouseUp;
-    private bool _swallowNextForwardUp;
-    private bool _swallowNextKeyUp;
+    private bool _swallowVoiceUp;
+    private bool _swallowFlowUp;
+    private bool _swallowCaptureUp;
     private int _disposed;
 
     public MouseButtonHook(
@@ -127,7 +134,8 @@ public sealed class MouseButtonHook : IDisposable
         Action? onForwardFlowDown = null,
         Action? onForwardFlowUp = null,
         Func<bool>? isFlowRecording = null,
-        Action? onEscapeCancelFlow = null)
+        Action? onEscapeCancelFlow = null,
+        OpalInputBindings? bindings = null)
     {
         _dispatcher = dispatcher;
         _shouldIntercept = shouldIntercept;
@@ -139,6 +147,27 @@ public sealed class MouseButtonHook : IDisposable
         _onEscapeCancelFlow = onEscapeCancelFlow;
         _mouseProc = MouseHookCallback;
         _kbdProc = KeyboardHookCallback;
+        if (bindings is not null) UpdateBindings(bindings);
+    }
+
+    public void UpdateBindings(OpalInputBindings bindings)
+    {
+        _voiceTrigger = string.IsNullOrWhiteSpace(bindings.VoiceMouseTrigger) ? "None" : bindings.VoiceMouseTrigger.Trim();
+        _flowTrigger = string.IsNullOrWhiteSpace(bindings.FlowMouseTrigger) ? "None" : bindings.FlowMouseTrigger.Trim();
+    }
+
+    /// <summary>
+    /// Enters 1-shot universal capture mode: the next side/middle mouse button OR any key emitted by mouse
+    /// vendor software (Logitech Options+, G-Hub, Razer Synapse, etc.) is auto-detected and returned.
+    /// </summary>
+    public void BeginCapture(Action<string> onCaptured)
+    {
+        Volatile.Write(ref _captureCallback, onCaptured);
+    }
+
+    public void CancelCapture()
+    {
+        Volatile.Write(ref _captureCallback, null);
     }
 
     public void Install()
@@ -170,7 +199,6 @@ public sealed class MouseButtonHook : IDisposable
         _kbdHookId = kbdHook;
         ready.Set();
 
-        // Log hook status asynchronously so the dedicated hook message pump never touches disk.
         bool mouseOk = mouseHook != IntPtr.Zero;
         bool kbdOk = kbdHook != IntPtr.Zero;
         _ = Task.Run(() =>
@@ -181,7 +209,7 @@ public sealed class MouseButtonHook : IDisposable
                 Directory.CreateDirectory(logDir);
                 File.WriteAllText(
                     Path.Combine(logDir, "hook_status.txt"),
-                    $"MOUSE_HOOK={mouseOk} (err={mouseErr}) | KBD_HOOK={kbdOk} | DEDICATED_THREAD=True (tid={tid}) | TIME={DateTime.Now:O}\n");
+                    $"MOUSE_HOOK={mouseOk} (err={mouseErr}) | KBD_HOOK={kbdOk} | UNIVERSAL=True | DEDICATED_THREAD=True (tid={tid}) | TIME={DateTime.Now:O}\n");
             }
             catch { }
         });
@@ -203,7 +231,7 @@ public sealed class MouseButtonHook : IDisposable
         }
     }
 
-    private void TriggerDebounced()
+    private void TriggerVoiceDebounced()
     {
         long nowMs = _debounceClock.ElapsedMilliseconds;
         if (nowMs - _lastTapMs > 280)
@@ -213,41 +241,94 @@ public sealed class MouseButtonHook : IDisposable
         }
     }
 
+    private static bool MatchesMouseTrigger(string configured, string token) =>
+        string.Equals(configured, token, StringComparison.OrdinalIgnoreCase);
+
+    private static bool MatchesKeyTrigger(string configured, uint vk)
+    {
+        if (vk == VK_BROWSER_BACK && string.Equals(configured, "XButton1", StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (vk == VK_BROWSER_FORWARD && string.Equals(configured, "XButton2", StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (configured.StartsWith("Key:", StringComparison.OrdinalIgnoreCase) &&
+            uint.TryParse(configured[4..], out uint targetVk))
+            return targetVk == vk;
+        return false;
+    }
+
+    private static bool IsPureModifierVk(uint vk) =>
+        vk is 0x10 or 0x11 or 0x12 or 0xA0 or 0xA1 or 0xA2 or 0xA3 or 0xA4 or 0xA5 or 0x5B or 0x5C;
+
     private IntPtr MouseHookCallback(int nCode, IntPtr wParam, IntPtr lParam)
     {
-        // Fast path: skip WM_MOUSEMOVE / wheel / normal clicks immediately in nanoseconds!
         if (nCode >= 0)
         {
             int msg = wParam.ToInt32();
-            if (msg == WM_XBUTTONDOWN || msg == WM_XBUTTONUP)
+            bool isDown = msg == WM_XBUTTONDOWN || msg == WM_MBUTTONDOWN;
+            bool isUp = msg == WM_XBUTTONUP || msg == WM_MBUTTONUP;
+            if (isDown || isUp)
             {
                 var info = Marshal.PtrToStructure<MSLLHOOKSTRUCT>(lParam);
-                ushort xButton = (ushort)((info.mouseData >> 16) & 0xFFFF);
-                if (info.dwExtraInfo != DeskDiveMarker && xButton == XBUTTON1)
+                if (info.dwExtraInfo == DeskDiveMarker)
+                    return CallNextHookEx(_mouseHookId, nCode, wParam, lParam);
+
+                string token = string.Empty;
+                if (msg == WM_MBUTTONDOWN || msg == WM_MBUTTONUP)
                 {
-                    if (msg == WM_XBUTTONDOWN && _shouldIntercept())
+                    token = "Middle";
+                }
+                else
+                {
+                    ushort xBtn = (ushort)((info.mouseData >> 16) & 0xFFFF);
+                    token = xBtn == XBUTTON1 ? "XButton1" : (xBtn == XBUTTON2 ? "XButton2" : $"XButton{xBtn}");
+                }
+
+                // 1-click Live Mouse Auto-Detect capture mode
+                var cap = Volatile.Read(ref _captureCallback);
+                if (cap is not null && isDown)
+                {
+                    if (Interlocked.CompareExchange(ref _captureCallback, null, cap) == cap)
                     {
-                        _swallowNextMouseUp = true;
-                        TriggerDebounced();
-                        return new IntPtr(1);
-                    }
-                    if (msg == WM_XBUTTONUP && _swallowNextMouseUp)
-                    {
-                        _swallowNextMouseUp = false;
+                        _swallowCaptureUp = true;
+                        string capturedToken = token;
+                        _ = _dispatcher.BeginInvoke(() => cap(capturedToken), DispatcherPriority.Send);
                         return new IntPtr(1);
                     }
                 }
-                else if (info.dwExtraInfo != DeskDiveMarker && xButton == XBUTTON2 && _onForwardFlowDown is not null)
+                if (isUp && _swallowCaptureUp)
                 {
-                    if (msg == WM_XBUTTONDOWN && (_shouldInterceptForwardForFlow?.Invoke() ?? false))
+                    _swallowCaptureUp = false;
+                    return new IntPtr(1);
+                }
+
+                // Voice trigger
+                if (MatchesMouseTrigger(_voiceTrigger, token))
+                {
+                    if (isDown && _shouldIntercept())
                     {
-                        _swallowNextForwardUp = true;
+                        _swallowVoiceUp = true;
+                        TriggerVoiceDebounced();
+                        return new IntPtr(1);
+                    }
+                    if (isUp && _swallowVoiceUp)
+                    {
+                        _swallowVoiceUp = false;
+                        return new IntPtr(1);
+                    }
+                }
+
+                // Flow Dictation trigger
+                if (_onForwardFlowDown is not null && MatchesMouseTrigger(_flowTrigger, token))
+                {
+                    if (isDown && (_shouldInterceptForwardForFlow?.Invoke() ?? false))
+                    {
+                        _swallowFlowUp = true;
                         _ = _dispatcher.BeginInvoke(_onForwardFlowDown, DispatcherPriority.Send);
                         return new IntPtr(1);
                     }
-                    if (msg == WM_XBUTTONUP && _swallowNextForwardUp)
+                    if (isUp && _swallowFlowUp)
                     {
-                        _swallowNextForwardUp = false;
+                        _swallowFlowUp = false;
                         if (_onForwardFlowUp is not null)
                             _ = _dispatcher.BeginInvoke(_onForwardFlowUp, DispatcherPriority.Send);
                         return new IntPtr(1);
@@ -267,22 +348,69 @@ public sealed class MouseButtonHook : IDisposable
             {
                 var info = Marshal.PtrToStructure<KBDLLHOOKSTRUCT>(lParam);
                 bool isDown = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
+
+                // Cancel Flow recording on Escape
                 if (isDown && info.vkCode == VK_ESCAPE && (_isFlowRecording?.Invoke() ?? false) && _onEscapeCancelFlow is not null)
                 {
                     _ = _dispatcher.BeginInvoke(_onEscapeCancelFlow, DispatcherPriority.Send);
                     return new IntPtr(1);
                 }
-                if (info.dwExtraInfo != DeskDiveMarker && info.vkCode == VK_BROWSER_BACK)
+
+                if (info.dwExtraInfo == DeskDiveMarker)
+                    return CallNextHookEx(_kbdHookId, nCode, wParam, lParam);
+
+                // Auto-detect mouse buttons remapped by Logitech Options+ / G-Hub / Razer Synapse to a virtual key
+                var cap = Volatile.Read(ref _captureCallback);
+                if (cap is not null && isDown && !IsPureModifierVk(info.vkCode))
+                {
+                    if (info.vkCode == VK_ESCAPE)
+                    {
+                        CancelCapture();
+                        return new IntPtr(1);
+                    }
+                    if (Interlocked.CompareExchange(ref _captureCallback, null, cap) == cap)
+                    {
+                        _swallowCaptureUp = true;
+                        string token = info.vkCode == VK_BROWSER_BACK ? "XButton1"
+                            : (info.vkCode == VK_BROWSER_FORWARD ? "XButton2" : $"Key:{info.vkCode}");
+                        _ = _dispatcher.BeginInvoke(() => cap(token), DispatcherPriority.Send);
+                        return new IntPtr(1);
+                    }
+                }
+                if (!isDown && _swallowCaptureUp)
+                {
+                    _swallowCaptureUp = false;
+                    return new IntPtr(1);
+                }
+
+                if (MatchesKeyTrigger(_voiceTrigger, info.vkCode))
                 {
                     if (isDown && _shouldIntercept())
                     {
-                        _swallowNextKeyUp = true;
-                        TriggerDebounced();
+                        _swallowVoiceUp = true;
+                        TriggerVoiceDebounced();
                         return new IntPtr(1);
                     }
-                    if (!isDown && _swallowNextKeyUp)
+                    if (!isDown && _swallowVoiceUp)
                     {
-                        _swallowNextKeyUp = false;
+                        _swallowVoiceUp = false;
+                        return new IntPtr(1);
+                    }
+                }
+
+                if (_onForwardFlowDown is not null && MatchesKeyTrigger(_flowTrigger, info.vkCode))
+                {
+                    if (isDown && (_shouldInterceptForwardForFlow?.Invoke() ?? false))
+                    {
+                        _swallowFlowUp = true;
+                        _ = _dispatcher.BeginInvoke(_onForwardFlowDown, DispatcherPriority.Send);
+                        return new IntPtr(1);
+                    }
+                    if (!isDown && _swallowFlowUp)
+                    {
+                        _swallowFlowUp = false;
+                        if (_onForwardFlowUp is not null)
+                            _ = _dispatcher.BeginInvoke(_onForwardFlowUp, DispatcherPriority.Send);
                         return new IntPtr(1);
                     }
                 }
@@ -294,6 +422,7 @@ public sealed class MouseButtonHook : IDisposable
     public void Dispose()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        CancelCapture();
         uint tid = Volatile.Read(ref _hookThreadId);
         if (tid != 0)
         {

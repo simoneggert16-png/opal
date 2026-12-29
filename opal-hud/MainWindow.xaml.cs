@@ -29,9 +29,11 @@ public enum IdlePillStyle
 
 public partial class MainWindow : Window
 {
-    private const int HotkeyToggleIsland = 0x5201; // Ctrl + Shift + Space
-    private const int HotkeyToggleVoice = 0x5202;  // Ctrl + Alt + Space
-    private const int HotkeyToggleFlow = 0x5203;   // Ctrl + Shift + D (Opal Flow Dictation)
+    private const int HotkeyToggleIsland = 0x5201;  // Default: Ctrl + Shift + Space
+    private const int HotkeyToggleVoice = 0x5202;   // Default: Ctrl + Alt + Space
+    private const int HotkeyToggleFlow = 0x5203;    // Default: Ctrl + Shift + D
+    private const int HotkeyToggleCursor = 0x5204;  // Default: Ctrl + Alt + C
+    private const int HotkeyToggleVScreen = 0x5205; // Default: Ctrl + Alt + V
 
     private readonly MediaMonitor _mediaMonitor = new();
     private readonly AntigravityMonitor _agMonitor = new();
@@ -43,6 +45,8 @@ public partial class MainWindow : Window
     private VirtualScreenWindow? _virtualScreenWin;
     private FlowSettingsWindow? _flowStudioWin;
     private OpalCursorWindow? _cursorOverlay;
+    private OpalSpotlightWindow? _spotlightOverlay;
+    private OpalInputBindings _inputBindings = OpalInputBindings.Load();
     private readonly LiquidBackdropSampler _backdropSampler = new();
     private MouseButtonHook? _mouseHook;
 
@@ -277,15 +281,13 @@ public partial class MainWindow : Window
         _hwndSource = HwndSource.FromHwnd(_hwnd);
         _hwndSource?.AddHook(WndProc);
 
-        int exStyle = NativeMethods.GetWindowLong(_hwnd, NativeMethods.GWL_EXSTYLE);
-        exStyle |= NativeMethods.WS_EX_TOOLWINDOW | NativeMethods.WS_EX_NOACTIVATE | NativeMethods.WS_EX_TOPMOST;
-        NativeMethods.SetWindowLong(_hwnd, NativeMethods.GWL_EXSTYLE, exStyle);
+        IntPtr exStylePtr = NativeMethods.GetWindowLongPtrSafe(_hwnd, NativeMethods.GWL_EXSTYLE);
+        long exStyle = exStylePtr.ToInt64() | NativeMethods.WS_EX_TOOLWINDOW | NativeMethods.WS_EX_NOACTIVATE | NativeMethods.WS_EX_TOPMOST;
+        NativeMethods.SetWindowLongPtrSafe(_hwnd, NativeMethods.GWL_EXSTYLE, new IntPtr(exStyle));
 
         if (!_showcaseMode)
         {
-            NativeMethods.RegisterHotKey(_hwnd, HotkeyToggleIsland, NativeMethods.MOD_CONTROL | NativeMethods.MOD_SHIFT | NativeMethods.MOD_NOREPEAT, NativeMethods.VK_SPACE);
-            NativeMethods.RegisterHotKey(_hwnd, HotkeyToggleVoice, NativeMethods.MOD_CONTROL | NativeMethods.MOD_ALT | NativeMethods.MOD_NOREPEAT, NativeMethods.VK_SPACE);
-            NativeMethods.RegisterHotKey(_hwnd, HotkeyToggleFlow, NativeMethods.MOD_CONTROL | NativeMethods.MOD_SHIFT | NativeMethods.MOD_NOREPEAT, NativeMethods.VK_D);
+            RegisterConfiguredHotkeys();
 
             _mouseHook = new MouseButtonHook(
                 Dispatcher,
@@ -295,9 +297,42 @@ public partial class MainWindow : Window
                 onForwardFlowDown: () => _flow.OnHybridButtonDown(),
                 onForwardFlowUp: () => _flow.OnHybridButtonUp(),
                 isFlowRecording: () => _flow.IsRecording,
-                onEscapeCancelFlow: () => _flow.Cancel());
+                onEscapeCancelFlow: () => _flow.Cancel(),
+                bindings: _inputBindings);
             _mouseHook.Install();
         }
+    }
+
+    private void RegisterConfiguredHotkeys()
+    {
+        if (_hwnd == IntPtr.Zero || _showcaseMode) return;
+        NativeMethods.UnregisterHotKey(_hwnd, HotkeyToggleIsland);
+        NativeMethods.UnregisterHotKey(_hwnd, HotkeyToggleVoice);
+        NativeMethods.UnregisterHotKey(_hwnd, HotkeyToggleFlow);
+        NativeMethods.UnregisterHotKey(_hwnd, HotkeyToggleCursor);
+        NativeMethods.UnregisterHotKey(_hwnd, HotkeyToggleVScreen);
+
+        if (OpalInputBindings.TryParseHotkey(_inputBindings.ToggleIslandHotkey, out uint m1, out uint vk1))
+            NativeMethods.RegisterHotKey(_hwnd, HotkeyToggleIsland, m1, vk1);
+        if (OpalInputBindings.TryParseHotkey(_inputBindings.ToggleVoiceHotkey, out uint m2, out uint vk2))
+            NativeMethods.RegisterHotKey(_hwnd, HotkeyToggleVoice, m2, vk2);
+        if (OpalInputBindings.TryParseHotkey(_inputBindings.ToggleFlowHotkey, out uint m3, out uint vk3))
+            NativeMethods.RegisterHotKey(_hwnd, HotkeyToggleFlow, m3, vk3);
+        if (OpalInputBindings.TryParseHotkey(_inputBindings.ToggleCursorHotkey, out uint m4, out uint vk4))
+            NativeMethods.RegisterHotKey(_hwnd, HotkeyToggleCursor, m4, vk4);
+        if (OpalInputBindings.TryParseHotkey(_inputBindings.ToggleVirtualScreenHotkey, out uint m5, out uint vk5))
+            NativeMethods.RegisterHotKey(_hwnd, HotkeyToggleVScreen, m5, vk5);
+    }
+
+    public OpalInputBindings CurrentInputBindings => _inputBindings;
+    public MouseButtonHook? InputMouseHook => _mouseHook;
+
+    public void ApplyInputBindings(OpalInputBindings updated)
+    {
+        _inputBindings = updated;
+        _inputBindings.Save();
+        RegisterConfiguredHotkeys();
+        _mouseHook?.UpdateBindings(_inputBindings);
     }
 
     private void OnLoaded(object sender, RoutedEventArgs e)
@@ -319,8 +354,14 @@ public partial class MainWindow : Window
         else
         {
             _cursorOverlay = new OpalCursorWindow();
+            _spotlightOverlay = new OpalSpotlightWindow();
             _voice.CursorActionReceived += ev =>
                 Dispatcher.BeginInvoke(DispatcherPriority.Send, () => _cursorOverlay?.NotifyCursorAction(ev));
+            _voice.ScreenHighlightReceived += ev =>
+                Dispatcher.BeginInvoke(DispatcherPriority.Send, () =>
+                    _spotlightOverlay?.ShowHighlight(ev.PixelX, ev.PixelY, ev.Width, ev.Height, ev.Label, ev.DurationMs));
+            _voice.ScreenHighlightCleared += () =>
+                Dispatcher.BeginInvoke(DispatcherPriority.Send, () => _spotlightOverlay?.ClearHighlight());
             if (_cursorOverlay.Settings.Enabled &&
                 string.Equals(_cursorOverlay.Settings.Mode, "Always", StringComparison.OrdinalIgnoreCase))
             {
@@ -552,6 +593,25 @@ public partial class MainWindow : Window
                 catch (OperationCanceledException) { break; }
             }
         }, ct);
+
+        // 5. Ultra-lean working-set RAM trimmer (keeps Opal.exe footprint minimal at idle without UI stalls)
+        _ = Task.Run(async () =>
+        {
+            try { await Task.Delay(3200, ct).ConfigureAwait(false); }
+            catch (OperationCanceledException) { return; }
+            NativeMethods.TrimProcessMemory();
+
+            while (!ct.IsCancellationRequested)
+            {
+                try { await Task.Delay(25000, ct).ConfigureAwait(false); }
+                catch (OperationCanceledException) { break; }
+
+                if (!_isExpanded && _flowSnap.Phase == FlowPhase.Idle && !_voiceSnap.IsRunning)
+                {
+                    NativeMethods.TrimProcessMemory();
+                }
+            }
+        }, ct);
     }
 
     private void OnWindowDeactivated(object? sender, EventArgs e)
@@ -586,6 +646,16 @@ public partial class MainWindow : Window
             if (id == HotkeyToggleIsland) { ToggleManualVisibility(); handled = true; }
             else if (id == HotkeyToggleVoice) { ToggleVoiceFromHotkey(); handled = true; }
             else if (id == HotkeyToggleFlow) { ToggleFlowDictation(); handled = true; }
+            else if (id == HotkeyToggleCursor)
+            {
+                _cursorOverlay?.UpdateSettings(s => s.Enabled = !s.Enabled);
+                handled = true;
+            }
+            else if (id == HotkeyToggleVScreen)
+            {
+                SetVirtualScreenMode(!VirtualScreenService.LoadPersistedMode());
+                handled = true;
+            }
         }
         return IntPtr.Zero;
     }
@@ -639,15 +709,16 @@ public partial class MainWindow : Window
         _flow.SetVoiceEditEnabled(enabled);
     }
 
-    public void OpenFlowStudio()
+    public void OpenFlowStudio(string initialTab = "General")
     {
         if (_flowStudioWin is not null && _flowStudioWin.IsLoaded)
         {
+            _flowStudioWin.SelectTab(initialTab);
             _flowStudioWin.Show();
             _flowStudioWin.Activate();
             return;
         }
-        _flowStudioWin = new FlowSettingsWindow(_flow);
+        _flowStudioWin = new FlowSettingsWindow(_flow, this, initialTab);
         _flowStudioWin.Closed += (_, _) => _flowStudioWin = null;
         _flowStudioWin.Show();
         _flowStudioWin.Activate();
@@ -680,6 +751,8 @@ public partial class MainWindow : Window
             NativeMethods.UnregisterHotKey(_hwnd, HotkeyToggleIsland);
             NativeMethods.UnregisterHotKey(_hwnd, HotkeyToggleVoice);
             NativeMethods.UnregisterHotKey(_hwnd, HotkeyToggleFlow);
+            NativeMethods.UnregisterHotKey(_hwnd, HotkeyToggleCursor);
+            NativeMethods.UnregisterHotKey(_hwnd, HotkeyToggleVScreen);
         }
         _hwndSource?.RemoveHook(WndProc);
         _mouseHook?.Dispose(); _mouseHook = null;
@@ -688,6 +761,8 @@ public partial class MainWindow : Window
         _flow.Dispose();
         _voice.Dispose();
         _flowStudioWin?.Close();
+        _spotlightOverlay?.ShutdownCleanly();
+        _spotlightOverlay = null;
         _cursorOverlay?.ShutdownCleanly();
         _cursorOverlay = null;
         _virtualScreenWin?.Close();
@@ -725,13 +800,31 @@ public partial class MainWindow : Window
         {
             foreach (var raw in lines)
             {
-                string cmd = raw.Trim();
+                string cmd = OpalSecurity.SanitizeInboxLine(raw);
                 if (cmd.Length == 0) continue;
                 if (cmd.Equals("!start", StringComparison.OrdinalIgnoreCase)) { _voice.Start(); _manualHidden = false; }
                 else if (cmd.Equals("!stop", StringComparison.OrdinalIgnoreCase)) { _voice.Stop(); }
                 else if (cmd.Equals("!flow", StringComparison.OrdinalIgnoreCase)) { ToggleFlowDictation(); }
                 else if (cmd.Equals("!mute", StringComparison.OrdinalIgnoreCase)) { _voice.SetMuted(true); }
                 else if (cmd.Equals("!unmute", StringComparison.OrdinalIgnoreCase)) { _voice.SetMuted(false); }
+                else if (cmd.StartsWith("!highlight ", StringComparison.OrdinalIgnoreCase))
+                {
+                    var parts = cmd.Split(' ', 6, StringSplitOptions.RemoveEmptyEntries);
+                    if (parts.Length >= 5
+                        && int.TryParse(parts[1], out int hx)
+                        && int.TryParse(parts[2], out int hy)
+                        && int.TryParse(parts[3], out int hw)
+                        && int.TryParse(parts[4], out int hh))
+                    {
+                        string lbl = parts.Length >= 6 ? parts[5] : "Here";
+                        _spotlightOverlay?.ShowHighlight(hx, hy, hw, hh, lbl, 6500);
+                        _cursorOverlay?.NotifyCursorAction(new OpalCursorActionEvent("locate", hx + hw / 2, hy + hh / 2, lbl, DateTime.UtcNow));
+                    }
+                }
+                else if (cmd.Equals("!clearhighlight", StringComparison.OrdinalIgnoreCase))
+                {
+                    _spotlightOverlay?.ClearHighlight();
+                }
                 else if (cmd.StartsWith("!expand", StringComparison.OrdinalIgnoreCase))
                 {
                     double secs = 4.0;

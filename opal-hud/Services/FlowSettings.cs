@@ -158,6 +158,14 @@ public sealed class FlowSettings
                     parsed.Dictionary ??= new List<string>();
                     parsed.Corrections ??= new List<FlowCorrectionRule>();
                     parsed.Snippets ??= new List<FlowSnippet>();
+
+                    // Transparently migrate legacy plaintext Groq API key to Windows DPAPI CurrentUser encryption
+                    bool needsMigration = !string.IsNullOrWhiteSpace(parsed.GroqApiKey)
+                        && !OpalSecurity.IsProtectedFormat(parsed.GroqApiKey);
+                    parsed.GroqApiKey = OpalSecurity.UnprotectSecret(parsed.GroqApiKey);
+                    if (needsMigration)
+                        parsed.Save();
+
                     return parsed;
                 }
             }
@@ -171,7 +179,11 @@ public sealed class FlowSettings
         try
         {
             string? dir = Path.GetDirectoryName(SettingsPath);
-            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            if (!string.IsNullOrEmpty(dir))
+            {
+                Directory.CreateDirectory(dir);
+                OpalSecurity.HardenUserDirectory(dir);
+            }
             Dictionary = Dictionary
                 .Select(w => w.Trim())
                 .Where(w => w.Length > 0 && w.Length <= 80)
@@ -185,9 +197,19 @@ public sealed class FlowSettings
                 .Where(s => !string.IsNullOrWhiteSpace(s.Trigger) && !string.IsNullOrWhiteSpace(s.Expansion))
                 .ToList();
 
-            string tmp = SettingsPath + ".tmp";
-            File.WriteAllText(tmp, JsonSerializer.Serialize(this, JsonOpts));
-            File.Move(tmp, SettingsPath, overwrite: true);
+            // Never write plaintext API keys to disk — encrypt with Windows DPAPI (CurrentUser scope)
+            string plainGroq = GroqApiKey;
+            try
+            {
+                GroqApiKey = OpalSecurity.ProtectSecret(plainGroq);
+                string tmp = SettingsPath + ".tmp";
+                File.WriteAllText(tmp, JsonSerializer.Serialize(this, JsonOpts));
+                File.Move(tmp, SettingsPath, overwrite: true);
+            }
+            finally
+            {
+                GroqApiKey = plainGroq;
+            }
         }
         catch { }
     }

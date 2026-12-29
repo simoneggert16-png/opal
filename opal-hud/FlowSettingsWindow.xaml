@@ -347,11 +347,12 @@
 
                 <!-- FLAT TOP PILL NAVIGATION (ZERO SIDEBAR CLUTTER) -->
                 <Border Grid.Row="1" Margin="0,14,0,12" Padding="4" CornerRadius="20" Background="#10FFFFFF" BorderBrush="#1CFFFFFF" BorderThickness="1">
-                    <UniformGrid Columns="4">
-                        <Button x:Name="TabGeneralBtn" Content="General &amp; Edit" Style="{StaticResource FlowTabBtn}" Click="OnTabClick" Tag="General"/>
-                        <Button x:Name="TabDictBtn" Content="Dictionary" Style="{StaticResource FlowTabBtn}" Click="OnTabClick" Tag="Dictionary"/>
-                        <Button x:Name="TabSnippetsBtn" Content="Snippets" Style="{StaticResource FlowTabBtn}" Click="OnTabClick" Tag="Snippets"/>
-                        <Button x:Name="TabHistoryBtn" Content="History" Style="{StaticResource FlowTabBtn}" Click="OnTabClick" Tag="History"/>
+                    <UniformGrid Columns="5">
+                        <Button x:Name="TabGeneralBtn" Content="General" Style="{StaticResource FlowTabBtn}" Padding="10,0" Click="OnTabClick" Tag="General"/>
+                        <Button x:Name="TabDictBtn" Content="Dictionary" Style="{StaticResource FlowTabBtn}" Padding="10,0" Click="OnTabClick" Tag="Dictionary"/>
+                        <Button x:Name="TabSnippetsBtn" Content="Snippets" Style="{StaticResource FlowTabBtn}" Padding="10,0" Click="OnTabClick" Tag="Snippets"/>
+                        <Button x:Name="TabControlsBtn" Content="Controls" Style="{StaticResource FlowTabBtn}" Padding="10,0" Click="OnTabClick" Tag="Controls"/>
+                        <Button x:Name="TabHistoryBtn" Content="History" Style="{StaticResource FlowTabBtn}" Padding="10,0" Click="OnTabClick" Tag="History"/>
                     </UniformGrid>
                 </Border>
 
@@ -571,7 +572,134 @@
                         </StackPanel>
                     </ScrollViewer>
 
-                    <!-- ══════════════ TAB 4: HISTORY (LOCAL LOG & QUICK COPY) ══════════════ -->
+                    <!-- ══════════════ TAB 4: CONTROLS, UNIVERSAL MOUSE & SECURITY ══════════════ -->
+                    <ScrollViewer x:Name="PanelControls" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" Padding="0,0,4,0">
+                        <StackPanel>
+                            <!-- Universal Mouse Button Auto-Detector -->
+                            <Border CornerRadius="16" Padding="14,12" Margin="0,0,0,10" Background="#12FFFFFF" BorderBrush="#28FFFFFF" BorderThickness="1">
+                                <StackPanel>
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <TextBlock Text="Universal Mouse Triggers (Auto-Detect)" Foreground="#F5F5F7" FontSize="13.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                        <Border Margin="8,0,0,0" Height="18" Padding="7,0" CornerRadius="9" VerticalAlignment="Center"
+                                                Background="#1838BDF8" BorderBrush="#4838BDF8" BorderThickness="1">
+                                            <TextBlock Text="ALL MICE" Foreground="#7DD3FC" FontSize="9.5" FontWeight="Bold" VerticalAlignment="Center"/>
+                                        </Border>
+                                    </StackPanel>
+                                    <TextBlock Text="Works with every mouse (Logitech MX/G, Razer, Corsair, SteelSeries, generic 5-button, or remapped mouse-software keys). Click Detect and press your preferred button."
+                                               Foreground="#8E8E93" FontSize="11.2" TextWrapping="Wrap" Margin="0,3,0,10" LineHeight="15"/>
+
+                                    <Grid Margin="0,0,0,8">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="8"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel VerticalAlignment="Center">
+                                            <TextBlock Text="Opal Voice Assistant (1-Tap Start / Interrupt)" Foreground="#F5F5F7" FontSize="12.2" FontWeight="SemiBold"/>
+                                            <TextBlock x:Name="LblVoiceMouse" Text="Rear Side Button (Mouse 4)" Foreground="#7DD3FC" FontSize="11.2" FontFamily="Consolas" Margin="0,2,0,0"/>
+                                        </StackPanel>
+                                        <Button x:Name="BtnDetectVoiceMouse" Grid.Column="1" Content="Detect Button" Style="{StaticResource PrimaryPillBtn}" Height="30" Padding="13,0" FontSize="11.5" Click="OnDetectVoiceMouseClick"/>
+                                        <Button Grid.Column="3" Content="Off" Style="{StaticResource FlowTabBtn}" Height="30" Padding="10,0" FontSize="11" Click="OnDisableVoiceMouseClick"/>
+                                    </Grid>
+
+                                    <Border Height="1" Background="#14FFFFFF" Margin="0,2,0,8"/>
+
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="8"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel VerticalAlignment="Center">
+                                            <TextBlock Text="Opal Flow Dictation (Hold or Tap · Any App)" Foreground="#F5F5F7" FontSize="12.2" FontWeight="SemiBold"/>
+                                            <TextBlock x:Name="LblFlowMouse" Text="Forward Side Button (Mouse 5)" Foreground="#7DD3FC" FontSize="11.2" FontFamily="Consolas" Margin="0,2,0,0"/>
+                                        </StackPanel>
+                                        <Button x:Name="BtnDetectFlowMouse" Grid.Column="1" Content="Detect Button" Style="{StaticResource PrimaryPillBtn}" Height="30" Padding="13,0" FontSize="11.5" Click="OnDetectFlowMouseClick"/>
+                                        <Button Grid.Column="3" Content="Off" Style="{StaticResource FlowTabBtn}" Height="30" Padding="10,0" FontSize="11" Click="OnDisableFlowMouseClick"/>
+                                    </Grid>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- Global Keyboard Shortcuts -->
+                            <Border CornerRadius="16" Padding="14,12" Margin="0,0,0,10" Background="#0EFFFFFF" BorderBrush="#1CFFFFFF" BorderThickness="1">
+                                <StackPanel>
+                                    <Grid Margin="0,0,0,8">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel>
+                                            <TextBlock Text="Global Keyboard Shortcuts" Foreground="#F5F5F7" FontSize="13.5" FontWeight="SemiBold"/>
+                                            <TextBlock Text="Click any shortcut pill and press your new key combination (applied live, zero restart)." Foreground="#8E8E93" FontSize="11.2" Margin="0,2,0,0"/>
+                                        </StackPanel>
+                                        <Button Grid.Column="1" Content="Reset Defaults" Style="{StaticResource FlowTabBtn}" Height="28" Padding="12,0" FontSize="11" Click="OnResetBindingsClick"/>
+                                    </Grid>
+
+                                    <Grid Margin="0,4,0,6">
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                        <TextBlock Text="Show / Hide Dynamic Island" Foreground="#D1D1D6" FontSize="12.2" VerticalAlignment="Center"/>
+                                        <Button x:Name="BtnHkIsland" Grid.Column="1" Content="Ctrl+Shift+Space" Tag="Island" Style="{StaticResource FlowTabBtn}" Height="28" Padding="12,0" FontFamily="Consolas" FontSize="11.5" Click="OnRecordHotkeyClick"/>
+                                    </Grid>
+                                    <Grid Margin="0,0,0,6">
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                        <TextBlock Text="Toggle Opal Voice (Gemini 4 Live)" Foreground="#D1D1D6" FontSize="12.2" VerticalAlignment="Center"/>
+                                        <Button x:Name="BtnHkVoice" Grid.Column="1" Content="Ctrl+Alt+Space" Tag="Voice" Style="{StaticResource FlowTabBtn}" Height="28" Padding="12,0" FontFamily="Consolas" FontSize="11.5" Click="OnRecordHotkeyClick"/>
+                                    </Grid>
+                                    <Grid Margin="0,0,0,6">
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                        <TextBlock Text="Toggle Flow Dictation (Whisper)" Foreground="#D1D1D6" FontSize="12.2" VerticalAlignment="Center"/>
+                                        <Button x:Name="BtnHkFlow" Grid.Column="1" Content="Ctrl+Shift+D" Tag="Flow" Style="{StaticResource FlowTabBtn}" Height="28" Padding="12,0" FontFamily="Consolas" FontSize="11.5" Click="OnRecordHotkeyClick"/>
+                                    </Grid>
+                                    <Grid Margin="0,0,0,6">
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                        <TextBlock Text="Toggle Obsidian Cursor Overlay" Foreground="#D1D1D6" FontSize="12.2" VerticalAlignment="Center"/>
+                                        <Button x:Name="BtnHkCursor" Grid.Column="1" Content="Ctrl+Alt+C" Tag="Cursor" Style="{StaticResource FlowTabBtn}" Height="28" Padding="12,0" FontFamily="Consolas" FontSize="11.5" Click="OnRecordHotkeyClick"/>
+                                    </Grid>
+                                    <Grid>
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                        <TextBlock Text="Toggle Virtual Screen Mode" Foreground="#D1D1D6" FontSize="12.2" VerticalAlignment="Center"/>
+                                        <Button x:Name="BtnHkVScreen" Grid.Column="1" Content="Ctrl+Alt+V" Tag="VScreen" Style="{StaticResource FlowTabBtn}" Height="28" Padding="12,0" FontFamily="Consolas" FontSize="11.5" Click="OnRecordHotkeyClick"/>
+                                    </Grid>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- Opal Obsidian Cursor & Live Security Architecture -->
+                            <Border CornerRadius="16" Padding="14,12" Background="#0EFFFFFF" BorderBrush="#1CFFFFFF" BorderThickness="1">
+                                <StackPanel>
+                                    <Grid Margin="0,0,0,9">
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                        <StackPanel Margin="0,0,12,0">
+                                            <TextBlock Text="Opal Signature Obsidian Cursor" Foreground="#F5F5F7" FontSize="13" FontWeight="SemiBold"/>
+                                            <TextBlock Text="Shows Opal's compact rounded black cursor &amp; click ripple in real time when acting or highlighting." Foreground="#8E8E93" FontSize="11.2" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                                        </StackPanel>
+                                        <CheckBox x:Name="ChkObsidianCursor" Grid.Column="1" Style="{StaticResource AppleToggle}" Checked="OnCursorToggleChanged" Unchecked="OnCursorToggleChanged"/>
+                                    </Grid>
+
+                                    <Border Height="1" Background="#14FFFFFF" Margin="0,0,0,9"/>
+
+                                    <TextBlock Text="Hardened Local Security &amp; Multi-Architecture" Foreground="#F5F5F7" FontSize="13" FontWeight="SemiBold"/>
+                                    <TextBlock x:Name="LblSecuritySummary"
+                                               Text="Windows DPAPI (CurrentUser) API-key encryption · Strict per-user NTFS ACLs · 0 open TCP/UDP ports · Native x64 / ARM64 / x86"
+                                               Foreground="#8E8E93" FontSize="11.2" TextWrapping="Wrap" Margin="0,3,0,8" LineHeight="15"/>
+                                    <WrapPanel>
+                                        <Border Margin="0,0,6,6" Padding="9,4" CornerRadius="10" Background="#16FFFFFF" BorderBrush="#28FFFFFF" BorderThickness="1">
+                                            <TextBlock x:Name="BadgeArchText" Text="Windows x64 (Native)" Foreground="#F5F5F7" FontSize="10.8" FontFamily="Consolas"/>
+                                        </Border>
+                                        <Border Margin="0,0,6,6" Padding="9,4" CornerRadius="10" Background="#1638BDF8" BorderBrush="#4038BDF8" BorderThickness="1">
+                                            <TextBlock Text="DPAPI Encrypted Vault" Foreground="#7DD3FC" FontSize="10.8" FontFamily="Consolas"/>
+                                        </Border>
+                                        <Border Margin="0,0,6,6" Padding="9,4" CornerRadius="10" Background="#16FFFFFF" BorderBrush="#28FFFFFF" BorderThickness="1">
+                                            <TextBlock Text="0 Open Ports" Foreground="#E5E7EB" FontSize="10.8" FontFamily="Consolas"/>
+                                        </Border>
+                                    </WrapPanel>
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+                    </ScrollViewer>
+
+                    <!-- ══════════════ TAB 5: HISTORY (LOCAL LOG & QUICK COPY) ══════════════ -->
                     <Grid x:Name="PanelHistory" Visibility="Collapsed">
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto"/>

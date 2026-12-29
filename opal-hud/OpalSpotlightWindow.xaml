@@ -1,0 +1,69 @@
+<Window x:Class="Opal.OpalSpotlightWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="OpalSpotlightOverlay"
+        WindowStyle="None"
+        AllowsTransparency="True"
+        Background="Transparent"
+        Topmost="True"
+        ShowInTaskbar="False"
+        ShowActivated="False"
+        IsHitTestVisible="False"
+        ResizeMode="NoResize"
+        Focusable="False"
+        UseLayoutRounding="True">
+
+    <Canvas x:Name="RootCanvas" Background="Transparent" Opacity="0">
+        <!-- Monochrome Obsidian & Crisp White Pulsing Spotlight Frame -->
+        <Border x:Name="SpotlightBox"
+                CornerRadius="12"
+                BorderThickness="2.5"
+                BorderBrush="#FFFFFFFF"
+                Background="#18FFFFFF"
+                IsHitTestVisible="False">
+            <Border.Effect>
+                <DropShadowEffect BlurRadius="22" ShadowDepth="0" Opacity="0.82" Color="#000000"/>
+            </Border.Effect>
+        </Border>
+
+        <!-- Smoked Liquid Glass Guide Callout Pill -->
+        <Border x:Name="CalloutPill"
+                CornerRadius="14"
+                Padding="14,9"
+                BorderThickness="1.2"
+                IsHitTestVisible="False">
+            <Border.Background>
+                <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                    <GradientStop Color="#F012141A" Offset="0.0"/>
+                    <GradientStop Color="#FA07080C" Offset="1.0"/>
+                </LinearGradientBrush>
+            </Border.Background>
+            <Border.BorderBrush>
+                <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                    <GradientStop Color="#88FFFFFF" Offset="0.0"/>
+                    <GradientStop Color="#30FFFFFF" Offset="1.0"/>
+                </LinearGradientBrush>
+            </Border.BorderBrush>
+            <Border.Effect>
+                <DropShadowEffect BlurRadius="24" ShadowDepth="6" Opacity="0.72" Color="#000000"/>
+            </Border.Effect>
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <Ellipse Width="7" Height="7" Fill="#FFFFFFFF" Margin="0,0,9,0" VerticalAlignment="Center"/>
+                <StackPanel>
+                    <TextBlock Text="OPAL LIVE GUIDE"
+                               Foreground="#A1A1AA"
+                               FontFamily="Segoe UI Variable Text, Segoe UI"
+                               FontSize="9.5"
+                               FontWeight="Bold"/>
+                    <TextBlock x:Name="CalloutLabel"
+                               Text="Click here"
+                               Foreground="#FFFFFFFF"
+                               FontFamily="Segoe UI Variable Display, Segoe UI"
+                               FontSize="13.5"
+                               FontWeight="SemiBold"
+                               Margin="0,1,0,0"/>
+                </StackPanel>
+            </StackPanel>
+        </Border>
+    </Canvas>
+</Window>

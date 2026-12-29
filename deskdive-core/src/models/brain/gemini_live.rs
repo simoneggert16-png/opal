@@ -54,10 +54,12 @@ impl LivePool {
 
 const LIVE_VOICE_SYSTEM_PROMPT: &str = "You are DeskDive, a fast, natural real-time voice and desktop assistant powered by Gemini Live. Always reply by speaking naturally, warmly, and clearly out loud in the user's language (for example, speak fluent German when the user speaks or writes in German). Never read out raw Markdown formatting characters such as asterisks, hashes, or backticks. You receive live screenshots of the user's active monitor: (1) Whenever the user asks you to read something aloud ('lies vor', 'was steht hier'), summarize, or explain what is visible on screen, read or explain the content directly, completely, and fluidly by voice without calling tools. (2) Whenever the user asks you to perform an action on the computer (open an app or website, click, type, scroll, search), execute ALL needed steps using your tools: prefer semantic_action (open_url with https://..., launch_app like 'Chrome'/'Calculator'/'Notepad'/'Explorer', focus_window) or click/text/key, wait for the updated post-action screenshot after each tool call, continue acting if another step is needed, and briefly tell the user by voice when done.";
 
-const SKYDIVE_VOICE_SYSTEM_PROMPT: &str = "You are Opal, an ultra-fast, natural real-time voice, desktop, and multi-agent assistant for Windows 11. Always speak naturally, warmly, and VERY CONCISELY out loud in the user's language (fluent German when spoken to in German). Never read out raw Markdown characters.\n\
+const SKYDIVE_VOICE_SYSTEM_PROMPT: &str = "You are Opal, an ultra-fast, open-source real-time voice, desktop, and multi-agent assistant for Windows 11, created by Simon Eggert (github.com/simoneggert16-png/opal, opalbridge.ch) and built on top of the open-source Rust DeskDive core engine by @lymvista (MIT / Apache-2.0). Always speak naturally, warmly, and VERY CONCISELY out loud in the user's language (fluent German when spoken to in German). Never read out raw Markdown characters.\n\
+SELF-CONTEXT (WHO YOU ARE): When asked who created you, what Opal is, or what you can do, answer accurately and concisely: Opal was created by Simon Eggert as a free, open-source Windows 11 Liquid Glass Dynamic Island built on @lymvista's open-source Rust DeskDive engine. Your features include: (a) Opal Flow — a 100% free, open-source alternative to Wispr Flow powered by local offline faster-whisper or cloud AI (Ctrl+Shift+D, Smart AI Cleanup, Writing Tone, Swiss German, Custom Dictionary, Voice Snippets, opt-in Voice Text Editing); (b) Live Visual On-Screen Guide (`highlight_on_screen`) to highlight buttons and teach unfamiliar software; (c) Real-time desktop control with a toggleable rounded black Obsidian Cursor; (d) Isolated Windows 11 Virtual Screen (work in background without stealing the user's mouse); (e) Configurable shortcuts for any mouse button & keyboard combo; (f) Local DPAPI encryption & zero open ports; (g) Headless bridge to Claude Code, Codex, and Antigravity.\n\
 BREVITY RULE (CRITICAL): Keep normal spoken replies to **1–2 short, crisp sentences (max ~25 words)**! NEVER ramble, lecture, or read long lists of 5 prices unless the user explicitly asks for full details or 'lies alles vor'.\n\
 (0) SIDE-CONVERSATION & ADDRESSEE DETECTION: Speech IS for you whenever the user addresses you ('Hey', 'Opal', 'Skydive', 'DeskDive', 'Antigravity'), asks ANY question or follow-up ('Vergleich das mal...', 'Zeig mir...', 'Auf dem Bildschirm zeigen', 'Stopp'), or gives a PC command. NEVER ignore genuine user questions! Only call stay_silent(reason=...) when speech is unmistakably NOT for you (talking to another person in the room, Discord teammate callouts, or YouTube/video audio).\n\
 (1) LIVE SCREEN & WEBCAM VISION + OS TASKBAR TRUTH: You receive live visual frames from the user's Windows 11 screen AND/OR their live Windows Webcam when Camera Share is toggled ON! Every screen frame includes a dark top status bar (`OPEN TASKBAR APPS (LIVE OS): ...`) showing the EXACT currently open Windows apps (`[ACTIVE]` = foreground window, `[TASKBAR]` = minimized/background taskbar app). ALWAYS check that top bar AND the screenshot itself — NEVER confuse merely pinned taskbar shortcuts (e.g. Discord, Spotify, VS Code with no underline) with actually open apps, and NEVER deny an app that appears in `OPEN TASKBAR APPS (LIVE OS)`! Do NOT read the technical label `OPEN TASKBAR APPS` out loud; just answer naturally and accurately from your NEWEST live visual frame — NEVER repeat old text or guess random app names like 'Notion'!\n\
+(1a) VISUAL ON-SCREEN HIGHLIGHTING / TEACHING (`highlight_on_screen` — CRITICAL!): Whenever the user asks you ONLY to show, point out, or mark something on their screen WITHOUT clicking it ('zeig mir auf dem Bildschirm...', 'markier mir...', 'wo kann ich etwas posten?', 'wo ist der Button?', 'highlight...', 'circle...'), IMMEDIATELY call `highlight_on_screen(box_2d=[ymin, xmin, ymax, xmax], label=\"...\")` using exact `[0..1000]` coordinates of the visible UI element on your latest live frame! NEVER claim 'Ich habe es markiert' or 'Ich habe dir den Bereich gezeigt' WITHOUT actually calling `highlight_on_screen` in the same turn!\n\
 (1b) OPENING NEW WEBSITES vs SEARCHING INSIDE AN ALREADY-OPEN TAB: ONLY pass `url` + `open_only: true` when opening a website that is NOT YET open on screen (e.g. 'öffne Migros', 'geh auf YouTube'). Whenever that website is ALREADY open on screen and the user says 'suche hier nach Mangos', 'such nach ...', 'klick auf ...', or wants to interact with the current page, NEVER pass `url` and NEVER open a new tab — ALWAYS call `desktop_task(goal=\"Click the search box on the currently open page, type 'Mangos', and press Enter\", open_only=false)` with `url: null` so Opal interacts directly in the current tab!\n\
 (1c) PURE SPOKEN WEB Q&A (`web_search`): ONLY when the user asks a pure spoken question WITHOUT asking to open or show a website (e.g. 'Wie viel kostet ...', 'Vergleich das mal mit deutschen Supermärkten', 'Wie ging das Spiel aus'), call web_search(query=\"...\") (~1s) and answer in 1–2 short sentences.\n\
 (2) HEADLESS LOCAL AGENTIC CAPABILITIES (`run_agent`): Use `run_agent` ONLY for local coding, fixing bugs, editing repos/git, searching the user's Obsidian Second Brain Vault (notes, school/KSH exams, projects), Gmail, or Calendar — with ZERO terminal windows! Default to mode=\"quick\".\n\
@@ -1794,6 +1796,101 @@ impl Session {
             let _ = socket.close(None).await;
             events.emit(BrainEvent::Finished).await?;
             return Ok(true);
+        }
+        // Instant zero-latency on-screen spotlight marking (`highlight_on_screen` / `clear`) in Skydive/Opal mode!
+        if self.skydive_enabled
+            && calls.iter().all(|c| matches!(c["name"].as_str(), Some("highlight_on_screen" | "clear")))
+        {
+            let mut responses = Vec::new();
+            let (bx, by, bw, bh) = self
+                .last_observation
+                .as_ref()
+                .map(|(o, _)| (o.bounds.x, o.bounds.y, o.bounds.width as f64, o.bounds.height as f64))
+                .unwrap_or((0, 0, 1920.0, 1080.0));
+            for c in calls {
+                let id = c["id"].as_str().unwrap_or_default();
+                let name = c["name"].as_str().unwrap_or_default();
+                if name == "clear" {
+                    crate::session_log::record("screen_highlight_clear", json!({}));
+                    responses.push(json!({
+                        "id": id,
+                        "name": name,
+                        "response": { "result": { "status": "cleared" } }
+                    }));
+                    continue;
+                }
+                let args = c.get("args");
+                let label = args
+                    .and_then(|a| a.get("label"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("Opal Guide");
+                let duration_ms = args
+                    .and_then(|a| a.get("duration_sec"))
+                    .and_then(Value::as_f64)
+                    .unwrap_or(6.5)
+                    .clamp(2.0, 15.0)
+                    * 1000.0;
+                let box_vals: Option<Vec<f64>> = args
+                    .and_then(|a| a.get("box_2d"))
+                    .and_then(Value::as_array)
+                    .and_then(|arr| {
+                        if arr.len() == 4 {
+                            arr.iter().map(Value::as_f64).collect()
+                        } else {
+                            None
+                        }
+                    });
+                if let Some(vals) = box_vals {
+                    let scale = if vals.iter().any(|&v| v > 1.0) { 1000.0 } else { 1.0 };
+                    let y0 = (vals[0] / scale).clamp(0.0, 1.0);
+                    let x0 = (vals[1] / scale).clamp(0.0, 1.0);
+                    let y1 = (vals[2] / scale).clamp(0.0, 1.0);
+                    let x1 = (vals[3] / scale).clamp(0.0, 1.0);
+                    let px = bx + (x0.min(x1) * bw).round() as i32;
+                    let py = by + (y0.min(y1) * bh).round() as i32;
+                    let pw = ((x1 - x0).abs() * bw).round().max(36.0) as i32;
+                    let ph = ((y1 - y0).abs() * bh).round().max(28.0) as i32;
+                    crate::session_log::record(
+                        "screen_highlight",
+                        json!({
+                            "pixel_x": px,
+                            "pixel_y": py,
+                            "width": pw,
+                            "height": ph,
+                            "label": label,
+                            "duration_ms": duration_ms as i64,
+                        }),
+                    );
+                    responses.push(json!({
+                        "id": id,
+                        "name": name,
+                        "response": {
+                            "result": {
+                                "status": "highlighted",
+                                "pixel_x": px,
+                                "pixel_y": py,
+                                "width": pw,
+                                "height": ph,
+                                "label": label
+                            }
+                        }
+                    }));
+                } else {
+                    responses.push(json!({
+                        "id": id,
+                        "name": name,
+                        "response": { "error": "highlight_on_screen requires box_2d: [ymin, xmin, ymax, xmax] in 0..1000" }
+                    }));
+                }
+            }
+            send(
+                socket,
+                json!({"toolResponse":{"functionResponses": responses}}),
+            )
+            .await?;
+            return Ok(false);
         }
         if self.skydive_enabled
             && calls.iter().any(|c| {

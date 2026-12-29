@@ -51,12 +51,13 @@ public partial class OpalCursorWindow : Window
     private void OnSourceInitialized(object? sender, EventArgs e)
     {
         _hwnd = new WindowInteropHelper(this).Handle;
-        int exStyle = NativeMethods.GetWindowLong(_hwnd, NativeMethods.GWL_EXSTYLE);
-        exStyle |= NativeMethods.WS_EX_TRANSPARENT
-                 | NativeMethods.WS_EX_TOOLWINDOW
-                 | NativeMethods.WS_EX_NOACTIVATE
-                 | NativeMethods.WS_EX_TOPMOST;
-        NativeMethods.SetWindowLong(_hwnd, NativeMethods.GWL_EXSTYLE, exStyle);
+        IntPtr exStyle = NativeMethods.GetWindowLongPtrSafe(_hwnd, NativeMethods.GWL_EXSTYLE);
+        long updated = exStyle.ToInt64()
+            | NativeMethods.WS_EX_TRANSPARENT
+            | NativeMethods.WS_EX_TOOLWINDOW
+            | NativeMethods.WS_EX_NOACTIVATE
+            | NativeMethods.WS_EX_TOPMOST;
+        NativeMethods.SetWindowLongPtrSafe(_hwnd, NativeMethods.GWL_EXSTYLE, new IntPtr(updated));
     }
 
     public void UpdateSettings(Action<OpalCursorSettings> mutate)

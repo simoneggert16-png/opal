@@ -1,9 +1,46 @@
 export type OpalAudience =
-  | 'Learn Software'
+  | 'Whisper Flow'
+  | 'Live Spotlight'
   | 'Auto-Fill & Forms'
   | 'Hands for Agents'
-  | 'Time-Savers'
-  | '$0 & Comfort';
+  | 'Virtual Screen'
+  | '$0 & Security';
+
+export interface OpalInteractiveDemo {
+  id: string;
+  num: string;
+  shortLabel: string;
+  category: OpalAudience;
+  title: string;
+  apps: string;
+  metric: string;
+  timeSaved: string;
+  spokenPrompt: string;
+  promptAudio: string;
+  promptDurationMs: number;
+  islandActionLabel: string;
+  image: string;
+  summary: string;
+  whyNonObvious: string;
+  cursorStart: { x: number; y: number };
+  cursorEnd: { x: number; y: number };
+  cursorTag: string;
+  spotlight?: { x: number; y: number; w: number; h: number; label: string };
+  steps: string[];
+}
+
+export interface OpalApplicationCard {
+  id: string;
+  category: OpalAudience;
+  title: string;
+  apps: string;
+  spokenPrompt: string;
+  promptAudio: string;
+  modeBadge: string;
+  timeSaved: string;
+  image: string;
+  desc: string;
+}
 
 export interface OpalFilmItem {
   num: string;
@@ -14,381 +51,327 @@ export interface OpalFilmItem {
   metric: string;
   timeSaved: string;
   file: string;
+  poster: string;
+  spokenPrompt: string;
+  promptAudio: string;
   summary: string;
   whyNonObvious: string;
 }
 
-export interface OpalApplicationCard {
-  id: string;
-  category: OpalAudience;
-  title: string;
-  apps: string;
-  modeBadge: string;
-  timeSaved: string;
-  image: string;
-  desc: string;
-}
-
-const RELEASE_VIDEO_BASE =
-  'https://github.com/simoneggert16-png/opal/releases/download/v1.3.0';
-
 export function resolveVideoSrc(filename: string): string {
+  if (filename.startsWith('/')) return filename;
   if (typeof window !== 'undefined' && window.location.hostname === 'localhost') {
     return `/videos/${filename}`;
   }
-  return `${RELEASE_VIDEO_BASE}/${filename}`;
+  return `https://github.com/simoneggert16-png/opal/releases/download/v1.3.0/${filename}`;
 }
 
-export const OPAL_FILMS: OpalFilmItem[] = [
+/**
+ * 6 Flagship Film-Grade Interactive Windows 11 Demos.
+ * Every single demo plays the SPOKEN USER PROMPT FIRST inside the real monochrome Opal Dynamic Island
+ * (with studio Charon audio), and ONLY AFTER the spoken prompt completes does the real Windows 11 action run.
+ */
+export const OPAL_INTERACTIVE_DEMOS: OpalInteractiveDemo[] = [
   {
-    num: '11',
-    id: 'software-coach',
-    title: 'Teach me unfamiliar software — or do it for me',
-    shortLabel: '11 Software Coach',
-    audience: 'Learn Software',
-    metric: 'Teach + Co-Pilot',
-    timeSaved: 'Saves ~45 min learning curve',
-    file: '11_Software_Coach_And_Do.mp4',
-    summary:
-      'Never used a complex pro editor before? Opal highlights the exact buttons live on your screen step-by-step — or executes the entire grading, masking, and export workflow for you.',
-    whyNonObvious:
-      'Instead of watching 25-minute YouTube tutorials, Opal draws live Win32 callout boxes directly over your open app window.',
-  },
-  {
-    num: '12',
-    id: 'smart-autofill',
-    title: '28-field forms & tax claims auto-filled',
-    shortLabel: '12 Form Auto-Fill',
-    audience: 'Auto-Fill & Forms',
-    metric: '28 fields · 4s',
-    timeSaved: 'Saves ~25 min per form',
-    file: '12_Smart_Form_Autofill.mp4',
-    summary:
-      'Reads your local notes and PDF receipts, fills 28 required inputs, IBANs, and expense line items in 4 seconds, and pauses safely right before Submit.',
-    whyNonObvious:
-      'Browser autofill only knows your name and street. Opal cross-references local invoices, IDs, and multi-item tables across desktop and web portals.',
-  },
-  {
-    num: '13',
-    id: 'agent-arms',
-    title: 'Physical hands & arms for coding agents',
-    shortLabel: '13 Hands for Agents',
-    audience: 'Hands for Agents',
-    metric: 'Win32 E2E · $0',
-    timeSaved: 'Autonomous UI QA loop',
-    file: '13_Hands_For_AI_Agents.mp4',
-    summary:
-      'Claude Code, OpenAI Codex, and Antigravity compile a native Windows app, launch it, click real buttons via deskdive mcp, and visually verify every screen.',
-    whyNonObvious:
-      'Closes the loop beyond terminal unit tests — terminal agents can finally see and operate real Win32, WPF, and game windows.',
-  },
-  {
-    num: '14',
-    id: 'legacy-erp',
-    title: 'Automate legacy software with zero APIs',
-    shortLabel: '14 Legacy ERP',
-    audience: 'Hands for Agents',
-    metric: 'Zero API Needed',
-    timeSaved: 'Saves ~38 min/day',
-    file: '14_Legacy_App_Bridge.mp4',
-    summary:
-      'Bridges supplier PDF manifests directly into classic 2019 desktop ERP, warehouse, and accounting grids that have no REST API or Zapier integration.',
-    whyNonObvious:
-      'If a human can see and click it on Windows, Opal can automate it — zero IT migration required.',
-  },
-  {
-    num: '15',
-    id: 'batch-study',
-    title: 'Vision batch-renaming & study flashcards',
-    shortLabel: '15 Batch + Study',
-    audience: 'Time-Savers',
-    metric: '18 cards · 4.2s',
-    timeSaved: 'Saves ~50 min exam prep',
-    file: '15_Batch_Photo_And_Study_Prep.mp4',
-    summary:
-      'Inspects cryptic IMG_9481.jpg and SCAN_0014.pdf files visually, renames the whole folder by topic, and extracts 18 structured Markdown/Anki flashcards.',
-    whyNonObvious:
-      'Renames files by what is actually visible inside the photo or scan — entirely on your PC.',
-  },
-  {
-    num: '16',
-    id: 'morning-sweep',
-    title: '42 minutes of morning admin in 38 seconds',
-    shortLabel: '16 42m Saved',
-    audience: 'Time-Savers',
-    metric: '4 Apps · 38s',
-    timeSaved: '42 min saved / morning',
-    file: '16_Forty_Minutes_In_Forty_Seconds.mp4',
-    summary:
-      'Sorts Downloads, logs 4 open invoices, fills a 28-field reimbursement form, and starts deep-work focus audio across 4 Windows apps in one sweep.',
-    whyNonObvious:
-      'Chains multiple unrelated Windows apps into one spoken routine at $0.00 local cost.',
-  },
-  {
+    id: 'whisper-flow',
     num: '01',
-    id: 'overview',
-    title: 'Act across native Windows 11 apps',
-    shortLabel: '01 Win11 Overview',
-    audience: 'Time-Savers',
-    metric: '60 FPS · 0.0 px',
-    timeSaved: 'Zero tab-switching',
-    file: '01_Opal_Overview.mp4',
+    shortLabel: '01 Whisper Flow',
+    category: 'Whisper Flow',
+    title: 'Free, local offline Wispr Flow alternative built right in',
+    apps: 'Opal Flow · faster-whisper · Chrome Gmail · Slack · VS Code',
+    metric: '$0 Offline · Ctrl+Shift+D',
+    timeSaved: 'Saves $144/yr vs Wispr Flow',
+    spokenPrompt: 'Hey Opal, dictate this follow-up email in clean English and strip out my filler words.',
+    promptAudio: '/audio/prompt_whisper.mp3',
+    promptDurationMs: 4200,
+    islandActionLabel: 'Flow · Local Whisper (Offline · $0)',
+    image: '/opal/v4/v4_03_gmail_dictation.jpg',
     summary:
-      'Lives in a 60 FPS Liquid Glass Dynamic Island at the top of Windows 11 and operates Paint, File Explorer, Notepad, Calculator, and Spotify directly.',
+      'Press your configured mouse button or Ctrl+Shift+D in any Windows app. Opal runs local faster-whisper 100% offline, removes filler words, converts Swiss German to crisp High German or English, and types straight at your cursor.',
     whyNonObvious:
-      'Drives every Win32, WPF, and UWP window across multi-DPI monitors with 0.0 px cursor drift.',
+      'Zero $12/month subscription, zero audio uploaded when running offline, custom dictionary, voice snippets, and opt-in speech editing over highlighted text.',
+    cursorStart: { x: 34, y: 40 },
+    cursorEnd: { x: 56, y: 55 },
+    cursorTag: 'Flow · Local Whisper',
+    spotlight: { x: 29, y: 34, w: 46, h: 20, label: 'Clean email dictated at cursor · $0 offline' },
+    steps: [
+      'Local faster-whisper transcribed speech on-device (0 cloud bytes)',
+      'Removed filler words (“äh”, “um”) and matched Email professional tone',
+      'Pasted cleanly into Gmail and restored previous clipboard',
+    ],
   },
   {
+    id: 'live-spotlight',
     num: '02',
-    id: 'setup',
-    title: '30-second popup setup (no terminal)',
-    shortLabel: '02 30s Setup',
-    audience: '$0 & Comfort',
-    metric: '1-Click Setup',
-    timeSaved: 'Live in 30 seconds',
-    file: '02_Thirty_Second_Setup.mp4',
+    shortLabel: '02 Live Spotlight',
+    category: 'Live Spotlight',
+    title: 'Highlights exact controls live on screen — zero hallucination',
+    apps: 'highlight_on_screen · Opal Spotlight Overlay · Any Windows App',
+    metric: '< 2 ms Overlay · Real Tool',
+    timeSaved: 'Learn any UI 3× faster',
+    spokenPrompt: 'Hey Opal, show me on screen where I can post an update and highlight the exact button.',
+    promptAudio: '/audio/prompt_coach.mp3',
+    promptDurationMs: 4100,
+    islandActionLabel: 'Showing: Insert Chart · Opal Spotlight',
+    image: '/opal/v4/v4_10_excel_live.jpg',
     summary:
-      'Run the verified 1-line installer or Opal-Setup.exe. Pick $0.00 Free Local Mode or paste a Google AI Studio key in the native popup and click Finish.',
+      'Ask “where do I click?” in Excel, Blender, Photoshop, or any browser tab. Opal invokes its native highlight_on_screen tool to draw a pulsing Liquid Glass spotlight box + callout label directly over the real button.',
     whyNonObvious:
-      'Designed for normal Windows users — zero config files or CLI flags required.',
+      'Click-through PerMonitorV2 overlay across mixed-DPI screens — never steals focus, and if you say “just do it”, Opal clicks every step for you.',
+    cursorStart: { x: 64, y: 58 },
+    cursorEnd: { x: 42, y: 24 },
+    cursorTag: 'Opal · Live Guide',
+    spotlight: { x: 39, y: 19, w: 12, h: 9, label: 'Click here · Insert Chart' },
+    steps: [
+      'Observed active window via DWM (147 ms · HUD excluded)',
+      'Invoked highlight_on_screen(box_2d) in < 2 ms',
+      'Pulsing monochrome Spotlight Box + Obsidian Cursor locked on target',
+    ],
   },
   {
+    id: 'receipt-autofill',
     num: '03',
-    id: 'folders',
-    title: 'Messy Downloads folder cleaned live',
-    shortLabel: '03 Downloads',
-    audience: 'Time-Savers',
-    metric: 'File Explorer',
-    timeSaved: 'Saves ~20 min cleanup',
-    file: '03_Folder_Cleanup.mp4',
+    shortLabel: '03 Form Auto-Fill',
+    category: 'Auto-Fill & Forms',
+    title: 'Reads PDF receipts & fills multi-field forms — pauses on Submit',
+    apps: 'Ledger Finance · Tax Portals · HR Expense Claims',
+    metric: '0.0 px Drift · Safety Gate',
+    timeSaved: 'Saves 25 min / claim',
+    spokenPrompt: 'Fill out this expense reimbursement from my Zurich receipt and pause right before submit.',
+    promptAudio: '/audio/prompt_receipt.mp3',
+    promptDurationMs: 4100,
+    islandActionLabel: 'Opal · Filling expense form',
+    image: '/opal/v4/v4_04_ledger_receipt.jpg',
     summary:
-      'Categorizes scattered PDFs, receipts, lecture decks, photos, and ZIPs straight inside Windows File Explorer from one spoken sentence.',
+      'Opal reads your local SWISS flight receipt on the left, types passenger name, route, invoice ref, and $340.00 total into Ledger Finance on the right, and stops cleanly before clicking Submit.',
     whyNonObvious:
-      'Zero private files uploaded to external cloud servers.',
+      'Browser autofill cannot parse attached PDFs or cross-check policy caps. Opal verifies every field visually and guarantees human approval before final submission.',
+    cursorStart: { x: 25, y: 42 },
+    cursorEnd: { x: 68, y: 48 },
+    cursorTag: 'Opal · Typing',
+    spotlight: { x: 72, y: 70, w: 10, h: 7, label: 'Paused safely before Submit' },
+    steps: [
+      'Parsed ZRH → LHR · #INV-4082 · $340.00 from Receipt_Flight_4082.pdf',
+      'Typed all 4 reimbursement inputs via native Win32 SendInput',
+      'Safety gate armed — paused cleanly before Submit Claim',
+    ],
   },
   {
+    id: 'excel-chart',
     num: '04',
-    id: 'bills',
-    title: 'Open invoices typed straight into sheets',
-    shortLabel: '04 Bills → CSV',
-    audience: 'Auto-Fill & Forms',
-    metric: 'CHF 445 Verified',
-    timeSaved: 'Zero copy-paste errors',
-    file: '04_Bills_To_Tables.mp4',
+    shortLabel: '04 Excel & Charts',
+    category: 'Auto-Fill & Forms',
+    title: 'Writes formulas, formats totals & inserts charts in real Excel',
+    apps: 'Microsoft Excel · LibreOffice Calc · CSV Tables',
+    metric: 'Locale-Safe Formulas',
+    timeSaved: 'Saves 25 min / sheet',
+    spokenPrompt: 'Calculate the Q4 net revenue totals in Excel and build a clean revenue chart beside the table.',
+    promptAudio: '/audio/prompt_excel.mp3',
+    promptDurationMs: 4600,
+    islandActionLabel: 'Opal · Updating Q4_Revenue.xlsx',
+    image: '/opal/v4/v4_10_excel_live.jpg',
     summary:
-      'Reads line items from an open invoice window on the left, types every row into your budget table on the right, and verifies the total.',
+      'Whether your Windows Excel is in German or English, Opal enters locale-safe formulas, bolds the Q4 Total row, and generates a clean executive bar chart directly in the worksheet.',
     whyNonObvious:
-      'Eliminates Alt+Tab typos across split desktop windows.',
+      'Zero copy-pasting tables into a web chat — Opal edits your live desktop workbook while you watch.',
+    cursorStart: { x: 28, y: 45 },
+    cursorEnd: { x: 55, y: 44 },
+    cursorTag: 'Opal · Formula',
+    spotlight: { x: 21, y: 40, w: 28, h: 11, label: 'Q4 Total · $233,600 verified' },
+    steps: [
+      'Computed October–December row sums and Q4 grand total ($233,600)',
+      'Selected range B4:E8 and opened Insert → Clustered Column Chart',
+      'Aligned executive chart cleanly beside table with 0 formula errors',
+    ],
   },
   {
+    id: 'explorer-sort',
     num: '05',
-    id: 'zero-cost',
-    title: '$0.00 forever local & MCP operating modes',
-    shortLabel: '05 $0 Modes',
-    audience: '$0 & Comfort',
-    metric: '$0.00 / month',
-    timeSaved: 'Saves $240/yr SaaS tax',
-    file: '05_Zero_Dollar_Modes.mp4',
+    shortLabel: '05 Explorer Sort',
+    category: 'Hands for Agents',
+    title: 'Real Windows 11 File Explorer organization — 100% local',
+    apps: 'Windows 11 File Explorer · Local Storage',
+    metric: '0 Cloud Uploads',
+    timeSaved: 'Saves 20 min cleanup',
+    spokenPrompt: 'Clean up my messy Downloads folder and move every invoice PDF straight into Finance.',
+    promptAudio: '/audio/prompt_explorer.mp3',
+    promptDurationMs: 4400,
+    islandActionLabel: 'Opal · Organizing Downloads',
+    image: '/opal/v4/v4_05_explorer_sort.jpg',
     summary:
-      'Run 100% free forever via local Ollama vision models or local DeskDive MCP — or pay ~$0.003 per voice task with your own Gemini key.',
+      'Watches real File Explorer rows, groups banners, invoice PDFs, and quarterly Excel budgets into clean folders locally on disk — zero private files ever uploaded.',
     whyNonObvious:
-      'No $20/month subscription lock-in and zero telemetry.',
+      'Works directly with your real desktop folders and previews every drag-and-drop move with Opal’s compact Obsidian Cursor.',
+    cursorStart: { x: 35, y: 41 },
+    cursorEnd: { x: 30, y: 31 },
+    cursorTag: 'Opal · Moving',
+    spotlight: { x: 24, y: 27, w: 34, h: 12, label: 'Sorted into Design Assets & Invoices' },
+    steps: [
+      'Scanned 7 scattered files in C:\\Users\\...\\Downloads locally',
+      'Moved Hero_Launch_Banner.png → Design Assets/',
+      'Grouped Invoice_March_2026.pdf & Receipt_Flight_4082.pdf → Invoices/',
+    ],
   },
   {
+    id: 'virtual-screen',
     num: '06',
-    id: 'capture',
-    title: '147 ms HUD-free clipboard capture',
-    shortLabel: '06 147 ms Shot',
-    audience: 'Time-Savers',
-    metric: '147 ms CF_DIB',
-    timeSaved: 'Instant Ctrl+V paste',
-    file: '06_Instant_Slide_Capture.mp4',
+    shortLabel: '06 Virtual Screen',
+    category: 'Virtual Screen',
+    title: 'Run tasks on an isolated Virtual Screen — zero cursor steal',
+    apps: 'Win32 CreateDesktopW · 10× desktop_batch · Peek Live',
+    metric: '1920×1080 Isolated · 10× Fast',
+    timeSaved: 'Zero interruptions',
+    spokenPrompt: 'Move this background task to your Virtual Screen so I can keep using my mouse and monitor.',
+    promptAudio: '/audio/prompt_vscreen.mp3',
+    promptDurationMs: 4400,
+    islandActionLabel: 'Virtual Screen Active · Peek / Bring Here',
+    image: '/opal/v4/v4_06_excel_chart.jpg',
     summary:
-      'Snaps any lecture slide or window straight into your Windows CF_DIB clipboard in 147 ms while hiding its own Dynamic Island via WDA_EXCLUDEFROMCAPTURE.',
+      'Toggle Virtual Screen inside the Expanded Dynamic Island. Opal executes background workflows at 10× batch speed on its own isolated Win32 desktop while your monitor and mouse stay 100% yours.',
     whyNonObvious:
-      'Clean, HUD-free captures ready for immediate Ctrl+V into OneNote, Word, Notion, or WhatsApp.',
-  },
-  {
-    num: '07',
-    id: 'ambient',
-    title: 'Spotify SMTC, room talk & fullscreen games',
-    shortLabel: '07 Audio & Games',
-    audience: '$0 & Comfort',
-    metric: 'Ambient Shield',
-    timeSaved: '0 false triggers',
-    file: '07_Music_Rooms_Gaming.mp4',
-    summary:
-      'Live Spotify controls in the island. Ambient Shield ignores side talk in your room, speaker gating blocks self-echo, and fullscreen games hide the HUD.',
-    whyNonObvious:
-      'Built for real bedrooms and offices with open speakers and gaming sessions.',
-  },
-  {
-    num: '08',
-    id: 'takeover',
-    title: 'Thumb mouse tap & 10.7 ms cursor yield',
-    shortLabel: '08 10.7 ms Yield',
-    audience: '$0 & Comfort',
-    metric: '10.74 ms Hook',
-    timeSaved: 'Instant human override',
-    file: '08_Thumb_Button_Takeover.mp4',
-    summary:
-      'Tap your rear mouse side button (XBUTTON1) to talk or interrupt mid-sentence. Move your mouse 12 px anytime and Opal yields in 10.74 ms.',
-    whyNonObvious:
-      'Hardware WH_MOUSE_LL hook ensures you never fight the AI for your pointer.',
-  },
-  {
-    num: '09',
-    id: 'mcp',
-    title: 'Local stdio MCP server for Claude & Codex',
-    shortLabel: '09 DeskDive MCP',
-    audience: 'Hands for Agents',
-    metric: '6 Win32 Tools',
-    timeSaved: '$0 local stdio',
-    file: '09_Eyes_For_Coding_Agents.mp4',
-    summary:
-      'Exposes desktop_observe, desktop_act, and overlay_annotate over local stdio with (generation_id, seq, scene_revision) safety fencing.',
-    whyNonObvious:
-      'Stale actions automatically abort if a dialog pops up mid-step.',
-  },
-  {
-    num: '10',
-    id: 'bridge',
-    title: 'Zero-tab background CLI agent delegation',
-    shortLabel: '10 Zero-Tab CLI',
-    audience: 'Hands for Agents',
-    metric: 'CREATE_NO_WINDOW',
-    timeSaved: '0 terminal popups',
-    file: '10_Zero_Tab_Agents.mp4',
-    summary:
-      'Routes voice prompts straight to installed Antigravity, Claude Code, or OpenAI Codex CLIs invisibly in the background. Built on @lymvista’s Rust DeskDive core.',
-    whyNonObvious:
-      'Full access to your local git repos and Obsidian vault directly from the Dynamic Island.',
+      'Click Peek anytime for a live preview window, or click Bring Here to pull the window back onto your active screen instantaneously.',
+    cursorStart: { x: 48, y: 48 },
+    cursorEnd: { x: 51, y: 48 },
+    cursorTag: 'Opal · Virtual Screen',
+    spotlight: { x: 38, y: 45, w: 24, h: 7, label: 'Virtual Screen · Peek · Bring Here' },
+    steps: [
+      'Spawned isolated OpalVirtualScreen (1920×1080) via CreateDesktopW',
+      'Batched 10× faster desktop_batch actions with zero cursor contention',
+      'Live Peek & instant Bring Here controls always pinned in Dynamic Island',
+    ],
   },
 ];
 
 /**
- * 12 Additional Distinct Real-World Application Showcases (paired with unique screenshots wf_11..wf_24)
- * so users see the full breadth of everyday + pro + agent capabilities with ZERO repeated imagery.
+ * 9 Crisp Film-Grade Real Windows 11 Workflow Blueprints (ZERO blurry wireframe images!).
  */
 export const OPAL_APPLICATIONS: OpalApplicationCard[] = [
   {
-    id: 'app-coach-studio',
-    category: 'Learn Software',
-    title: 'Live Interactive Overlay Tutor for Pro Creative Suites',
-    apps: 'Photoshop · DaVinci Resolve · Darkroom · Premiere',
-    modeBadge: 'Teach Me → Do It',
-    timeSaved: '45 min saved',
-    image: '/opal/unique/wf_11_coach_teach.jpg',
-    desc: 'Ask “How do I isolate a subject and export 4K WebP?” — Opal draws numbered callout boxes right over your live UI, then offers to click every step for you.',
+    id: 'app-whisper-studio',
+    category: 'Whisper Flow',
+    title: 'Opal Flow Studio — Free Offline Wispr Flow Alternative',
+    apps: 'Local faster-whisper · Smart AI Cleanup · Custom Dictionary',
+    spokenPrompt: 'Dictate this follow-up email in clean English and strip out my filler words.',
+    promptAudio: '/audio/prompt_whisper.mp3',
+    modeBadge: '100% Offline · $0/mo',
+    timeSaved: 'Saves $144/yr',
+    image: '/opal/v4/v4_02_flow_studio.jpg',
+    desc: 'Built directly into Opal. Runs faster-whisper completely offline with Smart Cleanup, Swiss German → High German, custom dictionary, voice snippets, and opt-in speech editing.',
   },
   {
-    id: 'app-blender-nodes',
-    category: 'Learn Software',
-    title: 'Blender 4.3 Shortcut & Geometry-Node Co-Pilot',
-    apps: 'Blender · CAD · Unreal · Unity',
-    modeBadge: 'Live Callouts',
-    timeSaved: '3x faster 3D learning',
-    image: '/opal/unique/wf_18_blender_coach.jpg',
-    desc: 'Highlights buried 3D menus, modifier stacks, and shader nodes directly in your viewport so beginners never get stuck in complex 3D interfaces.',
+    id: 'app-gmail-dictation',
+    category: 'Whisper Flow',
+    title: 'Instant Voice-to-Text Into Any Windows App',
+    apps: 'Chrome Gmail · WhatsApp · Slack · Word · VS Code',
+    spokenPrompt: 'Hey Opal, dictate this follow-up email in clean English.',
+    promptAudio: '/audio/prompt_whisper.mp3',
+    modeBadge: 'Any Text Field',
+    timeSaved: '3× faster than typing',
+    image: '/opal/v4/v4_03_gmail_dictation.jpg',
+    desc: 'Tap your configured mouse button or Ctrl+Shift+D anywhere on Windows 11. Opal formats punctuation, matches your app tone, and restores your clipboard automatically.',
   },
   {
-    id: 'app-copilot-exec',
-    category: 'Learn Software',
-    title: 'One-Sentence “Do It For Me” Macro Execution',
-    apps: 'Any Win32 / WPF / Web App',
-    modeBadge: 'Autonomous Action',
-    timeSaved: '3.1s execution',
-    image: '/opal/unique/wf_12_coach_doit.jpg',
-    desc: 'Once you see what Opal plans to click, say “Do it for me” — Opal adjusts sliders, toggles masks, and exports finished files automatically.',
+    id: 'app-universal-controls',
+    category: '$0 & Security',
+    title: 'Auto-Detect Any Mouse Button, Custom Hotkeys & DPAPI Vault',
+    apps: 'Logitech · Razer · Corsair · SteelSeries · Windows x64 / ARM64 / x86',
+    spokenPrompt: 'Click Detect Button and press any side button on any mouse — live, zero restart.',
+    promptAudio: '/audio/setup_03.mp3',
+    modeBadge: '23.9 MB RAM · DPAPI',
+    timeSaved: 'Works with every mouse',
+    image: '/opal/v4/flow_studio_controls.png',
+    desc: 'Auto-detects any mouse button (even keys remapped by G-Hub, Options+, or Synapse), rebinds all 5 global shortcuts live, encrypts API keys with Windows DPAPI, and opens 0 network ports.',
   },
   {
-    id: 'app-tax-forms',
+    id: 'app-receipt-ledger',
     category: 'Auto-Fill & Forms',
-    title: '28-Field Tax, Reimbursement & Permit Auto-Fill',
-    apps: 'Cantonal Portals · PDF Forms · HR Portals',
+    title: 'PDF Receipt Reading & Multi-Field Expense Auto-Fill',
+    apps: 'Ledger Finance · Tax Portals · HR Reimbursements',
+    spokenPrompt: 'Fill out this expense reimbursement from my Zurich receipt and pause before submit.',
+    promptAudio: '/audio/prompt_receipt.mp3',
     modeBadge: 'Pauses Before Submit',
     timeSaved: '25 min / form',
-    image: '/opal/unique/wf_13_form_autofill.jpg',
-    desc: 'Maps local profile markdown notes and PDF receipts into multi-section forms, dropdowns, and IBAN inputs, always pausing for your final click.',
+    image: '/opal/v4/v4_04_ledger_receipt.jpg',
+    desc: 'Reads real PDF receipts side-by-side, fills every field with 0.0 px accuracy, and stops safely at the human review gate before final submission.',
   },
   {
-    id: 'app-travel-checkin',
-    category: 'Auto-Fill & Forms',
-    title: 'Passenger Check-In, Rail Cards & Calendar Sync',
-    apps: 'Browser Portals · Windows Calendar · Mail',
-    modeBadge: 'Zero Payment Risk',
-    timeSaved: '12 min / booking',
-    image: '/opal/unique/wf_20_travel_booking.jpg',
-    desc: 'Fills repetitive passenger details, loyalty cards, and billing addresses from your local vault and drops the .ics schedule into your calendar.',
+    id: 'app-live-spotlight',
+    category: 'Live Spotlight',
+    title: 'Live Screen Highlighting & Interactive Software Guide',
+    apps: 'Microsoft Excel · Photoshop · Blender · Any Web App',
+    spokenPrompt: 'Show me on screen where to click and highlight the exact button.',
+    promptAudio: '/audio/prompt_coach.mp3',
+    modeBadge: 'highlight_on_screen',
+    timeSaved: '3× faster learning',
+    image: '/opal/v4/v4_10_excel_live.jpg',
+    desc: 'Native monochrome Spotlight Overlay highlights the exact UI control over any app in < 2 ms without stealing focus — or say “do it for me” to execute automatically.',
   },
   {
-    id: 'app-excel-pivot',
-    category: 'Time-Savers',
-    title: 'Instant Spreadsheet Cleaning & Pivot Table Builder',
-    apps: 'Excel · LibreOffice Calc · Google Sheets',
-    modeBadge: 'Formula & Chart',
-    timeSaved: '25 min / sheet',
-    image: '/opal/unique/wf_19_excel_pivot.jpg',
-    desc: 'Turns raw 1,400-row CSV exports into grouped Pivot Tables with net-margin formulas — whether you know Excel syntax or not.',
-  },
-  {
-    id: 'app-agent-qa',
+    id: 'app-explorer-sort',
     category: 'Hands for Agents',
-    title: 'Autonomous Win32 GUI Testing for Coding Agents',
-    apps: 'Claude Code · OpenAI Codex · Antigravity · Cursor',
-    modeBadge: 'deskdive mcp ($0)',
+    title: 'Local File Explorer Sorting & Invoice Organization',
+    apps: 'Windows 11 File Explorer · Local SSD',
+    spokenPrompt: 'Clean up my messy Downloads folder and move every invoice PDF into Finance.',
+    promptAudio: '/audio/prompt_explorer.mp3',
+    modeBadge: '0 Cloud Uploads',
+    timeSaved: '20 min / cleanup',
+    image: '/opal/v4/v4_05_explorer_sort.jpg',
+    desc: 'Organizes scattered banners, receipts, and quarterly Excel budgets right inside File Explorer with Opal’s compact Obsidian Cursor showing every move.',
+  },
+  {
+    id: 'app-virtual-screen',
+    category: 'Virtual Screen',
+    title: 'Isolated 1920×1080 Virtual Screen & Expanded Command HUD',
+    apps: 'Win32 CreateDesktopW · Spotify SMTC · Peek Live · Bring Here',
+    spokenPrompt: 'Move this background task to your Virtual Screen so I can keep working.',
+    promptAudio: '/audio/prompt_vscreen.mp3',
+    modeBadge: '0 Cursor Steal',
+    timeSaved: 'Parallel multitasking',
+    image: '/opal/v4/v4_06_excel_chart.jpg',
+    desc: 'Run long workflows in the background while your mouse and screen stay 100% yours. Peek Live or click Bring Here right from the Dynamic Island.',
+  },
+  {
+    id: 'app-agent-hands',
+    category: 'Hands for Agents',
+    title: 'Physical Windows 11 Hands for Claude Code, Codex & Antigravity',
+    apps: 'Claude Code · OpenAI Codex · Antigravity · Cursor (Local MCP)',
+    spokenPrompt: 'Delegate headlessly to local coding agents with zero extra terminal windows.',
+    promptAudio: '/audio/setup_04.mp3',
+    modeBadge: 'deskdive mcp · $0',
     timeSaved: 'Full E2E visual loop',
-    image: '/opal/unique/wf_14_agent_arms.jpg',
-    desc: 'Your coding agent compiles a desktop build, observes the real HWND, clicks through checkout flows, and verifies visual state before committing.',
+    image: '/opal/v4/v4_07_expanded_hud.jpg',
+    desc: 'Local Rust deskdive mcp exposes 7 scene-fenced Win32 tools over stdio so terminal coding agents can see, click, batch-execute, and verify real Windows apps.',
   },
   {
-    id: 'app-legacy-erp',
-    category: 'Hands for Agents',
-    title: 'Legacy Enterprise ERP & Warehouse Entry Without APIs',
-    apps: 'Classic Win32 ERP · SAP GUI · Local Accounting',
-    modeBadge: 'No API Required',
-    timeSaved: '38 min / morning',
-    image: '/opal/unique/wf_15_legacy_erp.jpg',
-    desc: 'Reads incoming PDF supplier manifests and enters SKUs, quantities, and batch totals directly into 15-year-old desktop grids with 0.0 px accuracy.',
+    id: 'app-native-security',
+    category: '$0 & Security',
+    title: 'Pure Rust + .NET 10 Native Performance (x64 · ARM64 · x86)',
+    apps: '23.9 MB Working Set · Windows DPAPI · NTFS User ACLs',
+    spokenPrompt: 'Download native Opal for Windows x64, ARM64, or x86 in 24 megabytes of RAM.',
+    promptAudio: '/audio/setup_01.mp3',
+    modeBadge: 'MIT / Apache-2.0',
+    timeSaved: '91% less RAM than Electron',
+    image: '/opal/v4/v4_11_native_private.jpg',
+    desc: 'Zero Electron runtime, zero background telemetry, zero open ports, DPAPI-encrypted secrets, and full multi-architecture compatibility across every Windows PC.',
   },
+];
+
+export const OPAL_FILMS: OpalFilmItem[] = [
   {
-    id: 'app-vision-rename',
-    category: 'Time-Savers',
-    title: 'Content-Aware Photo & Lecture Scan Renaming',
-    apps: 'Windows Explorer · Obsidian · Anki',
-    modeBadge: 'Local Vision',
-    timeSaved: '50 min / semester',
-    image: '/opal/unique/wf_16_batch_rename.jpg',
-    desc: 'Renames hundreds of DSC_9481.jpg and Scan_004.pdf files based on what is actually inside each image, plus builds clean Q&A flashcards.',
-  },
-  {
-    id: 'app-morning-routine',
-    category: 'Time-Savers',
-    title: 'Isolated 1920×1080 Virtual Screen & Background Sweeps',
-    apps: 'Opal Virtual Screen · Win32 CreateDesktop · Playwright',
-    modeBadge: 'Zero Cursor Steal',
-    timeSaved: '42 min / day',
-    image: '/opal/unique/wf_17_morning_routine.jpg',
-    desc: 'Toggle Virtual Screen in the Dynamic Island so Opal and coding agents run background tasks at 10x speed (desktop_batch) while your mouse & monitors stay 100% free.',
-  },
-  {
-    id: 'app-offline-vault',
-    category: '$0 & Comfort',
-    title: '100% Air-Gapped Local Ollama Execution ($0.00/mo)',
-    apps: 'Ollama Qwen3-VL · Local Whisper',
-    modeBadge: 'Zero Cloud Bytes',
-    timeSaved: '$240/yr saved',
-    image: '/opal/unique/wf_22_privacy_ollama.jpg',
-    desc: 'Keep sensitive medical, legal, school, and financial documents 100% offline on your own GPU with zero recurring subscription fees.',
-  },
-  {
-    id: 'app-verified-ps1',
-    category: '$0 & Comfort',
-    title: 'SHA-256 Verified 1-Line Windows Setup & Mixed-DPI Precision',
-    apps: 'Windows 11 PowerShell · Dual-Monitor 100%+200%',
-    modeBadge: '0.0 px · Verified',
-    timeSaved: '5-second install',
-    image: '/opal/unique/wf_24_verified_install.jpg',
-    desc: 'Install cleanly via irm https://opalbridge.ch/install.ps1 | iex with cryptographic SHA-256 verification and PerMonitorV2 dual-screen accuracy.',
+    num: '01',
+    id: 'official-v4-film',
+    title: 'Opal Official Launch Film (16:9 · 1080p · Charon + Lyria)',
+    shortLabel: 'Official Launch Film',
+    audience: 'Whisper Flow',
+    metric: '53s · Real Win11',
+    timeSaved: 'Full Walkthrough',
+    file: '/opal/v4/opal_official_film.mp4',
+    poster: '/opal/v4/v4_02_flow_studio.jpg',
+    spokenPrompt: 'Real Liquid Glass, free local Whisper Flow, real Windows 11 apps, and coding agent hands.',
+    promptAudio: '/audio/prompt_whisper.mp3',
+    summary:
+      'Every feature shown 1:1 on real Windows 11: Opal Flow Studio (free Wispr Flow alternative), Chrome Gmail dictation, Ledger Finance receipt auto-fill, File Explorer drag, Excel Q4 chart, and Claude Code / Codex / Antigravity integration.',
+    whyNonObvious:
+      'Captured directly from shipping Opal WPF visuals & real Windows apps — zero mockups, zero subscription paywalls.',
   },
 ];
