@@ -746,7 +746,7 @@
                                                   Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
                                                   StrokeThickness="1.35" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
                                                   Width="12" Height="9.5" Stretch="Uniform" Margin="0,0,5,0" VerticalAlignment="Center"/>
-                                            <TextBlock x:Name="LiveCameraStreamLabel" Text="Kamera" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                            <TextBlock x:Name="LiveCameraStreamLabel" Text="Camera" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center"/>
                                         </StackPanel>
                                     </Button>
                                 </Grid>

@@ -615,6 +615,8 @@ public partial class MainWindow : Window
         RecomputeTargets();
     }
 
+    public FlowDictationService Flow => _flow;
+
     public void ToggleFlowDictation()
     {
         if (_showcaseMode) return;
@@ -1588,7 +1590,7 @@ public partial class MainWindow : Window
             BtnLiveCameraStream.BorderBrush = liveCam ? Freeze(Color.FromArgb(140, 255, 69, 58)) : Freeze(Color.FromArgb(46, 255, 255, 255));
             BtnLiveCameraStream.Foreground = liveCam ? BrushPureWhite : BrushMutedLight;
             LiveCameraStreamDot.Visibility = liveCam ? Visibility.Visible : Visibility.Collapsed;
-            LiveCameraStreamLabel.Text = liveCam ? "Kamera Live" : "Kamera";
+            LiveCameraStreamLabel.Text = liveCam ? "Camera Live" : "Camera";
         }
 
         if (LiveCameraPreviewBorder is not null)
@@ -2077,7 +2079,7 @@ public partial class MainWindow : Window
         win.SplitBackdropImage.Source = glassBackdrop;
         win._media = idleOnly
             ? MediaMonitor.Empty
-            : new MediaSnapshot(true, true, "Starboy", "The Weeknd · Daft Punk", "Spotify", art, Color.FromRgb(120, 210, 255), TimeSpan.FromSeconds(84), TimeSpan.FromSeconds(230), true, true);
+            : new MediaSnapshot(true, true, "Midnight City", "M83 · Hurry Up, We're Dreaming", "Spotify", art, Color.FromRgb(120, 210, 255), TimeSpan.FromSeconds(84), TimeSpan.FromSeconds(243), true, true);
         win._ag = idleOnly
             ? AntigravityMonitor.Empty
             : new AntigravitySnapshot(AntigravityPhase.Working, "Liquid Glass Shader · 60 FPS", 3, 5,
@@ -2130,19 +2132,21 @@ public partial class MainWindow : Window
 
     private static BitmapSource CreateRichEditorialArtwork()
     {
+        // Razor-sharp studio vinyl + architectural prism artwork (ZERO blurry gradient blob!)
         var dv = new DrawingVisual();
         using (var dc = dv.RenderOpen())
         {
-            var bg = new LinearGradientBrush(Color.FromRgb(18, 22, 48), Color.FromRgb(178, 38, 66), new Point(0, 0), new Point(1, 1));
-            dc.DrawRectangle(bg, null, new Rect(0, 0, 160, 160));
-            var orb = new RadialGradientBrush(Color.FromArgb(230, 118, 224, 255), Color.FromArgb(0, 118, 224, 255));
-            dc.DrawEllipse(orb, null, new Point(116, 42), 72, 72);
-            var warm = new RadialGradientBrush(Color.FromArgb(220, 255, 174, 118), Color.FromArgb(0, 255, 174, 118));
-            dc.DrawEllipse(warm, null, new Point(38, 122), 68, 68);
-            var prism = new LinearGradientBrush(Color.FromArgb(140, 255, 255, 255), Color.FromArgb(0, 255, 255, 255), new Point(0, 0), new Point(1, 1));
-            dc.DrawRectangle(prism, null, new Rect(0, 0, 160, 74));
+            dc.DrawRectangle(new SolidColorBrush(Color.FromRgb(10, 12, 18)), null, new Rect(0, 0, 192, 192));
+            var discFill = new LinearGradientBrush(Color.FromRgb(26, 32, 48), Color.FromRgb(12, 15, 24), new Point(0, 0), new Point(1, 1));
+            dc.DrawEllipse(discFill, new System.Windows.Media.Pen(new SolidColorBrush(Color.FromArgb(180, 186, 230, 253)), 2.0), new Point(96, 96), 72, 72);
+            var groovePen = new System.Windows.Media.Pen(new SolidColorBrush(Color.FromArgb(48, 255, 255, 255)), 1.0);
+            foreach (double r in new[] { 60.0, 50.0, 40.0 })
+                dc.DrawEllipse(null, groovePen, new Point(96, 96), r, r);
+            var labelFill = new LinearGradientBrush(Color.FromRgb(56, 189, 248), Color.FromRgb(37, 99, 235), new Point(0, 0), new Point(1, 1));
+            dc.DrawEllipse(labelFill, new System.Windows.Media.Pen(new SolidColorBrush(Color.FromArgb(200, 255, 255, 255)), 1.5), new Point(96, 96), 24, 24);
+            dc.DrawEllipse(new SolidColorBrush(Color.FromRgb(10, 12, 18)), null, new Point(96, 96), 7, 7);
         }
-        var rtb = new RenderTargetBitmap(160, 160, 96, 96, PixelFormats.Pbgra32);
+        var rtb = new RenderTargetBitmap(192, 192, 96, 96, PixelFormats.Pbgra32);
         rtb.Render(dv);
         rtb.Freeze();
         return rtb;

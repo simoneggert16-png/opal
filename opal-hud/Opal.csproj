@@ -30,5 +30,6 @@
     <Content Include="Assets\opal_logo.jpg" CopyToOutputDirectory="PreserveNewest" Condition="Exists('Assets\opal_logo.jpg')" />
     <Content Include="Assets\opal_orb.png" CopyToOutputDirectory="PreserveNewest" Condition="Exists('Assets\opal_orb.png')" />
     <Content Include="Assets\opal.ico" CopyToOutputDirectory="PreserveNewest" Condition="Exists('Assets\opal.ico')" />
+    <Content Include="local_stt_worker.py" CopyToOutputDirectory="PreserveNewest" Condition="Exists('local_stt_worker.py')" />
   </ItemGroup>
 </Project>

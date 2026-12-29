@@ -201,6 +201,72 @@ public partial class App : System.Windows.Application
         flowItem.Click += (_, _) => Dispatcher.Invoke(() => _mainWindow?.ToggleFlowDictation());
         menu.Items.Add(flowItem);
 
+        // Full Local Whisper + Cloud Flow Settings Submenu
+        var flowMenu = new Forms.ToolStripMenuItem("Flow Dictation Engine & Local Whisper");
+        var flowSvc = _mainWindow?.Flow;
+        var curSettings = flowSvc?.Settings ?? FlowDictationService.LoadSettings();
+
+        var engEntries = new (string label, string key)[]
+        {
+            ("Auto (Cloud + Local Whisper Fallback)", "Auto"),
+            ("Local Whisper (100% Offline · $0 · Private)", "LocalWhisper"),
+            ("Gemini Transcribe 1 (Smart Cleanup)", "Gemini"),
+            ("Groq Whisper v3 Turbo + Llama 70B", "Groq")
+        };
+        var engItems = new List<(Forms.ToolStripMenuItem mi, string key)>();
+        foreach (var (label, key) in engEntries)
+        {
+            var mi = new Forms.ToolStripMenuItem(label) { Checked = string.Equals(curSettings.Provider, key, StringComparison.OrdinalIgnoreCase) };
+            mi.Click += (_, _) => Dispatcher.Invoke(() =>
+            {
+                _mainWindow?.Flow.UpdateSettings(s => s.Provider = key);
+                foreach (var (o, ok) in engItems) o.Checked = string.Equals(ok, key, StringComparison.OrdinalIgnoreCase);
+            });
+            engItems.Add((mi, key));
+            flowMenu.DropDownItems.Add(mi);
+        }
+
+        flowMenu.DropDownItems.Add(new Forms.ToolStripSeparator());
+        var modelSub = new Forms.ToolStripMenuItem("Local Whisper Model (faster-whisper)");
+        var modelItems = new List<(Forms.ToolStripMenuItem mi, string m)>();
+        foreach (var (lbl, mdl) in new[] { ("base (Fastest)", "base"), ("small (Balanced · Default)", "small"), ("medium (High Accuracy)", "medium"), ("large-v3-turbo (Max)", "large-v3-turbo") })
+        {
+            var mi = new Forms.ToolStripMenuItem(lbl) { Checked = string.Equals(curSettings.LocalWhisperModel, mdl, StringComparison.OrdinalIgnoreCase) };
+            mi.Click += (_, _) => Dispatcher.Invoke(() =>
+            {
+                _mainWindow?.Flow.UpdateSettings(s => s.LocalWhisperModel = mdl);
+                foreach (var (o, om) in modelItems) o.Checked = string.Equals(om, mdl, StringComparison.OrdinalIgnoreCase);
+            });
+            modelItems.Add((mi, mdl));
+            modelSub.DropDownItems.Add(mi);
+        }
+        flowMenu.DropDownItems.Add(modelSub);
+
+        var smartCleanMi = new Forms.ToolStripMenuItem("Smart Cleanup (Filler Words & Self-Corrections)") { Checked = curSettings.SmartAiCleanup, CheckOnClick = true };
+        smartCleanMi.CheckedChanged += (_, _) => Dispatcher.Invoke(() => _mainWindow?.Flow.UpdateSettings(s => s.SmartAiCleanup = smartCleanMi.Checked));
+        flowMenu.DropDownItems.Add(smartCleanMi);
+
+        var toneMi = new Forms.ToolStripMenuItem("App Context-Aware Tone (Chat / Docs / Code)") { Checked = curSettings.ContextAwareTone, CheckOnClick = true };
+        toneMi.CheckedChanged += (_, _) => Dispatcher.Invoke(() => _mainWindow?.Flow.UpdateSettings(s => s.ContextAwareTone = toneMi.Checked));
+        flowMenu.DropDownItems.Add(toneMi);
+
+        var swissMi = new Forms.ToolStripMenuItem("Swiss Orthography (ss instead of ß)") { Checked = curSettings.SwissOrthographySs, CheckOnClick = true };
+        swissMi.CheckedChanged += (_, _) => Dispatcher.Invoke(() => _mainWindow?.Flow.UpdateSettings(s => s.SwissOrthographySs = swissMi.Checked));
+        flowMenu.DropDownItems.Add(swissMi);
+
+        var openVocabMi = new Forms.ToolStripMenuItem("Edit Custom Vocabulary & Keys (flow_settings.json)...");
+        openVocabMi.Click += (_, _) =>
+        {
+            try
+            {
+                FlowDictationService.SaveSettings(_mainWindow?.Flow.Settings ?? FlowDictationService.LoadSettings());
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("notepad.exe", $"\"{FlowDictationService.SettingsPath}\"") { UseShellExecute = true });
+            }
+            catch { }
+        };
+        flowMenu.DropDownItems.Add(openVocabMi);
+        menu.Items.Add(flowMenu);
+
         var setupItem = new Forms.ToolStripMenuItem("Opal Setup & Preferences...");
         setupItem.Click += (_, _) => Dispatcher.Invoke(ShowSetupWizard);
         menu.Items.Add(setupItem);
