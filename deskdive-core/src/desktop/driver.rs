@@ -140,20 +140,16 @@ fn select_active_monitor_bounds(
             let cy = wb.y.saturating_add((wb.height / 2) as i32);
             monitors.iter().find(|m| m.bounds.contains(cx, cy))
         });
-    if is_terminal {
-        if let Some(pm) = pointer_monitor
-            && window_monitor.is_none_or(|wm| wm.id != pm.id)
-        {
-            return Some(pm.bounds);
-        }
+    // Always prioritize the monitor where the user's physical mouse pointer currently lives:
+    // on dual-monitor setups, users look at and hover over Monitor B (e.g. Chrome on ultrawide)
+    // and press their mouse side button without clicking to focus Chrome first.
+    if let Some(pm) = pointer_monitor {
+        return Some(pm.bounds);
     }
     if let Some(wm) = window_monitor
         && !is_terminal
     {
         return Some(wm.bounds);
-    }
-    if let Some(pm) = pointer_monitor {
-        return Some(pm.bounds);
     }
     monitors
         .iter()

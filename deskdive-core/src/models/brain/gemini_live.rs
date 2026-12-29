@@ -1803,8 +1803,9 @@ impl Session {
         {
             let mut responses = Vec::new();
             let (bx, by, bw, bh) = self
-                .last_observation
+                .latest
                 .as_ref()
+                .or(self.last_observation.as_ref())
                 .map(|(o, _)| (o.bounds.x, o.bounds.y, o.bounds.width as f64, o.bounds.height as f64))
                 .unwrap_or((0, 0, 1920.0, 1080.0));
             for c in calls {

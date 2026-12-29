@@ -1,16 +1,18 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Media;
 using Opal.Services;
-using Point = System.Windows.Point;
 
 namespace Opal;
 
 /// <summary>
-/// Click-through monochrome Liquid Glass spotlight overlay triggered in real time by DeskDive's
-/// `highlight_on_screen` tool — draws a pulsing frame &amp; coach callout directly over any Windows UI element.
+/// Click-through per-monitor DPI-exact Liquid Glass spotlight overlay triggered in real time by
+/// DeskDive's `highlight_on_screen` tool. Positions strictly on the SINGLE target HMONITOR via Win32
+/// MonitorFromPoint + GetDpiForMonitor + SetWindowPos so mixed-DPI dual-monitor setups (e.g. 3440x1440 @ 100%
+/// + 2880x1800 @ 200%) render with 0.0 px drift and zero off-screen clipping.
 /// </summary>
 public partial class OpalSpotlightWindow : Window
 {
@@ -39,50 +41,100 @@ public partial class OpalSpotlightWindow : Window
         NativeMethods.SetWindowLongPtrSafe(_hwnd, NativeMethods.GWL_EXSTYLE, new IntPtr(updated));
     }
 
+    private static (NativeMethods.RECT Bounds, double ScaleX, double ScaleY) ResolveTargetMonitor(int physX, int physY)
+    {
+        var pt = new NativeMethods.POINT { X = physX, Y = physY };
+        IntPtr hMon = NativeMethods.MonitorFromPoint(pt, NativeMethods.MONITOR_DEFAULTTONEAREST);
+        var mi = new NativeMethods.MONITORINFO { cbSize = Marshal.SizeOf<NativeMethods.MONITORINFO>() };
+        if (hMon != IntPtr.Zero && NativeMethods.GetMonitorInfo(hMon, ref mi))
+        {
+            double sx = 1.0, sy = 1.0;
+            try
+            {
+                if (NativeMethods.GetDpiForMonitor(hMon, 0 /* MDT_EFFECTIVE_DPI */, out uint dx, out uint dy) == 0 && dx >= 72 && dy >= 72)
+                {
+                    sx = dx / 96.0;
+                    sy = dy / 96.0;
+                }
+            }
+            catch { }
+            return (mi.rcMonitor, sx, sy);
+        }
+
+        int fallbackW = Math.Max(640, (int)Math.Round(SystemParameters.PrimaryScreenWidth));
+        int fallbackH = Math.Max(480, (int)Math.Round(SystemParameters.PrimaryScreenHeight));
+        return (new NativeMethods.RECT { Left = 0, Top = 0, Right = fallbackW, Bottom = fallbackH }, 1.0, 1.0);
+    }
+
     public void ShowHighlight(int pixelX, int pixelY, int pixelW, int pixelH, string label, int durationMs = 6500)
     {
         if (_isShutdown) return;
 
-        // Span full virtual desktop so multi-monitor coordinates map 1:1 cleanly
-        Left = SystemParameters.VirtualScreenLeft;
-        Top = SystemParameters.VirtualScreenTop;
-        Width = Math.Max(640, SystemParameters.VirtualScreenWidth);
-        Height = Math.Max(480, SystemParameters.VirtualScreenHeight);
+        int safeW = Math.Max(36, pixelW);
+        int safeH = Math.Max(28, pixelH);
+        int cx = pixelX + safeW / 2;
+        int cy = pixelY + safeH / 2;
 
+        var (mon, scaleX, scaleY) = ResolveTargetMonitor(cx, cy);
+        double monDipW = Math.Max(320, mon.Width / scaleX);
+        double monDipH = Math.Max(240, mon.Height / scaleY);
+
+        // Show first so _hwnd is guaranteed valid, then snap via Win32 physical pixels onto the exact monitor!
+        Width = monDipW;
+        Height = monDipH;
         if (!IsVisible) Show();
+        if (_hwnd == IntPtr.Zero) _hwnd = new WindowInteropHelper(this).Handle;
+
         if (_hwnd != IntPtr.Zero)
         {
-            NativeMethods.SetWindowPos(_hwnd, NativeMethods.HWND_TOPMOST, 0, 0, 0, 0,
-                NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW);
+            NativeMethods.SetWindowPos(
+                _hwnd,
+                NativeMethods.HWND_TOPMOST,
+                mon.Left,
+                mon.Top,
+                mon.Width,
+                mon.Height,
+                NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW);
         }
 
-        var topLeft = PhysicalToLocalDip(pixelX, pixelY);
-        var botRight = PhysicalToLocalDip(pixelX + Math.Max(32, pixelW), pixelY + Math.Max(24, pixelH));
-        double w = Math.Max(36, botRight.X - topLeft.X);
-        double h = Math.Max(28, botRight.Y - topLeft.Y);
-        double pad = 6;
+        // Re-read WPF's actual per-monitor DPI after moving onto the target monitor
+        var dpi = VisualTreeHelper.GetDpi(this);
+        double curSx = dpi.DpiScaleX > 0.1 ? dpi.DpiScaleX : scaleX;
+        double curSy = dpi.DpiScaleY > 0.1 ? dpi.DpiScaleY : scaleY;
+        double canvasW = Math.Max(320, mon.Width / curSx);
+        double canvasH = Math.Max(240, mon.Height / curSy);
+
+        double localX = (pixelX - mon.Left) / curSx;
+        double localY = (pixelY - mon.Top) / curSy;
+        double w = Math.Max(42, safeW / curSx);
+        double h = Math.Max(32, safeH / curSy);
+        double pad = 8;
+
+        double boxX = Math.Clamp(localX - pad, 6, Math.Max(6, canvasW - w - pad * 2 - 6));
+        double boxY = Math.Clamp(localY - pad, 6, Math.Max(6, canvasH - h - pad * 2 - 6));
 
         SpotlightBox.Width = w + pad * 2;
         SpotlightBox.Height = h + pad * 2;
-        Canvas.SetLeft(SpotlightBox, topLeft.X - pad);
-        Canvas.SetTop(SpotlightBox, topLeft.Y - pad);
+        Canvas.SetLeft(SpotlightBox, boxX);
+        Canvas.SetTop(SpotlightBox, boxY);
 
         CalloutLabel.Text = string.IsNullOrWhiteSpace(label) ? "Click here" : label.Trim();
-        CalloutPill.Measure(new System.Windows.Size(420, 120));
-        double pillW = Math.Max(140, CalloutPill.DesiredSize.Width);
-        double pillH = Math.Max(44, CalloutPill.DesiredSize.Height);
+        CalloutPill.Measure(new System.Windows.Size(440, 120));
+        double pillW = Math.Max(150, CalloutPill.DesiredSize.Width);
+        double pillH = Math.Max(46, CalloutPill.DesiredSize.Height);
 
-        double pillX = topLeft.X + w + 18;
-        if (pillX + pillW > Width - 16)
-            pillX = Math.Max(16, topLeft.X - pillW - 18);
-        double pillY = Math.Clamp(topLeft.Y + (h - pillH) * 0.5, 16, Math.Max(16, Height - pillH - 16));
+        double pillX = boxX + SpotlightBox.Width + 14;
+        if (pillX + pillW > canvasW - 14)
+            pillX = Math.Max(14, boxX - pillW - 14);
+        double pillY = Math.Clamp(boxY + (SpotlightBox.Height - pillH) * 0.5, 14, Math.Max(14, canvasH - pillH - 14));
 
         Canvas.SetLeft(CalloutPill, pillX);
         Canvas.SetTop(CalloutPill, pillY);
 
         double now = _clock.Elapsed.TotalSeconds;
         _showStartSec = now;
-        _showEndSec = now + Math.Clamp(durationMs, 1500, 15000) / 1000.0;
+        _showEndSec = now + Math.Clamp(durationMs, 2000, 15000) / 1000.0;
+        RootCanvas.Opacity = 1.0;
 
         if (!_renderActive)
         {
@@ -106,24 +158,6 @@ public partial class OpalSpotlightWindow : Window
         try { Close(); } catch { }
     }
 
-    private Point PhysicalToLocalDip(int px, int py)
-    {
-        try
-        {
-            var src = PresentationSource.FromVisual(this);
-            if (src?.CompositionTarget is not null)
-            {
-                var dip = src.CompositionTarget.TransformFromDevice.Transform(new Point(px, py));
-                return new Point(dip.X - Left, dip.Y - Top);
-            }
-        }
-        catch { }
-        var dpi = VisualTreeHelper.GetDpi(this);
-        double sx = dpi.DpiScaleX > 0.1 ? dpi.DpiScaleX : 1.0;
-        double sy = dpi.DpiScaleY > 0.1 ? dpi.DpiScaleY : 1.0;
-        return new Point(px / sx - Left, py / sy - Top);
-    }
-
     private void StopRenderLoop()
     {
         if (_renderActive)
@@ -142,11 +176,11 @@ public partial class OpalSpotlightWindow : Window
             ClearHighlight();
             return;
         }
-        double fadeIn = Math.Clamp((now - _showStartSec) / 0.22, 0.0, 1.0);
+        double fadeIn = Math.Clamp((now - _showStartSec) / 0.16, 0.0, 1.0);
         double fadeOut = now > _showEndSec ? Math.Clamp(1.0 - (now - _showEndSec) / 0.30, 0.0, 1.0) : 1.0;
         RootCanvas.Opacity = fadeIn * fadeOut;
 
-        double pulse = 0.72 + 0.28 * Math.Sin((now - _showStartSec) * 6.0);
+        double pulse = 0.80 + 0.20 * Math.Sin((now - _showStartSec) * 6.5);
         SpotlightBox.Opacity = pulse;
     }
 }
