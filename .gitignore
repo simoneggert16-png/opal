@@ -13,6 +13,9 @@ website-src/dist/
 # Secrets & local environment (NEVER commit credentials)
 .env
 *.env
+.env.*
+**/.env.*
+**/.vercel/
 env
 **/autonomy_mode.json
 **/session.jsonl
