@@ -42,6 +42,7 @@ public partial class MainWindow : Window
     private readonly VirtualScreenService _virtualScreen = new();
     private VirtualScreenWindow? _virtualScreenWin;
     private FlowSettingsWindow? _flowStudioWin;
+    private OpalCursorWindow? _cursorOverlay;
     private readonly LiquidBackdropSampler _backdropSampler = new();
     private MouseButtonHook? _mouseHook;
 
@@ -317,6 +318,14 @@ public partial class MainWindow : Window
         }
         else
         {
+            _cursorOverlay = new OpalCursorWindow();
+            _voice.CursorActionReceived += ev =>
+                Dispatcher.BeginInvoke(DispatcherPriority.Send, () => _cursorOverlay?.NotifyCursorAction(ev));
+            if (_cursorOverlay.Settings.Enabled &&
+                string.Equals(_cursorOverlay.Settings.Mode, "Always", StringComparison.OrdinalIgnoreCase))
+            {
+                _cursorOverlay.UpdateSettings(_ => { });
+            }
             StartBackgroundMediaLoop();
         }
 
@@ -621,6 +630,7 @@ public partial class MainWindow : Window
     }
 
     public FlowDictationService Flow => _flow;
+    public OpalCursorWindow? CursorOverlay => _cursorOverlay;
 
     public bool IsFlowVoiceEditEnabled => _flow.Settings.VoiceEditEnabled;
 
@@ -678,6 +688,8 @@ public partial class MainWindow : Window
         _flow.Dispose();
         _voice.Dispose();
         _flowStudioWin?.Close();
+        _cursorOverlay?.ShutdownCleanly();
+        _cursorOverlay = null;
         _virtualScreenWin?.Close();
         _virtualScreen.Dispose();
         _backdropSampler.Dispose();
@@ -966,6 +978,11 @@ public partial class MainWindow : Window
         {
             _lastMorphKey = morphKey;
             _sheenTriggerSec = _animClock.Elapsed.TotalSeconds;
+        }
+
+        if (!_previewMode && _cursorOverlay is not null)
+        {
+            _cursorOverlay.SetAgentExecuting(_voiceSnap.Phase == VoicePhase.Executing, _voiceSnap.StatusText);
         }
 
         CompactFlowView.Visibility = showFlowCompact ? Visibility.Visible : Visibility.Collapsed;
@@ -2165,6 +2182,151 @@ public partial class MainWindow : Window
             host.Children.Add(new System.Windows.Controls.Image { Source = sharpWallpaper, Width = 484, Height = 590, Stretch = Stretch.None, VerticalAlignment = VerticalAlignment.Top });
         }
 
+        var rootGrid = (Grid)win.Content;
+        var assembly = win.IslandAssembly;
+        rootGrid.Children.Remove(assembly);
+        assembly.Margin = new Thickness(0, 14, 0, 0);
+        host.Children.Add(assembly);
+
+        host.Measure(new Size(canvasW, canvasH));
+        host.Arrange(new Rect(0, 0, canvasW, canvasH));
+        host.UpdateLayout();
+
+        const double dpi = 192.0;
+        var rtb = new RenderTargetBitmap((int)(canvasW * dpi / 96.0), (int)(canvasH * dpi / 96.0), dpi, dpi, PixelFormats.Pbgra32);
+        rtb.Render(host);
+
+        var enc = new PngBitmapEncoder();
+        enc.Frames.Add(BitmapFrame.Create(rtb));
+        using var fs = File.Create(Path.Combine(outputDir, fileName));
+        enc.Save(fs);
+    }
+
+    // ==================== 1:1 TRANSPARENT RETINA FILM ASSETS EXPORTER ====================
+    // Renders the ACTUAL shipping Opal.exe WPF UI + OpalCursorWindow + FlowSettingsWindow on pure
+    // transparent alpha (NO desktop wallpaper bleed!) for 100% 1:1 product-accurate motion graphics.
+    public static void RenderFilmAssets(string outputDir)
+    {
+        Directory.CreateDirectory(outputDir);
+        var art = CreateRichEditorialArtwork();
+
+        // 1. Compact Idle Pill (exact default Minimal pill!)
+        RenderTransparentOpalState(outputDir, "opal_compact_idle.png",
+            MediaMonitor.Empty, AntigravityMonitor.Empty,
+            new VoiceSnapshot(false, VoicePhase.Stopped, "Opal ready", "", ""),
+            new FlowSnapshot(FlowPhase.Idle, "Flow ready", "", "", ""),
+            expanded: false);
+
+        // 2. Compact Flow Dictation — Listening (Local Whisper)
+        RenderTransparentOpalState(outputDir, "opal_compact_flow_listening.png",
+            MediaMonitor.Empty, AntigravityMonitor.Empty,
+            new VoiceSnapshot(false, VoicePhase.Stopped, "Opal ready", "", ""),
+            new FlowSnapshot(FlowPhase.Listening, "Flow · Local Whisper", "100% Offline", "", ""),
+            expanded: false);
+
+        // 3. Compact Flow Dictation — Pasted
+        RenderTransparentOpalState(outputDir, "opal_compact_flow_pasted.png",
+            MediaMonitor.Empty, AntigravityMonitor.Empty,
+            new VoiceSnapshot(false, VoicePhase.Stopped, "Opal ready", "", ""),
+            new FlowSnapshot(FlowPhase.Pasted, "Pasted · Local Whisper", "100% Offline", "", ""),
+            expanded: false);
+
+        // 4. Compact Voice Active — Filling form
+        RenderTransparentOpalState(outputDir, "opal_compact_voice_form.png",
+            MediaMonitor.Empty, AntigravityMonitor.Empty,
+            new VoiceSnapshot(true, VoicePhase.Executing, "Filling expense form", "DeskDive Rust Control", ""),
+            new FlowSnapshot(FlowPhase.Idle, "Flow ready", "", "", ""),
+            expanded: false);
+
+        // 5. Compact Voice Active — Organizing files
+        RenderTransparentOpalState(outputDir, "opal_compact_voice_files.png",
+            MediaMonitor.Empty, AntigravityMonitor.Empty,
+            new VoiceSnapshot(true, VoicePhase.Executing, "Organizing Downloads", "DeskDive Rust Control", ""),
+            new FlowSnapshot(FlowPhase.Idle, "Flow ready", "", "", ""),
+            expanded: false);
+
+        // 6. Compact Voice Active — Live App Guide
+        RenderTransparentOpalState(outputDir, "opal_compact_voice_guide.png",
+            MediaMonitor.Empty, AntigravityMonitor.Empty,
+            new VoiceSnapshot(true, VoicePhase.Speaking, "Live App Guide", "Gemini 4 Live", ""),
+            new FlowSnapshot(FlowPhase.Idle, "Flow ready", "", "", ""),
+            expanded: false);
+
+        // 7. Expanded Liquid Glass Control Deck (exact shipping HUD, sharp Midnight City vinyl, English Camera!)
+        RenderTransparentOpalState(outputDir, "opal_expanded_real.png",
+            new MediaSnapshot(true, true, "Midnight City", "M83 · Hurry Up, We're Dreaming", "Spotify", art,
+                Color.FromRgb(120, 210, 255), TimeSpan.FromSeconds(84), TimeSpan.FromSeconds(243), true, true),
+            new AntigravitySnapshot(AntigravityPhase.Working, "Liquid Glass Shader · 60 FPS", 3, 5,
+                new[] { new AntigravityStep("Optical Refraction", "done"), new AntigravityStep("Dual-Island Split", "in_progress") },
+                "Gemini 4 Live", DateTime.UtcNow),
+            new VoiceSnapshot(true, VoicePhase.Speaking, "\"Ask Claude & sync my vault notes\"",
+                "Antigravity → Gemini 4 Live", "Delegated headlessly to Antigravity & Claude Code — 0 terminal tabs opened."),
+            new FlowSnapshot(FlowPhase.Idle, "Flow ready", "", "", ""),
+            expanded: true);
+
+        // 8. Real shipping Opal Flow Studio window (FlowSettingsWindow — full shadow margin, zero clipping!)
+        try
+        {
+            using var dummyFlow = new FlowDictationService();
+            var studio = new FlowSettingsWindow(dummyFlow);
+            var root = (FrameworkElement)studio.Content;
+            root.Width = 720;
+            root.Height = 804;
+            var padHost = new Grid { Width = 768, Height = 852, Background = Brushes.Transparent };
+            studio.Content = null;
+            root.HorizontalAlignment = System.Windows.HorizontalAlignment.Center;
+            root.VerticalAlignment = System.Windows.VerticalAlignment.Center;
+            padHost.Children.Add(root);
+            padHost.Measure(new Size(768, 852));
+            padHost.Arrange(new Rect(0, 0, 768, 852));
+            padHost.UpdateLayout();
+            const double sdpi = 192.0;
+            var srtb = new RenderTargetBitmap((int)(768 * sdpi / 96.0), (int)(852 * sdpi / 96.0), sdpi, sdpi, PixelFormats.Pbgra32);
+            srtb.Render(padHost);
+            var senc = new PngBitmapEncoder();
+            senc.Frames.Add(BitmapFrame.Create(srtb));
+            using var sfs = File.Create(Path.Combine(outputDir, "opal_flow_studio_real.png"));
+            senc.Save(sfs);
+        }
+        catch { }
+
+        // 9. Exact Real Opal Signature Obsidian Cursor (4x Retina transparent vector!)
+        OpalCursorWindow.RenderCursorAsset(Path.Combine(outputDir, "opal_cursor_obsidian.png"), accent: "Ice", badgeText: null);
+        OpalCursorWindow.RenderCursorAsset(Path.Combine(outputDir, "opal_cursor_obsidian_clicking.png"), accent: "Ice", badgeText: "Opal · Clicking");
+        OpalCursorWindow.RenderCursorAsset(Path.Combine(outputDir, "opal_cursor_obsidian_working.png"), accent: "Ice", badgeText: "Opal");
+    }
+
+    private static void RenderTransparentOpalState(
+        string outputDir, string fileName,
+        MediaSnapshot media, AntigravitySnapshot ag, VoiceSnapshot voice, FlowSnapshot flow,
+        bool expanded)
+    {
+        var win = new MainWindow(false) { _previewMode = true };
+        win.MainBackdropImage.Source = null;
+        win.SplitBackdropImage.Source = null;
+        win._media = media;
+        win._ag = ag;
+        win._voiceSnap = voice;
+        win._flowSnap = flow;
+        win._isExpanded = expanded;
+        win.UpdateClockTexts();
+        win.ApplyStateToUi();
+        win.RecomputeTargets();
+
+        win._widthSpring.Snap(win._widthSpring.Target);
+        win._heightSpring.Snap(win._heightSpring.Target);
+        win._radiusSpring.Snap(win._radiusSpring.Target);
+        win._slideYSpring.Snap(0);
+        win._opacitySpring.Snap(1);
+        win._splitSpring.Snap(0);
+        win._expandBlendSpring.Snap(expanded ? 1.0 : 0.0);
+        win.StepVisualFrame(0.016, 1.4);
+
+        double canvasW = 484;
+        double canvasH = expanded ? Math.Ceiling(win._heightSpring.Target + 64.0) : 92.0;
+
+        // Pure transparent host — ZERO desktop wallpaper rectangle outside the rounded obsidian capsule!
+        var host = new Grid { Width = canvasW, Height = canvasH, Background = Brushes.Transparent };
         var rootGrid = (Grid)win.Content;
         var assembly = win.IslandAssembly;
         rootGrid.Children.Remove(assembly);

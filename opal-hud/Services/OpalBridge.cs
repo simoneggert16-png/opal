@@ -14,6 +14,13 @@ public sealed record VoiceSnapshot(
     string DetailText,
     string LastReplyText);
 
+public sealed record OpalCursorActionEvent(
+    string Kind,
+    int? PixelX,
+    int? PixelY,
+    string Label,
+    DateTime UtcTime);
+
 /// <summary>
 /// Connects Opal's Liquid Glass HUD to the native Rust DeskDive engine (created by @lymvista).
 /// Runs with DESKDIVE_NO_OVERLAY=1 and safe non-tree-killing teardown so user apps never close.
@@ -42,6 +49,19 @@ public sealed class OpalBridge : IDisposable
     public bool IsLiveScreenEnabled { get { lock (_gate) { return _liveScreenEnabled; } } }
     public bool IsLiveCameraEnabled { get { lock (_gate) { return _liveCameraEnabled; } } }
     public bool IsMuted { get { lock (_gate) { return _isMuted; } } }
+    public event Action<OpalCursorActionEvent>? CursorActionReceived;
+
+    private void RaiseCursorAction(string kind, int? px, int? py, string label)
+    {
+        var handler = CursorActionReceived;
+        if (handler is null) return;
+        var ev = new OpalCursorActionEvent(kind, px, py, label, DateTime.UtcNow);
+        _ = Task.Run(() => { try { handler(ev); } catch { } });
+    }
+
+    private static int? GetInt(JsonElement obj, string prop) =>
+        obj.ValueKind == JsonValueKind.Object && obj.TryGetProperty(prop, out var el) && el.TryGetInt32(out int v)
+            ? v : null;
 
     public OpalBridge()
     {
@@ -542,6 +562,25 @@ public sealed class OpalBridge : IDisposable
                             _statusText = "Speaking"; _detailText = $"{doneAgent} → Gemini 4 Live";
                             if (!string.IsNullOrWhiteSpace(reply)) _lastReplyText = reply;
                             break;
+                        case "desktop_click":
+                            {
+                                int? px = GetInt(payload, "pixel_x") ?? GetInt(payload, "x");
+                                int? py = GetInt(payload, "pixel_y") ?? GetInt(payload, "y");
+                                int cnt = GetInt(payload, "count") ?? 1;
+                                string btn = GetStr(payload, "button");
+                                string lbl = string.Equals(btn, "Right", StringComparison.OrdinalIgnoreCase)
+                                    ? "Right Click"
+                                    : (cnt > 1 ? "Double Click" : "Clicking");
+                                RaiseCursorAction("click", px, py, lbl);
+                            }
+                            break;
+                        case "grounder_locate":
+                            {
+                                int? px = GetInt(payload, "pixel_x") ?? GetInt(payload, "x");
+                                int? py = GetInt(payload, "pixel_y") ?? GetInt(payload, "y");
+                                RaiseCursorAction("locate", px, py, "Targeting");
+                            }
+                            break;
                         case "skydive_quick_action_start":
                             string qaKind = GetStr(payload, "kind");
                             _phase = VoicePhase.Executing;
@@ -557,25 +596,30 @@ public sealed class OpalBridge : IDisposable
                                 _ => "Quick Action"
                             };
                             _detailText = "Instant Rust · < 50 ms";
+                            RaiseCursorAction(qaKind == "click" ? "click" : "action", GetInt(payload, "pixel_x"), GetInt(payload, "pixel_y"), _statusText);
                             break;
                         case "skydive_quick_action_complete":
                         case "skydive_instant_action":
                             _phase = VoicePhase.Speaking; _lastSpeakUtc = DateTime.UtcNow;
                             _statusText = "Done";
                             _detailText = "Instant · Gemini 4 Live";
+                            RaiseCursorAction("idle", null, null, "");
                             break;
                         case "skydive_task_start":
                             string goal = GetStr(payload, "goal");
                             _phase = VoicePhase.Executing;
                             _statusText = string.IsNullOrWhiteSpace(goal) ? "Working on it" : Truncate(goal, 32);
                             _detailText = "DeskDive Rust Control";
+                            RaiseCursorAction("active", null, null, "Working");
                             break;
                         case "skydive_fast_launch":
                             string target = GetStr(payload, "target");
                             _phase = VoicePhase.Executing; _statusText = $"Opening {Truncate(target, 24)}"; _detailText = "Fast-Launch < 15 ms";
+                            RaiseCursorAction("active", null, null, "Opening");
                             break;
                         case "skydive_task_complete":
                             _phase = VoicePhase.Speaking; _lastSpeakUtc = DateTime.UtcNow; _statusText = "Done"; _detailText = "Gemini 4 Live · replying";
+                            RaiseCursorAction("idle", null, null, "");
                             break;
                         case "gemini_live_barge_in":
                             _phase = VoicePhase.Listening; _statusText = "Interrupted · Listening"; _detailText = "Barge-in";

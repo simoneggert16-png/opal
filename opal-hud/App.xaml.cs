@@ -63,6 +63,23 @@ public partial class App : System.Windows.Application
             return;
         }
 
+        // Pure transparent 2x/4x Retina 1:1 film assets exporter (--render-film-assets <dir>)
+        if (e.Args.Length >= 2 && string.Equals(e.Args[0], "--render-film-assets", StringComparison.OrdinalIgnoreCase))
+        {
+            try
+            {
+                Directory.CreateDirectory(e.Args[1]);
+                Opal.MainWindow.RenderFilmAssets(e.Args[1]);
+                Shutdown(0);
+            }
+            catch (Exception ex)
+            {
+                File.WriteAllText(Path.Combine(e.Args[1], "error.txt"), ex.ToString());
+                Shutdown(1);
+            }
+            return;
+        }
+
         // Render 2x Retina screenshots of the real FlowSettingsWindow ("Opal Flow Studio") (--render-flow-studio <dir>)
         if (e.Args.Length >= 2 && string.Equals(e.Args[0], "--render-flow-studio", StringComparison.OrdinalIgnoreCase))
         {
@@ -355,6 +372,79 @@ public partial class App : System.Windows.Application
             idleStyleMenu.DropDownItems.Add(mi);
         }
         menu.Items.Add(idleStyleMenu);
+
+        // Real-Time Opal Signature Obsidian Cursor Submenu (On/Off, Mode, Color Tint, Preview)
+        var cursorMenu = new Forms.ToolStripMenuItem("Opal Cursor (Real-Time Black Pointer)");
+        var curCursor = _mainWindow?.CursorOverlay?.Settings ?? OpalCursorSettings.Load();
+
+        var curEnabledMi = new Forms.ToolStripMenuItem("Enable Opal Cursor Overlay")
+        {
+            Checked = curCursor.Enabled,
+            CheckOnClick = true
+        };
+        curEnabledMi.CheckedChanged += (_, _) =>
+            Dispatcher.Invoke(() => _mainWindow?.CursorOverlay?.UpdateSettings(s => s.Enabled = curEnabledMi.Checked));
+        cursorMenu.DropDownItems.Add(curEnabledMi);
+
+        var curAutoMi = new Forms.ToolStripMenuItem("Show When Opal Acts (Auto)")
+        {
+            Checked = !string.Equals(curCursor.Mode, "Always", StringComparison.OrdinalIgnoreCase)
+        };
+        var curAlwaysMi = new Forms.ToolStripMenuItem("Always Visible (Follows Cursor)")
+        {
+            Checked = string.Equals(curCursor.Mode, "Always", StringComparison.OrdinalIgnoreCase)
+        };
+        curAutoMi.Click += (_, _) => Dispatcher.Invoke(() =>
+        {
+            _mainWindow?.CursorOverlay?.UpdateSettings(s => s.Mode = "Auto");
+            curAutoMi.Checked = true; curAlwaysMi.Checked = false;
+        });
+        curAlwaysMi.Click += (_, _) => Dispatcher.Invoke(() =>
+        {
+            _mainWindow?.CursorOverlay?.UpdateSettings(s => s.Mode = "Always");
+            curAutoMi.Checked = false; curAlwaysMi.Checked = true;
+        });
+        cursorMenu.DropDownItems.Add(curAutoMi);
+        cursorMenu.DropDownItems.Add(curAlwaysMi);
+
+        var curBadgeMi = new Forms.ToolStripMenuItem("Show Real-Time Action Tag (Opal · Clicking)")
+        {
+            Checked = curCursor.ShowActionBadge,
+            CheckOnClick = true
+        };
+        curBadgeMi.CheckedChanged += (_, _) =>
+            Dispatcher.Invoke(() => _mainWindow?.CursorOverlay?.UpdateSettings(s => s.ShowActionBadge = curBadgeMi.Checked));
+        cursorMenu.DropDownItems.Add(curBadgeMi);
+
+        cursorMenu.DropDownItems.Add(new Forms.ToolStripSeparator());
+        var accentSub = new Forms.ToolStripMenuItem("Cursor Rim Accent Color");
+        var accentEntries = new (string label, string key)[]
+        {
+            ("Obsidian Ice (Default)", "Ice"),
+            ("Pure Stealth Obsidian", "Pure"),
+            ("Opal Emerald", "Emerald"),
+            ("Amber Gold", "Amber"),
+            ("Crimson Pulse", "Crimson")
+        };
+        var accentItems = new List<(Forms.ToolStripMenuItem mi, string key)>();
+        foreach (var (lbl, key) in accentEntries)
+        {
+            var mi = new Forms.ToolStripMenuItem(lbl) { Checked = string.Equals(curCursor.Accent, key, StringComparison.OrdinalIgnoreCase) };
+            mi.Click += (_, _) => Dispatcher.Invoke(() =>
+            {
+                _mainWindow?.CursorOverlay?.UpdateSettings(s => s.Accent = key);
+                foreach (var (o, ok) in accentItems) o.Checked = string.Equals(ok, key, StringComparison.OrdinalIgnoreCase);
+            });
+            accentItems.Add((mi, key));
+            accentSub.DropDownItems.Add(mi);
+        }
+        cursorMenu.DropDownItems.Add(accentSub);
+
+        cursorMenu.DropDownItems.Add(new Forms.ToolStripSeparator());
+        var curTestMi = new Forms.ToolStripMenuItem("Preview Obsidian Cursor & Click Ripple");
+        curTestMi.Click += (_, _) => Dispatcher.Invoke(() => _mainWindow?.CursorOverlay?.TriggerTestPreview());
+        cursorMenu.DropDownItems.Add(curTestMi);
+        menu.Items.Add(cursorMenu);
 
         menu.Items.Add(new Forms.ToolStripSeparator());
 
