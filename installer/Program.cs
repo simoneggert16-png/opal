@@ -9,7 +9,7 @@ namespace OpalSetup;
 
 public static class Program
 {
-    private const string AppVersion = "1.4.6";
+    private const string AppVersion = "1.7.0";
     private const string UninstallRegPath = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\Opal";
 
     [STAThread]
