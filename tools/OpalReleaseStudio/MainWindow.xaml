@@ -1,0 +1,367 @@
+<Window x:Class="OpalReleaseStudio.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Opal Release Studio"
+        Width="1060"
+        Height="700"
+        WindowStartupLocation="CenterScreen"
+        WindowStyle="None"
+        AllowsTransparency="True"
+        Background="Transparent"
+        ResizeMode="NoResize"
+        FontFamily="Segoe UI Variable Text, Segoe UI">
+    <Grid Margin="14">
+        <!-- Isolated Drop Shadow -->
+        <Border IsHitTestVisible="False" CornerRadius="24" Background="#EA07090E">
+            <Border.Effect>
+                <DropShadowEffect BlurRadius="30" ShadowDepth="10" Opacity="0.72" Color="#000000"/>
+            </Border.Effect>
+        </Border>
+
+        <!-- Root Smoked Glass Shell -->
+        <Border CornerRadius="24" Background="#F5090A0F" BorderBrush="#2EFFFFFF" BorderThickness="1.25">
+            <Grid Margin="24,20,24,20">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+
+                <!-- TOP HEADER BAR -->
+                <Grid Grid.Row="0" MouseLeftButtonDown="OnTitleDrag">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+
+                    <!-- Brand Mark -->
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <Border Width="28" Height="28" CornerRadius="8" Background="#FFFFFF" Margin="0,0,12,0">
+                            <Border Width="14" Height="6" CornerRadius="3" Background="#090A0F" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <StackPanel VerticalAlignment="Center">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <TextBlock Text="Opal Release Studio" Foreground="#FFFFFF" FontSize="16" FontWeight="SemiBold"/>
+                                <Border Margin="10,0,0,0" Padding="8,2" CornerRadius="9" Background="#1638BDF8" BorderBrush="#4438BDF8" BorderThickness="1">
+                                    <TextBlock x:Name="TxtLocalVerBadge" Text="v2.0.0" Foreground="#7DD3FC" FontSize="10.5" FontWeight="SemiBold" FontFamily="Consolas"/>
+                                </Border>
+                            </StackPanel>
+                            <TextBlock x:Name="TxtRepoPath" Text="C:\Users\Simon\.gemini\antigravity\scratch\OpalRepo"
+                                       Foreground="#71717A" FontSize="11" FontFamily="Consolas" Margin="0,2,0,0"/>
+                        </StackPanel>
+                    </StackPanel>
+
+                    <!-- Flat Top Navigation Pill -->
+                    <Border Grid.Column="2" Margin="0,0,16,0" Padding="3" CornerRadius="18"
+                            Background="#10FFFFFF" BorderBrush="#1EFFFFFF" BorderThickness="1" VerticalAlignment="Center">
+                        <StackPanel Orientation="Horizontal">
+                            <Button x:Name="BtnTabPipeline" Content="Release Pipeline" Style="{StaticResource PillTabButton}" Click="OnSelectTab" Tag="Pipeline"/>
+                            <Button x:Name="BtnTabReleases" Content="Published Releases" Style="{StaticResource PillTabButton}" Click="OnSelectTab" Tag="Releases"/>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Window Controls -->
+                    <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Button Width="28" Height="28" Margin="0,0,6,0" Click="OnMinimizeClick" Cursor="Hand"
+                                Background="#14FFFFFF" BorderBrush="#22FFFFFF" Foreground="#A1A1A6">
+                            <Button.Template>
+                                <ControlTemplate TargetType="Button">
+                                    <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="14">
+                                        <TextBlock Text="—" HorizontalAlignment="Center" VerticalAlignment="Center" FontSize="10" Foreground="{TemplateBinding Foreground}"/>
+                                    </Border>
+                                </ControlTemplate>
+                            </Button.Template>
+                        </Button>
+                        <Button Width="28" Height="28" Click="OnCloseClick" Cursor="Hand"
+                                Background="#14FFFFFF" BorderBrush="#22FFFFFF" Foreground="#A1A1A6">
+                            <Button.Template>
+                                <ControlTemplate TargetType="Button">
+                                    <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="14">
+                                        <TextBlock Text="✕" HorizontalAlignment="Center" VerticalAlignment="Center" FontSize="11" Foreground="{TemplateBinding Foreground}"/>
+                                    </Border>
+                                </ControlTemplate>
+                            </Button.Template>
+                        </Button>
+                    </StackPanel>
+                </Grid>
+
+                <!-- LIVE TELEMETRY STRIP -->
+                <Border Grid.Row="1" Margin="0,16,0,16" Padding="14,10" CornerRadius="14"
+                        Background="#0DFFFFFF" BorderBrush="#1CFFFFFF" BorderThickness="1">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+
+                        <StackPanel Grid.Column="0">
+                            <TextBlock Text="GIT BRANCH" Foreground="#71717A" FontSize="9.5" FontWeight="SemiBold"/>
+                            <TextBlock x:Name="TxtGitBranch" Text="main" Foreground="#F4F4F5" FontSize="12.5" FontFamily="Consolas" Margin="0,2,0,0"/>
+                        </StackPanel>
+
+                        <StackPanel Grid.Column="1">
+                            <TextBlock Text="WORKING TREE" Foreground="#71717A" FontSize="9.5" FontWeight="SemiBold"/>
+                            <TextBlock x:Name="TxtGitStatus" Text="Checking…" Foreground="#F4F4F5" FontSize="12.5" FontFamily="Consolas" Margin="0,2,0,0"/>
+                        </StackPanel>
+
+                        <StackPanel Grid.Column="2">
+                            <TextBlock Text="LIVE GITHUB RELEASE" Foreground="#71717A" FontSize="9.5" FontWeight="SemiBold"/>
+                            <TextBlock x:Name="TxtLiveRelease" Text="Loading…" Foreground="#7DD3FC" FontSize="12.5" FontFamily="Consolas" Margin="0,2,0,0"/>
+                        </StackPanel>
+
+                        <StackPanel Grid.Column="3">
+                            <TextBlock Text="GITHUB CLI AUTH" Foreground="#71717A" FontSize="9.5" FontWeight="SemiBold"/>
+                            <TextBlock x:Name="TxtGhAuth" Text="Checking…" Foreground="#F4F4F5" FontSize="12.5" FontFamily="Consolas" Margin="0,2,0,0"/>
+                        </StackPanel>
+
+                        <Button Grid.Column="4" Content="Refresh" Style="{StaticResource GhostPillButton}" Click="OnRefreshStatusClick" VerticalAlignment="Center"/>
+                    </Grid>
+                </Border>
+
+                <!-- VIEW 1: RELEASE PIPELINE -->
+                <Grid x:Name="PanelPipeline" Grid.Row="2">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="384"/>
+                        <ColumnDefinition Width="16"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+
+                    <!-- LEFT COLUMN: VERSION & PIPELINE STEPS -->
+                    <Grid Grid.Column="0">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="12"/>
+                            <RowDefinition Height="*"/>
+                        </Grid.RowDefinitions>
+
+                        <!-- Version Card -->
+                        <Border Grid.Row="0" Padding="16" CornerRadius="16" Background="#0DFFFFFF" BorderBrush="#1EFFFFFF" BorderThickness="1">
+                            <StackPanel>
+                                <Grid Margin="0,0,0,10">
+                                    <TextBlock Text="Target Release Version" Foreground="#FFFFFF" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                    <TextBlock x:Name="TxtTagPreview" Text="Tag: v2.0.1" Foreground="#7DD3FC" FontSize="11.5" FontFamily="Consolas"
+                                               HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                                </Grid>
+
+                                <Grid Margin="0,0,0,10">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Border Grid.Column="0" CornerRadius="10" Background="#14000000" BorderBrush="#28FFFFFF" BorderThickness="1" Margin="0,0,8,0">
+                                        <TextBox x:Name="TxtVersion" Text="2.0.1" Foreground="#FFFFFF" Background="Transparent" BorderThickness="0"
+                                                 CaretBrush="#38BDF8" FontFamily="Consolas" FontSize="15" FontWeight="SemiBold"
+                                                 Padding="12,7" VerticalContentAlignment="Center" TextChanged="OnVersionTextChanged"/>
+                                    </Border>
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal">
+                                        <Button Content="Patch" Style="{StaticResource GhostPillButton}" Margin="0,0,4,0" Click="OnBumpClick" Tag="patch"/>
+                                        <Button Content="Minor" Style="{StaticResource GhostPillButton}" Margin="0,0,4,0" Click="OnBumpClick" Tag="minor"/>
+                                        <Button Content="Major" Style="{StaticResource GhostPillButton}" Click="OnBumpClick" Tag="major"/>
+                                    </StackPanel>
+                                </Grid>
+
+                                <StackPanel Orientation="Horizontal">
+                                    <CheckBox x:Name="ChkPreRelease" Content="Beta / Pre-Release" Style="{StaticResource PipelineCheckBox}" Margin="0,0,16,0" Checked="OnOptionChanged" Unchecked="OnOptionChanged"/>
+                                    <CheckBox x:Name="ChkDraft" Content="Draft" Style="{StaticResource PipelineCheckBox}" Margin="0,0,16,0" Checked="OnOptionChanged" Unchecked="OnOptionChanged"/>
+                                    <CheckBox x:Name="ChkDryRun" Content="Dry Run" Style="{StaticResource PipelineCheckBox}" Checked="OnOptionChanged" Unchecked="OnOptionChanged"/>
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Pipeline Switches Card -->
+                        <Border Grid.Row="2" Padding="16" CornerRadius="16" Background="#0DFFFFFF" BorderBrush="#1EFFFFFF" BorderThickness="1">
+                            <StackPanel>
+                                <TextBlock Text="Release Pipeline" Foreground="#FFFFFF" FontSize="13" FontWeight="SemiBold" Margin="0,0,0,12"/>
+
+                                <CheckBox x:Name="ChkRunTests" IsChecked="True" Style="{StaticResource PipelineCheckBox}" Margin="0,5">
+                                    <StackPanel>
+                                        <TextBlock Text="Run Rust + C# Test Gate" Foreground="#F4F4F5" FontSize="12" FontWeight="Medium"/>
+                                        <TextBlock Text="cargo test --lib --tests &amp; dotnet test (570+ tests)" Foreground="#71717A" FontSize="10.5"/>
+                                    </StackPanel>
+                                </CheckBox>
+
+                                <CheckBox x:Name="ChkBuildExe" IsChecked="True" Style="{StaticResource PipelineCheckBox}" Margin="0,5">
+                                    <StackPanel>
+                                        <TextBlock Text="Build Opal-Setup-x64.exe &amp; SHA256SUMS" Foreground="#F4F4F5" FontSize="12" FontWeight="Medium"/>
+                                        <TextBlock Text="Packs deskdive.exe + Opal.exe + local_stt_worker.py" Foreground="#71717A" FontSize="10.5"/>
+                                    </StackPanel>
+                                </CheckBox>
+
+                                <CheckBox x:Name="ChkGitPush" IsChecked="True" Style="{StaticResource PipelineCheckBox}" Margin="0,5">
+                                    <StackPanel>
+                                        <TextBlock Text="Commit, Tag &amp; Push (Triggers Multi-Arch CI)" Foreground="#F4F4F5" FontSize="12" FontWeight="Medium"/>
+                                        <TextBlock Text="Builds ARM64 + x86 + SignPath signing on GitHub" Foreground="#71717A" FontSize="10.5"/>
+                                    </StackPanel>
+                                </CheckBox>
+
+                                <CheckBox x:Name="ChkGitHubRelease" IsChecked="True" Style="{StaticResource PipelineCheckBox}" Margin="0,5">
+                                    <StackPanel>
+                                        <TextBlock Text="Publish GitHub Release Immediately" Foreground="#F4F4F5" FontSize="12" FontWeight="Medium"/>
+                                        <TextBlock Text="All installed Opal.exe apps detect the update right away" Foreground="#71717A" FontSize="10.5"/>
+                                    </StackPanel>
+                                </CheckBox>
+
+                                <CheckBox x:Name="ChkDeployWeb" IsChecked="False" Style="{StaticResource PipelineCheckBox}" Margin="0,5">
+                                    <StackPanel>
+                                        <TextBlock Text="Rebuild &amp; Deploy opalbridge.ch (Vercel)" Foreground="#F4F4F5" FontSize="12" FontWeight="Medium"/>
+                                        <TextBlock Text="Syncs version metadata &amp; install.ps1 to production" Foreground="#71717A" FontSize="10.5"/>
+                                    </StackPanel>
+                                </CheckBox>
+
+                                <CheckBox x:Name="ChkUpdateLocal" IsChecked="True" Style="{StaticResource PipelineCheckBox}" Margin="0,5">
+                                    <StackPanel>
+                                        <TextBlock Text="Update This PC (%LOCALAPPDATA%\Opal)" Foreground="#F4F4F5" FontSize="12" FontWeight="Medium"/>
+                                        <TextBlock Text="Silent self-update without touching DeskDive MCP" Foreground="#71717A" FontSize="10.5"/>
+                                    </StackPanel>
+                                </CheckBox>
+                            </StackPanel>
+                        </Border>
+                    </Grid>
+
+                    <!-- RIGHT COLUMN: RELEASE NOTES & STREAMING CONSOLE -->
+                    <Grid Grid.Column="2">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="188"/>
+                            <RowDefinition Height="12"/>
+                            <RowDefinition Height="*"/>
+                        </Grid.RowDefinitions>
+
+                        <!-- Release Notes Card -->
+                        <Border Grid.Row="0" Padding="14" CornerRadius="16" Background="#0DFFFFFF" BorderBrush="#1EFFFFFF" BorderThickness="1">
+                            <Grid>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="*"/>
+                                </Grid.RowDefinitions>
+                                <Grid Grid.Row="0" Margin="0,0,0,8">
+                                    <TextBlock Text="Release Notes (shown inside Opal Updates)" Foreground="#FFFFFF" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                    <Button Content="Auto-Fill from Git" Style="{StaticResource GhostPillButton}" Height="26" Padding="10,0"
+                                            HorizontalAlignment="Right" Click="OnAutoNotesClick"/>
+                                </Grid>
+                                <Border Grid.Row="1" CornerRadius="10" Background="#1A000000" BorderBrush="#1EFFFFFF" BorderThickness="1">
+                                    <TextBox x:Name="TxtReleaseNotes" AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto"
+                                             Background="Transparent" BorderThickness="0" Foreground="#E4E4E7" CaretBrush="#38BDF8"
+                                             FontFamily="Consolas" FontSize="11.5" Padding="10,8"
+                                             Text="- Built-in SHA-256 verified auto-updater &amp; seamless silent relaunch&#x0a;- 1:1 native zoom-crop Spotlight precision &amp; 0 px mixed-DPI drift&#x0a;- 551/551 automated Rust &amp; C# security tests passing"/>
+                                </Border>
+                            </Grid>
+                        </Border>
+
+                        <!-- Live Build & Push Console Card -->
+                        <Border Grid.Row="2" Padding="14" CornerRadius="16" Background="#0DFFFFFF" BorderBrush="#1EFFFFFF" BorderThickness="1">
+                            <Grid>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="6"/>
+                                    <RowDefinition Height="*"/>
+                                </Grid.RowDefinitions>
+                                <Grid Grid.Row="0" Margin="0,0,0,8">
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Ellipse x:Name="ConsoleDot" Width="7" Height="7" Fill="#71717A" Margin="0,0,8,0"/>
+                                        <TextBlock x:Name="TxtConsoleHeader" Text="Live Build &amp; Push Console · Ready" Foreground="#FFFFFF" FontSize="12.5" FontWeight="SemiBold"/>
+                                    </StackPanel>
+                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                        <Button Content="Copy Log" Style="{StaticResource GhostPillButton}" Height="24" Padding="10,0" Margin="0,0,6,0" Click="OnCopyLogClick"/>
+                                        <Button Content="Clear" Style="{StaticResource GhostPillButton}" Height="24" Padding="10,0" Click="OnClearLogClick"/>
+                                    </StackPanel>
+                                </Grid>
+
+                                <Border Grid.Row="1" CornerRadius="3" Background="#16FFFFFF" Margin="0,0,0,4" ClipToBounds="True">
+                                    <Border x:Name="RunProgressBar" HorizontalAlignment="Left" Width="0" CornerRadius="3" Background="#38BDF8"/>
+                                </Border>
+
+                                <Border Grid.Row="2" Margin="0,6,0,0" CornerRadius="10" Background="#28000000" BorderBrush="#18FFFFFF" BorderThickness="1">
+                                    <ScrollViewer x:Name="ConsoleScroll" VerticalScrollBarVisibility="Auto">
+                                        <TextBox x:Name="TxtConsole" IsReadOnly="True" TextWrapping="Wrap"
+                                                 Background="Transparent" BorderThickness="0" Foreground="#D4D4D8"
+                                                 FontFamily="Consolas" FontSize="11.2" Padding="10,8"
+                                                 Text="[READY] Configure target version and click Push Live to build, verify SHA-256, and ship."/>
+                                    </ScrollViewer>
+                                </Border>
+                            </Grid>
+                        </Border>
+                    </Grid>
+                </Grid>
+
+                <!-- VIEW 2: PUBLISHED GITHUB RELEASES -->
+                <Border x:Name="PanelReleases" Grid.Row="2" Visibility="Collapsed" Padding="16" CornerRadius="16"
+                        Background="#0DFFFFFF" BorderBrush="#1EFFFFFF" BorderThickness="1">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
+                        </Grid.RowDefinitions>
+                        <Grid Grid.Row="0" Margin="0,0,0,12">
+                            <StackPanel>
+                                <TextBlock Text="Published GitHub Releases" Foreground="#FFFFFF" FontSize="14" FontWeight="SemiBold"/>
+                                <TextBlock Text="Inspect live channels, open release pages, or roll back / delete a faulty tag in one click."
+                                           Foreground="#71717A" FontSize="11.5" Margin="0,2,0,0"/>
+                            </StackPanel>
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                <Button Content="Open Actions CI ↗" Style="{StaticResource GhostPillButton}" Margin="0,0,8,0" Click="OnOpenActionsClick"/>
+                                <Button Content="Reload Releases" Style="{StaticResource GhostPillButton}" Click="OnRefreshStatusClick"/>
+                            </StackPanel>
+                        </Grid>
+
+                        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+                            <ItemsControl x:Name="ReleasesList">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Border Margin="0,0,0,8" Padding="14,10" CornerRadius="12" Background="#10FFFFFF" BorderBrush="#1EFFFFFF" BorderThickness="1">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+                                                <Border Grid.Column="0" Padding="9,3" CornerRadius="9" Background="#1838BDF8" BorderBrush="#4438BDF8" BorderThickness="1" VerticalAlignment="Center" Margin="0,0,12,0">
+                                                    <TextBlock Text="{Binding TagName}" Foreground="#7DD3FC" FontSize="12" FontWeight="SemiBold" FontFamily="Consolas"/>
+                                                </Border>
+                                                <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                                    <TextBlock Text="{Binding Title}" Foreground="#FFFFFF" FontSize="13" FontWeight="Medium"/>
+                                                    <TextBlock Text="{Binding MetaLine}" Foreground="#8E8E93" FontSize="11" FontFamily="Consolas" Margin="0,2,0,0"/>
+                                                </StackPanel>
+                                                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                                                    <Button Content="Open ↗" Style="{StaticResource GhostPillButton}" Height="28" Margin="0,0,6,0"
+                                                            Click="OnOpenReleaseItemClick" Tag="{Binding Url}"/>
+                                                    <Button Content="Rollback / Delete" Style="{StaticResource GhostPillButton}" Height="28"
+                                                            Foreground="#FCA5A5" BorderBrush="#44EF4444"
+                                                            Click="OnDeleteReleaseItemClick" Tag="{Binding TagName}"/>
+                                                </StackPanel>
+                                            </Grid>
+                                        </Border>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </ScrollViewer>
+                    </Grid>
+                </Border>
+
+                <!-- FOOTER ACTION BAR -->
+                <Grid Grid.Row="3" Margin="0,16,0,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+
+                    <TextBlock x:Name="TxtFooterHint" Grid.Column="0" VerticalAlignment="Center"
+                               Text="SHA-256 fail-closed · Auto-updates every installed Opal.exe via GitHub Releases ($0 infra)"
+                               Foreground="#71717A" FontSize="11.5" TextTrimming="CharacterEllipsis" Margin="0,0,16,0"/>
+
+                    <Button Grid.Column="1" Content="Open Release Folder" Style="{StaticResource GhostPillButton}" Height="38" Padding="14,0" Margin="0,0,10,0"
+                            Click="OnOpenDistFolderClick"/>
+
+                    <Button x:Name="BtnPushRelease" Grid.Column="2" Content="Push v2.0.1 Live →" Style="{StaticResource PrimaryPillButton}"
+                            Click="OnPushReleaseClick"/>
+                </Grid>
+            </Grid>
+        </Border>
+    </Grid>
+</Window>

@@ -1,0 +1,156 @@
+<Window x:Class="Opal.UpdateWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Opal Software Update"
+        Width="520"
+        Height="470"
+        WindowStartupLocation="CenterScreen"
+        WindowStyle="None"
+        AllowsTransparency="True"
+        Background="Transparent"
+        ResizeMode="NoResize"
+        Topmost="True"
+        FontFamily="Segoe UI Variable Text, Segoe UI">
+    <Grid Margin="14">
+        <Border IsHitTestVisible="False" CornerRadius="24" Background="#E8080A10">
+            <Border.Effect>
+                <DropShadowEffect BlurRadius="28" ShadowDepth="8" Opacity="0.72" Color="#000000"/>
+            </Border.Effect>
+        </Border>
+
+        <Border CornerRadius="24" Background="#F40B0D13" BorderBrush="#33FFFFFF" BorderThickness="1.25">
+            <Grid Margin="24,20,24,20">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+
+                <!-- Header -->
+                <Grid Grid.Row="0" MouseLeftButtonDown="OnDragWindow">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel>
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Ellipse Width="7" Height="7" Fill="#38BDF8" Margin="0,0,10,0" VerticalAlignment="Center"/>
+                            <TextBlock Text="Opal Updates" Foreground="#F5F5F7" FontSize="17" FontWeight="SemiBold"/>
+                            <Border Margin="10,0,0,0" Padding="8,2" CornerRadius="10" Background="#16FFFFFF" BorderBrush="#28FFFFFF" BorderThickness="1">
+                                <TextBlock x:Name="TxtCurrentVer" Text="v2.0.0" Foreground="#D4D4D8" FontSize="10.5" FontFamily="Consolas"/>
+                            </Border>
+                        </StackPanel>
+                        <TextBlock x:Name="TxtSubtitle" Text="Checking GitHub Releases for SHA-256 verified updates…"
+                                   Foreground="#8E8E93" FontSize="12" Margin="17,4,0,0" TextWrapping="Wrap"/>
+                    </StackPanel>
+                    <Button Grid.Column="1" Width="28" Height="28" Click="OnCloseClick" Cursor="Hand"
+                            Background="#14FFFFFF" BorderBrush="#24FFFFFF" Foreground="#A1A1A6" VerticalAlignment="Top">
+                        <Button.Template>
+                            <ControlTemplate TargetType="Button">
+                                <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="14">
+                                    <TextBlock Text="✕" HorizontalAlignment="Center" VerticalAlignment="Center" FontSize="11" Foreground="{TemplateBinding Foreground}"/>
+                                </Border>
+                            </ControlTemplate>
+                        </Button.Template>
+                    </Button>
+                </Grid>
+
+                <!-- Status Card -->
+                <Border Grid.Row="1" Margin="0,16,0,12" Padding="14,12" CornerRadius="14"
+                        Background="#0FFFFFFF" BorderBrush="#22FFFFFF" BorderThickness="1">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel>
+                            <TextBlock x:Name="TxtReleaseHeadline" Text="Checking for updates…" Foreground="#FFFFFF" FontSize="14" FontWeight="SemiBold"/>
+                            <TextBlock x:Name="TxtReleaseMeta" Text="SHA-256 fail-closed · github.com/simoneggert16-png/opal"
+                                       Foreground="#8E8E93" FontSize="11.5" Margin="0,3,0,0"/>
+                        </StackPanel>
+                        <Border x:Name="BadgeArch" Grid.Column="1" Padding="10,4" CornerRadius="10"
+                                Background="#1C38BDF8" BorderBrush="#5238BDF8" BorderThickness="1" VerticalAlignment="Center">
+                            <TextBlock x:Name="TxtArchBadge" Text="Windows x64" Foreground="#7DD3FC" FontSize="11" FontWeight="SemiBold" FontFamily="Consolas"/>
+                        </Border>
+                    </Grid>
+                </Border>
+
+                <!-- Release Notes -->
+                <Border Grid.Row="2" CornerRadius="14" Background="#0AFFFFFF" BorderBrush="#1AFFFFFF" BorderThickness="1" Padding="12">
+                    <ScrollViewer VerticalScrollBarVisibility="Auto">
+                        <TextBlock x:Name="TxtReleaseNotes"
+                                   Text="Release notes will appear here once checked."
+                                   Foreground="#D4D4D8" FontSize="12" LineHeight="19" TextWrapping="Wrap"/>
+                    </ScrollViewer>
+                </Border>
+
+                <!-- Progress + Channel Toggle -->
+                <StackPanel Grid.Row="3" Margin="0,12,0,12">
+                    <Grid x:Name="ProgressPanel" Visibility="Collapsed" Margin="0,0,0,8">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="6"/>
+                        </Grid.RowDefinitions>
+                        <TextBlock x:Name="TxtProgressStatus" Text="Downloading…" Foreground="#7DD3FC" FontSize="11.5" Margin="0,0,0,6"/>
+                        <Border Grid.Row="1" CornerRadius="3" Background="#1CFFFFFF" ClipToBounds="True">
+                            <Border x:Name="ProgressFill" HorizontalAlignment="Left" Width="0" CornerRadius="3" Background="#38BDF8"/>
+                        </Border>
+                    </Grid>
+
+                    <CheckBox x:Name="ChkPreRelease" Content="Include beta / pre-release builds"
+                              Foreground="#A1A1A6" FontSize="11.5" Checked="OnChannelToggled" Unchecked="OnChannelToggled"/>
+                </StackPanel>
+
+                <!-- Actions -->
+                <Grid Grid.Row="4">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+
+                    <Button x:Name="BtnRecheck" Grid.Column="0" Content="Check Again" Click="OnRecheckClick" Cursor="Hand"
+                            Height="34" Padding="14,0" Background="#14FFFFFF" BorderBrush="#26FFFFFF" Foreground="#E5E7EB" FontSize="12">
+                        <Button.Template>
+                            <ControlTemplate TargetType="Button">
+                                <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="17" Padding="{TemplateBinding Padding}">
+                                    <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                </Border>
+                            </ControlTemplate>
+                        </Button.Template>
+                    </Button>
+
+                    <Button x:Name="BtnOpenGitHub" Grid.Column="2" Content="GitHub ↗" Click="OnOpenGitHubClick" Cursor="Hand"
+                            Height="34" Padding="14,0" Margin="0,0,8,0" Background="#10FFFFFF" BorderBrush="#22FFFFFF" Foreground="#A1A1A6" FontSize="12">
+                        <Button.Template>
+                            <ControlTemplate TargetType="Button">
+                                <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="17" Padding="{TemplateBinding Padding}">
+                                    <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                </Border>
+                            </ControlTemplate>
+                        </Button.Template>
+                    </Button>
+
+                    <Button x:Name="BtnInstall" Grid.Column="3" Content="Install &amp; Restart" Click="OnInstallClick" Cursor="Hand"
+                            IsEnabled="False" Height="34" Padding="18,0" Background="#FFFFFF" BorderBrush="#FFFFFF" Foreground="#090A0F" FontSize="12" FontWeight="SemiBold">
+                        <Button.Template>
+                            <ControlTemplate TargetType="Button">
+                                <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="17" Padding="{TemplateBinding Padding}">
+                                    <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                </Border>
+                                <ControlTemplate.Triggers>
+                                    <Trigger Property="IsEnabled" Value="False">
+                                        <Setter TargetName="Bd" Property="Opacity" Value="0.35"/>
+                                    </Trigger>
+                                </ControlTemplate.Triggers>
+                            </ControlTemplate>
+                        </Button.Template>
+                    </Button>
+                </Grid>
+            </Grid>
+        </Border>
+    </Grid>
+</Window>

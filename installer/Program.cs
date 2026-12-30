@@ -56,6 +56,10 @@ public static class Program
             a.Equals("/UNINSTALL", StringComparison.OrdinalIgnoreCase) ||
             a.Equals("/U", StringComparison.OrdinalIgnoreCase));
 
+        bool relaunch = args.Any(a =>
+            a.Equals("--relaunch", StringComparison.OrdinalIgnoreCase) ||
+            a.Equals("/RELAUNCH", StringComparison.OrdinalIgnoreCase));
+
         try
         {
             string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
@@ -201,14 +205,25 @@ public static class Program
             RegisterUninstallEntry(opalDir, opalExe, uninstallerExe, ddExe, appVersion);
             CreateStartMenuShortcut(startMenuShortcut, opalExe, opalDir);
 
-            // Launch interactive Setup Wizard only in normal (non-silent) mode
-            if (!silent && File.Exists(opalExe))
+            // Launch interactive Setup Wizard in normal mode, or relaunch quietly after in-app auto-update
+            if (File.Exists(opalExe))
             {
-                Process.Start(new ProcessStartInfo(opalExe, "--setup")
+                if (!silent)
                 {
-                    WorkingDirectory = opalDir,
-                    UseShellExecute = true
-                });
+                    Process.Start(new ProcessStartInfo(opalExe, "--setup")
+                    {
+                        WorkingDirectory = opalDir,
+                        UseShellExecute = true
+                    });
+                }
+                else if (relaunch)
+                {
+                    Process.Start(new ProcessStartInfo(opalExe)
+                    {
+                        WorkingDirectory = opalDir,
+                        UseShellExecute = true
+                    });
+                }
             }
 
             return 0;

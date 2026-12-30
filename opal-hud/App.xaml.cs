@@ -21,6 +21,9 @@ public partial class App : System.Windows.Application
     private Forms.ContextMenuStrip? _trayMenu;
     private Icon? _trayIconHandle;
     private MainWindow? _mainWindow;
+    private OpalUpdaterService? _updater;
+    private UpdateWindow? _updateWindow;
+    private Forms.ToolStripMenuItem? _updateMenuItem;
     private bool _syncingTray;
     private int _exiting;
 
@@ -188,6 +191,25 @@ public partial class App : System.Windows.Application
         };
         _mainWindow.Show();
         SetupTrayIcon();
+
+        _updater = new OpalUpdaterService();
+        _updater.UpdateAvailable += release => Dispatcher.BeginInvoke(() =>
+        {
+            if (_updateMenuItem is not null)
+            {
+                _updateMenuItem.Text = $"Update Available: v{release.Version} →";
+            }
+            try
+            {
+                _trayIcon?.ShowBalloonTip(
+                    5000,
+                    $"Opal v{release.Version} available",
+                    "Right-click the Opal tray icon to install the SHA-256 verified update.",
+                    Forms.ToolTipIcon.Info);
+            }
+            catch { }
+        });
+        _updater.StartBackgroundPolling();
 
         bool forceSetup = e.Args.Any(a => string.Equals(a, "--setup", StringComparison.OrdinalIgnoreCase));
         string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
@@ -653,11 +675,42 @@ public partial class App : System.Windows.Application
                 mouseFlowItem.Checked = _mainWindow?.ForwardSideButtonForFlow ?? true;
                 fullscreenItem.Checked = _mainWindow?.AutoHideOnFullscreen ?? true;
                 autostartItem.Checked = AutostartHelper.IsEnabled();
+                if (_updateMenuItem is not null)
+                {
+                    var avail = _updater?.LatestAvailable;
+                    _updateMenuItem.Text = avail is not null
+                        ? $"Update Available: v{avail.Version} →"
+                        : $"Check for Updates…  (v{OpalUpdaterService.CurrentVersion})";
+                }
             }
             finally { _syncingTray = false; }
         };
 
         menu.Items.Add(new Forms.ToolStripSeparator());
+
+        _updateMenuItem = new Forms.ToolStripMenuItem($"Check for Updates…  (v{OpalUpdaterService.CurrentVersion})");
+        _updateMenuItem.Click += (_, _) => Dispatcher.Invoke(ShowUpdateWindow);
+        menu.Items.Add(_updateMenuItem);
+
+        string releaseStudioExe = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "Opal", "OpalReleaseStudio.exe");
+        if (File.Exists(releaseStudioExe))
+        {
+            var studioItem = new Forms.ToolStripMenuItem("Opal Release Studio…");
+            studioItem.Click += (_, _) =>
+            {
+                try
+                {
+                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(releaseStudioExe)
+                    {
+                        UseShellExecute = true
+                    });
+                }
+                catch { }
+            };
+            menu.Items.Add(studioItem);
+        }
 
         var creditsItem = new Forms.ToolStripMenuItem("Core Engine: DeskDive by @lymvista (MIT / Apache-2.0)") { Enabled = false };
         menu.Items.Add(creditsItem);
@@ -696,9 +749,25 @@ public partial class App : System.Windows.Application
         try { _trayIconHandle?.Dispose(); _trayIconHandle = null; } catch { }
     }
 
+    private void ShowUpdateWindow()
+    {
+        if (_updater is null) return;
+        if (_updateWindow is not null && _updateWindow.IsLoaded)
+        {
+            _updateWindow.Activate();
+            return;
+        }
+        _updateWindow = new UpdateWindow(_updater, ExitApplication, _updater.LatestAvailable);
+        _updateWindow.Closed += (_, _) => _updateWindow = null;
+        _updateWindow.Show();
+        _updateWindow.Activate();
+    }
+
     private void ExitApplication()
     {
         if (Interlocked.Exchange(ref _exiting, 1) != 0) return;
+        try { _updater?.Dispose(); _updater = null; } catch { }
+        try { _updateWindow?.Close(); _updateWindow = null; } catch { }
         DisposeTrayIcon();
         _mainWindow?.ShutdownCleanly();
         try { _mainWindow?.Close(); } catch { }
@@ -707,6 +776,7 @@ public partial class App : System.Windows.Application
 
     protected override void OnExit(ExitEventArgs e)
     {
+        try { _updater?.Dispose(); _updater = null; } catch { }
         DisposeTrayIcon();
         _mainWindow?.ShutdownCleanly();
         if (_singleInstanceMutex is not null)

@@ -2,6 +2,9 @@
 **/bin/
 **/obj/
 **/publish_win64/
+**/publish-win-x64/
+release-out/
+installer/payload.zip
 **/qa_preview/
 **/target/
 **/node_modules/
