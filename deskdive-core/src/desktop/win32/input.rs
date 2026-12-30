@@ -341,6 +341,47 @@ fn source(flags: u32, injected: u32, marker: usize) -> InputSource {
     }
 }
 
+fn is_on_pill(pt: POINT) -> bool {
+    unsafe {
+        let hwnd = WindowFromPoint(pt);
+        if hwnd.is_null() {
+            return false;
+        }
+        if !GetPropW(hwnd, PILL_PROPERTY).is_null() {
+            return true;
+        }
+        let root = GetAncestor(hwnd, GA_ROOT);
+        !root.is_null() && root != hwnd && !GetPropW(root, PILL_PROPERTY).is_null()
+    }
+}
+
+fn is_opal_control_hotkey(vk: u16) -> bool {
+    // Ignore bare modifiers (so starting Ctrl+Alt+M / Ctrl+Shift+Space never triggers takeover)
+    // and ignore Opal's own control hotkeys (Ctrl+Alt+M Mute, Ctrl+Alt+Space Voice, etc.).
+    if matches!(
+        vk,
+        VK_CONTROL
+            | VK_LCONTROL
+            | VK_RCONTROL
+            | VK_MENU
+            | VK_LMENU
+            | VK_RMENU
+            | VK_SHIFT
+            | VK_LSHIFT
+            | VK_RSHIFT
+            | VK_LWIN
+            | VK_RWIN
+    ) {
+        return true;
+    }
+    let ctrl = unsafe { GetAsyncKeyState(i32::from(VK_CONTROL)) } < 0;
+    let alt = unsafe { GetAsyncKeyState(i32::from(VK_MENU)) } < 0;
+    if ctrl && alt && matches!(vk, 0x4D /* M */ | 0x20 /* Space */ | 0x43 /* C */ | 0x56 /* V */) {
+        return true;
+    }
+    false
+}
+
 impl Watch {
     fn emit(&self, source: InputSource, kind: InputKind) {
         let _ = self.tx.send(Ok(InputEvent {
@@ -367,7 +408,9 @@ impl Watch {
             WM_MOUSEMOVE => {
                 let dx = f64::from(event.pt.x) - f64::from(previous.x);
                 let dy = f64::from(event.pt.y) - f64::from(previous.y);
-                if src == InputSource::Physical && recent_synthetic_echo(dx, dy) {
+                if src == InputSource::Physical
+                    && (recent_synthetic_echo(dx, dy) || is_on_pill(event.pt))
+                {
                     return;
                 }
                 InputKind::Motion { dx, dy }
@@ -386,8 +429,7 @@ impl Watch {
                     WM_MBUTTONDOWN | WM_MBUTTONUP => MouseButton::Middle,
                     _ => return,
                 };
-                let on_overlay =
-                    unsafe { !GetPropW(WindowFromPoint(event.pt), PILL_PROPERTY).is_null() };
+                let on_overlay = is_on_pill(event.pt);
                 InputKind::Button {
                     button,
                     pressed: matches!(message, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN),
@@ -400,9 +442,9 @@ impl Watch {
 
     fn on_key(&self, event: &KBDLLHOOKSTRUCT) {
         let src = source(event.flags, LLKHF_INJECTED, event.dwExtraInfo);
-        // Never let hardware volume/media keys abort an active desktop task.
+        // Never let hardware volume/media keys or Opal's own Mute/HUD hotkeys abort an active desktop task.
         if src == InputSource::Physical
-            && matches!(
+            && (matches!(
                 event.vkCode as u16,
                 VK_VOLUME_MUTE
                     | VK_VOLUME_DOWN
@@ -411,7 +453,7 @@ impl Watch {
                     | VK_MEDIA_PREV_TRACK
                     | VK_MEDIA_STOP
                     | VK_MEDIA_PLAY_PAUSE
-            )
+            ) || is_opal_control_hotkey(event.vkCode as u16))
         {
             return;
         }

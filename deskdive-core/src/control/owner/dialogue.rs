@@ -488,7 +488,12 @@ impl Owner {
             brain.clear_deferred();
             brain.pending_feedback.clear();
             brain.finishing = false;
-            if self.interrupt(Running).await.is_ok() {
+            let target_state = if self.is_headless_voice() {
+                if self.muted { Ready } else { Listening }
+            } else {
+                Running
+            };
+            if self.interrupt(target_state).await.is_ok() {
                 if self.is_headless_voice() {
                     brain.clear_deadline();
                 } else {

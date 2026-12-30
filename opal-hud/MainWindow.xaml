@@ -83,6 +83,7 @@
                     </Grid.Clip>
 
                     <!-- OPTICAL LAYER 0: Pre-Blurred Off-Thread Refracted Desktop Backdrop (0 ms GPU Blur per frame!) -->
+                    <!-- ScaleTransform MUST run before TranslateTransform so 1.10x bleed covers both edges at every pill width -->
                     <Canvas IsHitTestVisible="False">
                         <Image x:Name="MainBackdropImage"
                                Width="484"
@@ -92,8 +93,8 @@
                                RenderOptions.BitmapScalingMode="Linear">
                             <Image.RenderTransform>
                                 <TransformGroup>
-                                    <TranslateTransform x:Name="MainBackdropOffset" X="0" Y="0"/>
                                     <ScaleTransform ScaleX="1.10" ScaleY="1.12"/>
+                                    <TranslateTransform x:Name="MainBackdropOffset" X="0" Y="0"/>
                                 </TransformGroup>
                             </Image.RenderTransform>
                         </Image>
@@ -1006,9 +1007,17 @@
                         <EllipseGeometry Center="17.75,17.75" RadiusX="17.75" RadiusY="17.75"/>
                     </Grid.Clip>
                     <Canvas IsHitTestVisible="False">
-                        <Image x:Name="SplitBackdropImage" Width="484" Height="590" Stretch="Fill" RenderOptions.BitmapScalingMode="Linear">
+                        <Image x:Name="SplitBackdropImage"
+                               Width="484"
+                               Height="590"
+                               Stretch="Fill"
+                               RenderTransformOrigin="0.5,0.5"
+                               RenderOptions.BitmapScalingMode="Linear">
                             <Image.RenderTransform>
-                                <TranslateTransform x:Name="SplitBackdropOffset" X="0" Y="0"/>
+                                <TransformGroup>
+                                    <ScaleTransform ScaleX="1.10" ScaleY="1.12"/>
+                                    <TranslateTransform x:Name="SplitBackdropOffset" X="0" Y="0"/>
+                                </TransformGroup>
                             </Image.RenderTransform>
                         </Image>
                     </Canvas>

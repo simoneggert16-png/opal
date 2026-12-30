@@ -143,6 +143,13 @@ internal static class NativeMethods
         catch { }
     }
 
+    [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool SetPropW(IntPtr hWnd, string lpString, IntPtr hData);
+
+    [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    public static extern IntPtr RemovePropW(IntPtr hWnd, string lpString);
+
     [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool SetWindowPos(

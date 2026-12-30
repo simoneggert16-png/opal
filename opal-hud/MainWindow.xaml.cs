@@ -32,11 +32,15 @@ public enum IdlePillStyle
 
 public partial class MainWindow : Window
 {
+    internal const double BaseWindowWidthDip = 484.0;
+    internal const double BaseWindowHeightDip = 590.0;
+
     private const int HotkeyToggleIsland = 0x5201;  // Default: Ctrl + Shift + Space
     private const int HotkeyToggleVoice = 0x5202;   // Default: Ctrl + Alt + Space
     private const int HotkeyToggleFlow = 0x5203;    // Default: Ctrl + Shift + D
     private const int HotkeyToggleCursor = 0x5204;  // Default: Ctrl + Alt + C
     private const int HotkeyToggleVScreen = 0x5205; // Default: Ctrl + Alt + V
+    private const int HotkeyToggleMute = 0x5206;    // Default: Ctrl + Alt + M (mute without touching mouse!)
 
     private readonly MediaMonitor _mediaMonitor = new();
     private readonly AntigravityMonitor _agMonitor = new();
@@ -339,8 +343,27 @@ public partial class MainWindow : Window
         SourceInitialized += OnSourceInitialized;
         Loaded += OnLoaded;
         Deactivated += OnWindowDeactivated;
-        DpiChanged += (_, _) => Dispatcher.BeginInvoke(() => { PositionTopCenter(); RefreshLiquidBackdrop(true); });
+        DpiChanged += (_, _) => Dispatcher.BeginInvoke(() =>
+        {
+            PositionTopCenter();
+            SyncCurrentBackdropOffsets();
+            RefreshLiquidBackdrop(true);
+        });
+        SizeChanged += (_, _) =>
+        {
+            if (_previewMode) return;
+            if (Math.Abs(Width - BaseWindowWidthDip) > 0.5)
+            {
+                Width = BaseWindowWidthDip;
+                PositionTopCenter();
+            }
+            SyncCurrentBackdropOffsets();
+        };
         SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
+
+        // Pre-position on primary monitor BEFORE Show() creates the HWND so mixed-DPI systems
+        // (e.g. 200% laptop internal + 100% external primary) never spawn a 2x-wide (968 px) HWND.
+        PositionTopCenter();
     }
 
     protected override void OnClosing(CancelEventArgs e)
@@ -361,6 +384,12 @@ public partial class MainWindow : Window
             _hwnd,
             NativeMethods.WS_EX_TOOLWINDOW | NativeMethods.WS_EX_NOACTIVATE | NativeMethods.WS_EX_TOPMOST,
             flushFrame: true);
+
+        // Tag Opal's Dynamic Island HWND with DeskDive's overlay pill property so moving over
+        // or clicking Opal's Mute/Camera/Peek buttons NEVER triggers mouse takeover!
+        NativeMethods.SetPropW(_hwnd, "DeskDive.Pill", _hwnd);
+
+        PositionTopCenter();
 
         if (!_showcaseMode)
         {
@@ -388,6 +417,7 @@ public partial class MainWindow : Window
         NativeMethods.UnregisterHotKey(_hwnd, HotkeyToggleFlow);
         NativeMethods.UnregisterHotKey(_hwnd, HotkeyToggleCursor);
         NativeMethods.UnregisterHotKey(_hwnd, HotkeyToggleVScreen);
+        NativeMethods.UnregisterHotKey(_hwnd, HotkeyToggleMute);
     }
 
     private IReadOnlyList<string> RegisterConfiguredHotkeys()
@@ -397,12 +427,13 @@ public partial class MainWindow : Window
 
         UnregisterAllHotkeys();
 
-        var failed = new List<string>(5);
+        var failed = new List<string>(6);
         TryRegister(HotkeyToggleIsland, "Show / Hide Opal", _inputBindings.ToggleIslandHotkey, failed);
         TryRegister(HotkeyToggleVoice, "Opal Voice", _inputBindings.ToggleVoiceHotkey, failed);
         TryRegister(HotkeyToggleFlow, "Flow Dictation", _inputBindings.ToggleFlowHotkey, failed);
         TryRegister(HotkeyToggleCursor, "Opal Cursor", _inputBindings.ToggleCursorHotkey, failed);
         TryRegister(HotkeyToggleVScreen, "Virtual Screen", _inputBindings.ToggleVirtualScreenHotkey, failed);
+        TryRegister(HotkeyToggleMute, "Mute / Unmute Mic", "Ctrl+Alt+M", failed);
         return failed;
     }
 
@@ -524,10 +555,12 @@ public partial class MainWindow : Window
 
         IntPtr hwnd = _hwnd;
         var (rcMon, _, scaleX, scaleY, dpiX, dpiY) = GetPrimaryMonitorGeometry();
+        double logicalW = ActualWidth > 1.0 ? ActualWidth : Width;
+        double logicalH = ActualHeight > 1.0 ? ActualHeight : Height;
         int winLeft = (int)Math.Round(Left * scaleX);
         int winTop = (int)Math.Round(Top * scaleY);
-        int winW = Math.Max(32, (int)Math.Round(Width * scaleX));
-        int winH = Math.Max(32, (int)Math.Round(Height * scaleY));
+        int winW = Math.Max(32, (int)Math.Round(logicalW * scaleX));
+        int winH = Math.Max(32, (int)Math.Round(logicalH * scaleY));
 
         _ = Task.Run(() =>
         {
@@ -574,20 +607,66 @@ public partial class MainWindow : Window
         });
     }
 
-    private void SyncBackdropOffsets(double capsuleW, double splitW, double splitMargin)
+    public readonly record struct BackdropLayout(
+        double BackdropWidth,
+        double BackdropHeight,
+        double MainOffsetX,
+        double MainOffsetY,
+        double SplitOffsetX,
+        double SplitOffsetY);
+
+    public static BackdropLayout ComputeBackdropLayout(
+        double winWidth,
+        double winHeight,
+        double capsuleW,
+        double splitW,
+        double splitMargin,
+        double slideY)
     {
         double totalAssemblyW = capsuleW + (splitW > 0.5 ? splitW + splitMargin : 0.0);
-        double mainLeftInWin = (Width - totalAssemblyW) * 0.5;
-        double topInWin = 10.0 + IslandSlideTransform.Y;
+        double safeWinW = Math.Max(BaseWindowWidthDip, Math.Max(winWidth, totalAssemblyW));
+        double safeWinH = Math.Max(BaseWindowHeightDip, winHeight);
+        double mainLeftInWin = (safeWinW - totalAssemblyW) * 0.5;
+        double topInWin = 10.0 + slideY;
+        double splitLeftInWin = mainLeftInWin + capsuleW + splitMargin;
+        return new BackdropLayout(
+            safeWinW,
+            safeWinH,
+            -mainLeftInWin,
+            -topInWin,
+            -splitLeftInWin,
+            -topInWin);
+    }
 
-        MainBackdropOffset.X = -mainLeftInWin;
-        MainBackdropOffset.Y = -topInWin;
+    private void SyncCurrentBackdropOffsets()
+    {
+        double capsuleW = _lastRenderedW > 0 ? _lastRenderedW : MainCapsule.Width;
+        bool hasSplit = SplitCapsule.Visibility == Visibility.Visible && SplitCapsule.Width > 0.5;
+        SyncBackdropOffsets(capsuleW, hasSplit ? SplitCapsule.Width : 0.0, hasSplit ? SplitCapsule.Margin.Left : 0.0);
+    }
+
+    private void SyncBackdropOffsets(double capsuleW, double splitW, double splitMargin)
+    {
+        double winW = ActualWidth > 1.0 ? ActualWidth : Width;
+        double winH = ActualHeight > 1.0 ? ActualHeight : Height;
+        var layout = ComputeBackdropLayout(winW, winH, capsuleW, splitW, splitMargin, IslandSlideTransform.Y);
+
+        if (Math.Abs(MainBackdropImage.Width - layout.BackdropWidth) > 0.5)
+            MainBackdropImage.Width = layout.BackdropWidth;
+        if (Math.Abs(MainBackdropImage.Height - layout.BackdropHeight) > 0.5)
+            MainBackdropImage.Height = layout.BackdropHeight;
+
+        MainBackdropOffset.X = layout.MainOffsetX;
+        MainBackdropOffset.Y = layout.MainOffsetY;
 
         if (splitW > 0.5)
         {
-            double splitLeftInWin = mainLeftInWin + capsuleW + splitMargin;
-            SplitBackdropOffset.X = -splitLeftInWin;
-            SplitBackdropOffset.Y = -topInWin;
+            if (Math.Abs(SplitBackdropImage.Width - layout.BackdropWidth) > 0.5)
+                SplitBackdropImage.Width = layout.BackdropWidth;
+            if (Math.Abs(SplitBackdropImage.Height - layout.BackdropHeight) > 0.5)
+                SplitBackdropImage.Height = layout.BackdropHeight;
+            SplitBackdropOffset.X = layout.SplitOffsetX;
+            SplitBackdropOffset.Y = layout.SplitOffsetY;
         }
     }
 
@@ -823,11 +902,42 @@ public partial class MainWindow : Window
     {
         var (rcMon, rcWork, sx, sy, _, _) = GetPrimaryMonitorGeometry();
         _primaryMonRect = rcMon;
+        if (Math.Abs(Width - BaseWindowWidthDip) > 0.5)
+        {
+            Width = BaseWindowWidthDip;
+        }
+        double effectiveW = BaseWindowWidthDip;
         double monDipLeft = rcMon.Left / sx;
         double monDipW = rcMon.Width / sx;
         double workDipTop = rcWork.Top / sy;
-        Left = Math.Round(monDipLeft + (monDipW - Width) * 0.5);
-        Top = Math.Max(rcMon.Top / sy, Math.Round(workDipTop));
+        double targetLeft = Math.Round(monDipLeft + (monDipW - effectiveW) * 0.5);
+        double targetTop = Math.Max(rcMon.Top / sy, Math.Round(workDipTop));
+        Left = targetLeft;
+        Top = targetTop;
+
+        // Also enforce exact physical Win32 HWND width when already created so mixed-DPI WM_DPICHANGED
+        // transitions (e.g. 200% system DPI -> 100% primary display) never leave a doubled 968px HWND.
+        if (_hwnd != IntPtr.Zero)
+        {
+            int physX = (int)Math.Round(targetLeft * sx);
+            int physY = (int)Math.Round(targetTop * sy);
+            int physW = Math.Max(64, (int)Math.Round(effectiveW * sx));
+            double logicalH = Height > 100.0 ? Height : BaseWindowHeightDip;
+            int physH = Math.Max(100, (int)Math.Round(logicalH * sy));
+            NativeMethods.SetWindowPos(
+                _hwnd,
+                NativeMethods.HWND_TOPMOST,
+                physX,
+                physY,
+                physW,
+                physH,
+                NativeMethods.SWP_NOACTIVATE);
+        }
+
+        if (MainBackdropImage is not null && Math.Abs(MainBackdropImage.Width - effectiveW) > 0.5)
+            MainBackdropImage.Width = effectiveW;
+        if (SplitBackdropImage is not null && Math.Abs(SplitBackdropImage.Width - effectiveW) > 0.5)
+            SplitBackdropImage.Width = effectiveW;
     }
 
     private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
@@ -851,6 +961,18 @@ public partial class MainWindow : Window
             else if (id == HotkeyToggleVScreen)
             {
                 SetVirtualScreenMode(!VirtualScreenService.LoadPersistedMode());
+                handled = true;
+            }
+            else if (id == HotkeyToggleMute)
+            {
+                if (_voiceSnap.IsRunning)
+                {
+                    _voice.ToggleMute();
+                    _voiceSnap = _voice.Poll();
+                    _uiDirty = false;
+                    ApplyStateToUi();
+                    RecomputeTargets();
+                }
                 handled = true;
             }
         }
@@ -976,6 +1098,10 @@ public partial class MainWindow : Window
         }
 
         UnregisterAllHotkeys();
+        if (_hwnd != IntPtr.Zero)
+        {
+            try { NativeMethods.RemovePropW(_hwnd, "DeskDive.Pill"); } catch { }
+        }
         _hwndSource?.RemoveHook(WndProc);
         _hwndSource = null;
         _mouseHook?.Dispose(); _mouseHook = null;
@@ -2095,8 +2221,8 @@ public partial class MainWindow : Window
             CompactMuteBtn.Background = muted ? BrushAmber : BrushGlassCompactBg;
             CompactMuteBtn.BorderBrush = muted ? BrushGlassMuteActiveBorder : BrushGlassCompactBorder;
             CompactMuteBtn.ToolTip = muted
-                ? "Unmute microphone (Opal will listen again)"
-                : "Mute microphone — Opal keeps working while you talk";
+                ? "Unmute microphone (Ctrl+Alt+M · Opal will listen again)"
+                : "Mute microphone (Ctrl+Alt+M · Opal keeps working while you talk)";
             CompactMuteIconOn.Visibility = muted ? Visibility.Collapsed : Visibility.Visible;
             CompactMuteIconOff.Visibility = muted ? Visibility.Visible : Visibility.Collapsed;
         }
@@ -2111,8 +2237,8 @@ public partial class MainWindow : Window
             ExpandedMuteIconOff.Visibility = muted ? Visibility.Visible : Visibility.Collapsed;
             ExpandedMuteLabel.Text = muted ? "Muted" : "Mute";
             ExpandedMuteBtn.ToolTip = muted
-                ? "Unmute microphone (Opal will listen again)"
-                : "Mute microphone — Opal keeps working while you talk";
+                ? "Unmute microphone (Ctrl+Alt+M · Opal will listen again)"
+                : "Mute microphone (Ctrl+Alt+M · Opal keeps working while you talk)";
         }
 
         if (CompactLiveMediaDot is not null)
@@ -2809,7 +2935,7 @@ public partial class MainWindow : Window
             var host = new Grid { Width = canvasW, Height = canvasH };
             if (sharpWallpaper is not null)
             {
-                host.Children.Add(new System.Windows.Controls.Image { Source = sharpWallpaper, Width = 484, Height = 590, Stretch = Stretch.None, VerticalAlignment = VerticalAlignment.Top });
+                host.Children.Add(new System.Windows.Controls.Image { Source = sharpWallpaper, Width = 484, Height = 590, Stretch = Stretch.Fill, VerticalAlignment = VerticalAlignment.Top });
             }
 
             var rootGrid = (Grid)win.Content;

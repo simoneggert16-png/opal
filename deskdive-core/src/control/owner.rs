@@ -211,6 +211,15 @@ impl Owner {
         let mut state = self.status.state;
         loop {
             let draining_audio = self.finish_if_idle().await;
+            if self.is_headless_voice()
+                && self.status.state == Running
+                && self.job.is_none()
+                && self.active_command.is_none()
+                && self.pending.is_none()
+                && !crate::models::brain::live_media::is_desktop_task_active()
+            {
+                self.status.state = if self.muted { Ready } else { Listening };
+            }
             if state != self.status.state {
                 let prev = state;
                 state = self.status.state;
@@ -441,7 +450,9 @@ impl Owner {
                 } else {
                     if self.status.state == Paused {
                         let _ = self.resume().await;
-                    } else if matches!(self.status.state, Ready | Listening) && self.speech.is_none() {
+                    } else if matches!(self.status.state, Ready | Listening | Running)
+                        && self.speech.is_none()
+                    {
                         self.listen();
                         let _ = self.present().await;
                     }
@@ -452,7 +463,8 @@ impl Owner {
                         serde_json::json!({
                             "muted": self.muted,
                             "state": format!("{:?}", self.status.state),
-                            "task_active": self.job.is_some() || self.dialogue.is_some(),
+                            "task_active": self.job.is_some()
+                                || crate::models::brain::live_media::is_desktop_task_active(),
                         }),
                     );
                 }
@@ -506,8 +518,14 @@ impl Owner {
         let running = self.status.state == Running
             || (self.status.state == Listening
                 && self.takeover_until.is_some_and(|until| event.at <= until));
-        let active_mutating =
-            self.job.is_some() || self.active_command.is_some() || self.dialogue.is_some();
+        let desktop_task_active = crate::models::brain::live_media::is_desktop_task_active();
+        let active_mutating = if self.is_headless_voice() {
+            // In headless persistent Gemini Live voice mode, `self.dialogue` is the always-open
+            // audio socket — NEVER treat idle voice/camera chat as an active desktop mutation!
+            self.job.is_some() || self.active_command.is_some() || desktop_task_active
+        } else {
+            self.job.is_some() || self.active_command.is_some() || self.dialogue.is_some()
+        };
         let passive_relaxed = relaxed_desktop_mode
             && self.status.state != Reviewing
             && (!active_mutating || self.active_command_is_passive);
@@ -1290,8 +1308,19 @@ impl Owner {
                                     "ctrl" | "control" | "meta" | "cmd" | "command"
                                 )
                             });
-                        if has_enter || has_paste { 160 } else { 35 }
+                        // Give Gmail/Google/Lichess searches enough time after Enter to start
+                        // rendering real results instead of capturing a blank loading frame.
+                        if has_enter {
+                            450
+                        } else if has_paste {
+                            220
+                        } else {
+                            45
+                        }
                     }
+                    // Give standalone UI clicks enough time for modals/menus/SPA state updates
+                    // to paint before taking the post-click frame (prevents spurious double-clicks).
+                    Update::Ready(Action::Click { .. }) => 180,
                     _ => 35,
                 };
                 let result = work.execute_with_capture(update, !is_burst_mid).await?;

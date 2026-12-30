@@ -524,7 +524,14 @@ impl<D: Driver> Action<'_, D> {
                 }
                 self.glide_to(id, px_target, &monitors)
                     .await?;
-                tokio::task::yield_now().await;
+                if self.driver.auto_scope_multi_monitor() {
+                    // Brief hover settle so browser SPAs (e.g. Lichess, Gmail) register pointer-enter
+                    // cleanly before mousedown.
+                    self.wait_until(Instant::now() + Duration::from_millis(10))
+                        .await?;
+                } else {
+                    tokio::task::yield_now().await;
+                }
                 self.check()?;
                 self.resolve_current(id)?;
                 for i in 1..=*count {
@@ -535,6 +542,12 @@ impl<D: Driver> Action<'_, D> {
                     }
                     self.driver.click_count(i);
                     self.set(Held::Button(*button), true)?;
+                    if self.driver.auto_scope_multi_monitor() {
+                        // Realistic 14ms button press hold ensures Chromium/React/Lichess pointerdown+up
+                        // handlers never drop zero-duration synthetic clicks.
+                        self.wait_until(Instant::now() + Duration::from_millis(14))
+                            .await?;
+                    }
                     self.set(Held::Button(*button), false)?;
                 }
                 self.driver.click_count(0);

@@ -75,9 +75,9 @@ impl BusyVoiceDetector {
         long_horizon: bool,
     ) -> Self {
         let (min_rms, floor_mult, required_windows, effective_grace) = match (open_speakers, long_horizon) {
-            (true, true) => (950.0, 4.0, 13, grace_ms.max(700)),
+            (true, true) => (1200.0, 4.4, 18, grace_ms.max(850)),
             (true, false) => (850.0, 3.8, 12, grace_ms.max(550)),
-            (false, true) => (520.0, 3.5, 12, grace_ms.min(350)),
+            (false, true) => (820.0, 4.0, 17, grace_ms.max(450)),
             (false, false) => (480.0, 3.4, 11, grace_ms.min(300)),
         };
         Self {
