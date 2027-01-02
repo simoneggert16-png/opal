@@ -8,6 +8,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: release-${{ github.ref }}
@@ -176,6 +177,9 @@ jobs:
   sign:
     name: Authenticode Sign & Compute Post-Sign Checksums
     needs: build-windows
+    permissions:
+      contents: read
+      actions: read
     uses: ./.github/workflows/authenticode-signpath.yml
     with:
       unsigned_artifact_pattern: 'unsigned-*'
@@ -227,6 +231,11 @@ jobs:
           set -euo pipefail
           if gh release view "$TAG_NAME" >/dev/null 2>&1; then
             gh release upload "$TAG_NAME" release-assets/* --clobber
+            if [[ "$TAG_NAME" == *-* ]]; then
+              gh release edit "$TAG_NAME" --draft=false --prerelease --latest=false
+            else
+              gh release edit "$TAG_NAME" --draft=false --prerelease=false --latest
+            fi
           else
             create_args=(--title "Opal $TAG_NAME" --generate-notes)
             if [[ "$TAG_NAME" == *-* ]]; then
