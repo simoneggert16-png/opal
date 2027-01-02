@@ -49,7 +49,7 @@
                                     <TextBlock x:Name="TxtLocalVerBadge" Text="v2.0.0" Foreground="#7DD3FC" FontSize="10.5" FontWeight="SemiBold" FontFamily="Consolas"/>
                                 </Border>
                             </StackPanel>
-                            <TextBlock x:Name="TxtRepoPath" Text="C:\Users\Simon\.gemini\antigravity\scratch\OpalRepo"
+                            <TextBlock x:Name="TxtRepoPath" Text="Resolving repository…"
                                        Foreground="#71717A" FontSize="11" FontFamily="Consolas" Margin="0,2,0,0"/>
                         </StackPanel>
                     </StackPanel>
@@ -145,7 +145,7 @@
                             <StackPanel>
                                 <Grid Margin="0,0,0,10">
                                     <TextBlock Text="Target Release Version" Foreground="#FFFFFF" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                                    <TextBlock x:Name="TxtTagPreview" Text="Tag: v2.0.1" Foreground="#7DD3FC" FontSize="11.5" FontFamily="Consolas"
+                                    <TextBlock x:Name="TxtTagPreview" Text="Tag: v2.0.0" Foreground="#7DD3FC" FontSize="11.5" FontFamily="Consolas"
                                                HorizontalAlignment="Right" VerticalAlignment="Center"/>
                                 </Grid>
 
@@ -155,7 +155,7 @@
                                         <ColumnDefinition Width="Auto"/>
                                     </Grid.ColumnDefinitions>
                                     <Border Grid.Column="0" CornerRadius="10" Background="#14000000" BorderBrush="#28FFFFFF" BorderThickness="1" Margin="0,0,8,0">
-                                        <TextBox x:Name="TxtVersion" Text="2.0.1" Foreground="#FFFFFF" Background="Transparent" BorderThickness="0"
+                                        <TextBox x:Name="TxtVersion" Text="2.0.0" Foreground="#FFFFFF" Background="Transparent" BorderThickness="0"
                                                  CaretBrush="#38BDF8" FontFamily="Consolas" FontSize="15" FontWeight="SemiBold"
                                                  Padding="12,7" VerticalContentAlignment="Center" TextChanged="OnVersionTextChanged"/>
                                     </Border>
@@ -182,7 +182,7 @@
                                 <CheckBox x:Name="ChkRunTests" IsChecked="True" Style="{StaticResource PipelineCheckBox}" Margin="0,5">
                                     <StackPanel>
                                         <TextBlock Text="Run Rust + C# Test Gate" Foreground="#F4F4F5" FontSize="12" FontWeight="Medium"/>
-                                        <TextBlock Text="cargo test --lib --tests &amp; dotnet test (570+ tests)" Foreground="#71717A" FontSize="10.5"/>
+                                        <TextBlock Text="cargo test --lib --tests &amp; dotnet test" Foreground="#71717A" FontSize="10.5"/>
                                     </StackPanel>
                                 </CheckBox>
 
@@ -203,7 +203,7 @@
                                 <CheckBox x:Name="ChkGitHubRelease" IsChecked="True" Style="{StaticResource PipelineCheckBox}" Margin="0,5">
                                     <StackPanel>
                                         <TextBlock Text="Publish GitHub Release Immediately" Foreground="#F4F4F5" FontSize="12" FontWeight="Medium"/>
-                                        <TextBlock Text="All installed Opal.exe apps detect the update right away" Foreground="#71717A" FontSize="10.5"/>
+                                        <TextBlock Text="x64 live now · uncheck to wait for multi-arch CI" Foreground="#71717A" FontSize="10.5"/>
                                     </StackPanel>
                                 </CheckBox>
 
@@ -248,7 +248,7 @@
                                     <TextBox x:Name="TxtReleaseNotes" AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto"
                                              Background="Transparent" BorderThickness="0" Foreground="#E4E4E7" CaretBrush="#38BDF8"
                                              FontFamily="Consolas" FontSize="11.5" Padding="10,8"
-                                             Text="- Built-in SHA-256 verified auto-updater &amp; seamless silent relaunch&#x0a;- 1:1 native zoom-crop Spotlight precision &amp; 0 px mixed-DPI drift&#x0a;- 551/551 automated Rust &amp; C# security tests passing"/>
+                                             Text="- Built-in SHA-256 verified auto-updater &amp; seamless silent relaunch&#x0a;- 1:1 native zoom-crop Spotlight precision &amp; 0 px mixed-DPI drift&#x0a;- All automated Rust &amp; C# security tests passing"/>
                                 </Border>
                             </Grid>
                         </Border>
@@ -358,7 +358,7 @@
                     <Button Grid.Column="1" Content="Open Release Folder" Style="{StaticResource GhostPillButton}" Height="38" Padding="14,0" Margin="0,0,10,0"
                             Click="OnOpenDistFolderClick"/>
 
-                    <Button x:Name="BtnPushRelease" Grid.Column="2" Content="Push v2.0.1 Live →" Style="{StaticResource PrimaryPillButton}"
+                    <Button x:Name="BtnPushRelease" Grid.Column="2" Content="Push v2.0.0 Live →" Style="{StaticResource PrimaryPillButton}"
                             Click="OnPushReleaseClick"/>
                 </Grid>
             </Grid>

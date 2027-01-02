@@ -73,6 +73,11 @@ public partial class UpdateWindow : Window
     private async void OnChannelToggled(object sender, RoutedEventArgs e)
     {
         if (!IsLoaded || _busy) return;
+        _release = null;
+        BtnInstall.IsEnabled = false;
+        BtnInstall.Content = "Checking…";
+        TxtReleaseMeta.Text = "Switching release channel…";
+        TxtReleaseNotes.Text = string.Empty;
         await RunCheckAsync();
     }
 

@@ -64,6 +64,11 @@ public sealed class OpalInputBindings
     [JsonPropertyName("hotkey_toggle_vscreen")]
     public string ToggleVirtualScreenHotkey { get; set; } = "Ctrl+Alt+V";
 
+    [JsonPropertyName("hotkey_toggle_mute")]
+    public string ToggleMuteHotkey { get; set; } = "Ctrl+Alt+M";
+
+    private static readonly object SaveLock = new();
+
     private static readonly JsonSerializerOptions JsonOpts = new()
     {
         WriteIndented = true,
@@ -75,31 +80,53 @@ public sealed class OpalInputBindings
         "Opal",
         "input_bindings.json");
 
-    public static OpalInputBindings Load()
+    public static OpalInputBindings Load() => Load(SettingsPath);
+
+    public static OpalInputBindings Load(string path)
     {
         try
         {
-            if (File.Exists(SettingsPath))
+            if (File.Exists(path))
             {
-                var parsed = JsonSerializer.Deserialize<OpalInputBindings>(File.ReadAllText(SettingsPath), JsonOpts);
-                if (parsed is not null) return parsed;
+                using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                var parsed = JsonSerializer.Deserialize<OpalInputBindings>(fs, JsonOpts);
+                if (parsed is not null)
+                {
+                    if (string.IsNullOrWhiteSpace(parsed.ToggleMuteHotkey))
+                        parsed.ToggleMuteHotkey = "Ctrl+Alt+M";
+                    return parsed;
+                }
             }
         }
         catch { }
         return new OpalInputBindings();
     }
 
-    public void Save()
+    public void Save() => Save(SettingsPath);
+
+    public void Save(string path)
     {
-        try
+        lock (SaveLock)
         {
-            string? dir = Path.GetDirectoryName(SettingsPath);
-            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-            string tmp = SettingsPath + ".tmp";
-            File.WriteAllText(tmp, JsonSerializer.Serialize(this, JsonOpts));
-            File.Move(tmp, SettingsPath, overwrite: true);
+            string tmp = $"{path}.{Guid.NewGuid():N}.tmp";
+            try
+            {
+                string? dir = Path.GetDirectoryName(path);
+                if (!string.IsNullOrEmpty(dir))
+                {
+                    if (!OpalSecurity.HardenUserDirectory(dir))
+                        Directory.CreateDirectory(dir);
+                }
+                File.WriteAllText(tmp, JsonSerializer.Serialize(this, JsonOpts) + "\n", new System.Text.UTF8Encoding(false));
+                OpalSecurity.HardenUserFile(tmp);
+                File.Move(tmp, path, overwrite: true);
+                OpalSecurity.HardenUserFile(path);
+            }
+            catch
+            {
+                try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+            }
         }
-        catch { }
     }
 
     public static string FormatTriggerLabel(string? trigger)
@@ -271,7 +298,26 @@ public sealed class OpalInputBindings
         if (mods.HasFlag(ModifierKeys.Alt)) parts.Add("Alt");
         if (mods.HasFlag(ModifierKeys.Shift)) parts.Add("Shift");
         if (mods.HasFlag(ModifierKeys.Windows)) parts.Add("Win");
-        parts.Add(key.ToString());
+        parts.Add(FormatKeyToken(key));
         return string.Join("+", parts);
     }
+
+    private static string FormatKeyToken(Key key) => key switch
+    {
+        >= Key.D0 and <= Key.D9 => ((char)('0' + (key - Key.D0))).ToString(),
+        Key.OemMinus => "-",
+        Key.OemPlus => "+",
+        Key.OemComma => ",",
+        Key.OemPeriod => ".",
+        Key.OemQuestion => "/",
+        Key.OemSemicolon => ";",
+        Key.OemOpenBrackets => "[",
+        Key.OemCloseBrackets => "]",
+        Key.Oem3 => "`",
+        Key.OemPipe => "\\",
+        Key.OemQuotes => "'",
+        Key.Return => "Enter",
+        Key.Back => "Backspace",
+        _ => key.ToString()
+    };
 }

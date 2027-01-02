@@ -271,7 +271,13 @@ impl Verify for Gateway {
                 Some(OsPredicate::WindowTitleContains(text)) => {
                     input["predicate"] = json!({"type":"window_title_contains", "text":text});
                 }
-                Some(OsPredicate::ClipboardMatches { .. }) | None => {}
+                Some(
+                    OsPredicate::ClipboardMatches { .. }
+                    | OsPredicate::UiaTextContains { .. }
+                    | OsPredicate::UiaValueEquals { .. }
+                    | OsPredicate::UiaToggleState { .. },
+                )
+                | None => {}
             }
             Ok(input)
         })

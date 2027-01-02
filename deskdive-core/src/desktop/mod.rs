@@ -113,6 +113,40 @@ pub trait DesktopBackend: Send + Sync {
     fn capture_backend(&self) -> Option<&'static str> {
         None
     }
+    fn focus_identity(&self) -> Option<FocusIdentity> {
+        None
+    }
+    fn shell_covering(&self, _x: i32, _y: i32) -> Option<Rect> {
+        None
+    }
+    fn coverage_check(&self, _bounds: Rect) -> Result<(), DesktopError> {
+        Ok(())
+    }
+    fn observe_semantics(&self) -> Result<Vec<SemanticNode>, DesktopError> {
+        Err(DesktopError::Unavailable("UIA unavailable".into()))
+    }
+    fn act_semantic(
+        &self,
+        _node_id: u64,
+        _op: SemanticOp,
+        _keep_mouse_free: bool,
+    ) -> Result<Option<String>, DesktopError> {
+        Err(DesktopError::Unavailable("UIA unavailable".into()))
+    }
+    fn clipboard_write_text(&self, _text: &str) -> Result<(), DesktopError> {
+        Err(DesktopError::Unavailable("clipboard unavailable".into()))
+    }
+    fn clipboard_write_files(&self, _paths: &[String]) -> Result<(), DesktopError> {
+        Err(DesktopError::Unavailable("clipboard unavailable".into()))
+    }
+    fn tile_hashes(
+        &self,
+        _bounds: Rect,
+        _roi: Option<Rect>,
+        _tile_px: u32,
+    ) -> Result<Vec<u64>, DesktopError> {
+        Err(DesktopError::Unavailable("tile diff unavailable".into()))
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -144,12 +178,66 @@ pub struct MonitorInfo {
     pub primary: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WindowInfo {
     pub id: String,
     pub title: String,
     pub app: Option<String>,
     pub bounds: Option<Rect>,
+    #[serde(default)]
+    pub pid: Option<u32>,
+    #[serde(default)]
+    pub process_start_time: Option<u64>,
+    #[serde(default)]
+    pub process_name: Option<String>,
+}
+
+/// Identity of the foreground window and process used to guard against mid-action
+/// focus changes, PID reuse, or transitions into password fields.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FocusIdentity {
+    pub hwnd: isize,
+    pub pid: u32,
+    pub start_time: u64,
+    pub is_password: bool,
+}
+
+/// Bitflags describing UI Automation patterns supported by a `SemanticNode`.
+pub mod semantic_patterns {
+    pub const INVOKE: u8 = 1 << 0;
+    pub const TOGGLE: u8 = 1 << 1;
+    pub const SELECTION_ITEM: u8 = 1 << 2;
+    pub const EXPAND_COLLAPSE: u8 = 1 << 3;
+    pub const VALUE: u8 = 1 << 4;
+    pub const DEFAULT_ACTION: u8 = 1 << 5;
+}
+
+/// Normalized accessibility node returned by UI Automation observation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SemanticNode {
+    pub node_id: u64,
+    pub role: String,
+    pub title: Option<String>,
+    pub label: Option<String>,
+    pub id: Option<String>,
+    pub bounds: Option<Rect>,
+    pub enabled: bool,
+    pub secure: bool,
+    pub focused: bool,
+    pub value: Option<String>,
+    pub toggle_state: Option<bool>,
+    pub patterns: u8,
+}
+
+/// Semantic action executed directly against an accessibility node.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SemanticOp {
+    Press,
+    Focus,
+    Insert(String),
+    ReadText,
+    ReadToggle,
 }
 
 /// Virtual desktop pixels. Monitors may extend left of or above the origin.
@@ -218,6 +306,10 @@ pub enum Primitive {
     Key {
         chord: Vec<String>,
     },
+    PressHold {
+        key: String,
+        duration: std::time::Duration,
+    },
     Text(String),
 }
 
@@ -283,4 +375,12 @@ pub enum DesktopError {
     Cancelled,
     #[error("Desktop operation failed: {0}")]
     Backend(String),
+    #[error("Target occluded: {0}")]
+    Occluded(String),
+    #[error("Focus changed: {0}")]
+    FocusChanged(String),
+    #[error("Protected content: {0}")]
+    ProtectedContent(String),
+    #[error("Background focus refused: {0}")]
+    BackgroundFocusRefused(String),
 }

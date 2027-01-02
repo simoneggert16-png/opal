@@ -17,6 +17,82 @@ use super::*;
 const MARKER: usize = 0x4444_5645;
 const WARP_SETTLE_WINDOW_MS: u64 = 80;
 const WARP_ECHO_MAX_DISPLACEMENT: f64 = 18.0;
+const XBUTTON1: u16 = 0x0001;
+
+/// Outcome of a Win32 message-pump step. Treating `-1` as truthy spins forever.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)]
+pub(super) enum Pumped {
+    Message,
+    Quit,
+    Failed,
+}
+
+#[allow(dead_code)]
+pub(super) fn pumped(get_message: i32) -> Pumped {
+    match get_message {
+        0 => Pumped::Quit,
+        -1 => Pumped::Failed,
+        _ => Pumped::Message,
+    }
+}
+
+/// Whether a message-loop exit lost the hooks unexpectedly: `GetMessageW`
+/// failed (`-1`), or `WM_QUIT` arrived when shutdown was not requested.
+pub(super) fn loop_lost(pumped: Pumped, stopping: bool) -> bool {
+    match pumped {
+        Pumped::Message => false,
+        Pumped::Quit => !stopping,
+        Pumped::Failed => true,
+    }
+}
+
+/// Request shutdown even if the queue cannot accept `WM_QUIT`. Keeps the wait
+/// bounded in case a callback stalls, and only clears `active_lost` after exit.
+#[allow(dead_code)]
+pub(super) fn shutdown_monitor(
+    handle: Option<std::thread::JoinHandle<()>>,
+    stopping: &std::sync::atomic::AtomicBool,
+    active_lost: &std::sync::atomic::AtomicBool,
+    post_quit: impl FnOnce() -> bool,
+) -> bool {
+    use std::time::Duration;
+
+    stopping.store(true, Ordering::SeqCst);
+    let Some(handle) = handle else {
+        return false;
+    };
+    if !handle.is_finished() && !post_quit() {
+        active_lost.store(true, Ordering::SeqCst);
+    }
+    let start = Instant::now();
+    while !handle.is_finished() {
+        if start.elapsed() >= Duration::from_secs(1)
+            || handle.thread().id() == std::thread::current().id()
+        {
+            active_lost.store(true, Ordering::SeqCst);
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let _ = handle.join();
+    active_lost.store(false, Ordering::SeqCst);
+    true
+}
+
+/// When the hook thread dies unexpectedly, Escape double-tap can no longer be
+/// observed: emit two physical Escape presses as a fail-safe stop.
+pub(super) fn hooks_lost(at: Instant) -> [InputEvent; 2] {
+    let esc = |t| InputEvent {
+        source: InputSource::Physical,
+        at: t,
+        kind: InputKind::Key {
+            key: "Escape".into(),
+            pressed: true,
+        },
+    };
+    [esc(at), esc(at + std::time::Duration::from_millis(10))]
+}
 
 static CLOCK: OnceLock<Instant> = OnceLock::new();
 static LAST_WARP_MS: AtomicU64 = AtomicU64::new(0);
@@ -423,16 +499,30 @@ impl Watch {
                 }
             }
             _ => {
-                let button = match message {
-                    WM_LBUTTONDOWN | WM_LBUTTONUP => MouseButton::Left,
-                    WM_RBUTTONDOWN | WM_RBUTTONUP => MouseButton::Right,
-                    WM_MBUTTONDOWN | WM_MBUTTONUP => MouseButton::Middle,
+                let (button, pressed) = match message {
+                    WM_LBUTTONDOWN | WM_LBUTTONUP => {
+                        (MouseButton::Left, message == WM_LBUTTONDOWN)
+                    }
+                    WM_RBUTTONDOWN | WM_RBUTTONUP => {
+                        (MouseButton::Right, message == WM_RBUTTONDOWN)
+                    }
+                    WM_MBUTTONDOWN | WM_MBUTTONUP => {
+                        (MouseButton::Middle, message == WM_MBUTTONDOWN)
+                    }
+                    WM_XBUTTONDOWN | WM_XBUTTONUP => {
+                        // Preserve XBUTTON1 for Opal push-to-talk; treat other side buttons as takeover.
+                        let xbutton = (event.mouseData >> 16) as u16;
+                        if src == InputSource::Physical && xbutton == XBUTTON1 {
+                            return;
+                        }
+                        (MouseButton::Middle, message == WM_XBUTTONDOWN)
+                    }
                     _ => return,
                 };
                 let on_overlay = is_on_pill(event.pt);
                 InputKind::Button {
                     button,
-                    pressed: matches!(message, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN),
+                    pressed,
                     on_overlay,
                 }
             }
@@ -554,10 +644,21 @@ fn watch(
             if MsgWaitForMultipleObjectsEx(0, null(), 50, QS_ALLINPUT, MWMO_INPUTAVAILABLE)
                 == WAIT_FAILED
             {
+                if loop_lost(Pumped::Failed, tx.receiver_count() == 0) {
+                    for ev in hooks_lost(Instant::now()) {
+                        let _ = tx.send(Ok(ev));
+                    }
+                }
                 return Err(io::Error::last_os_error());
             }
             while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
                 if msg.message == WM_QUIT {
+                    let stopping = tx.receiver_count() == 0;
+                    if loop_lost(Pumped::Quit, stopping) {
+                        for ev in hooks_lost(Instant::now()) {
+                            let _ = tx.send(Ok(ev));
+                        }
+                    }
                     return Ok(());
                 }
                 DispatchMessageW(&msg);
@@ -749,5 +850,85 @@ mod tests {
                 ..
             })) if (dx - 40.0).abs() < f64::EPSILON && dy.abs() < f64::EPSILON
         ));
+    }
+
+    #[test]
+    fn xbutton_side_buttons_trigger_takeover_while_preserving_xbutton1_ptt() {
+        let (tx, mut rx) = broadcast::channel(8);
+        let watch = Watch {
+            tx,
+            cursor: Cell::default(),
+            escape_down: Cell::new(false),
+            last_warp_seq: Cell::new(LAST_WARP_SEQ.load(Ordering::Acquire)),
+        };
+        // Physical XBUTTON1 is Opal push-to-talk and must not trigger takeover.
+        let ptt = MSLLHOOKSTRUCT {
+            mouseData: u32::from(XBUTTON1) << 16,
+            ..Default::default()
+        };
+        watch.on_mouse(WM_XBUTTONDOWN, &ptt);
+        assert!(rx.try_recv().is_err());
+
+        // Physical XBUTTON2 triggers takeover cleanly.
+        let xb2 = MSLLHOOKSTRUCT {
+            mouseData: 2u32 << 16,
+            ..Default::default()
+        };
+        watch.on_mouse(WM_XBUTTONDOWN, &xb2);
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(Ok(InputEvent {
+                source: InputSource::Physical,
+                kind: InputKind::Button {
+                    button: MouseButton::Middle,
+                    pressed: true,
+                    ..
+                },
+                ..
+            }))
+        ));
+    }
+
+    #[test]
+    fn message_loop_failure_and_shutdown_monitor_behave_safely() {
+        use std::sync::{Arc, atomic::AtomicBool, mpsc::channel};
+        use std::time::Duration;
+
+        assert_eq!(pumped(1), Pumped::Message);
+        assert_eq!(pumped(0), Pumped::Quit);
+        assert_eq!(pumped(-1), Pumped::Failed);
+        assert!(!loop_lost(Pumped::Message, false));
+        assert!(!loop_lost(Pumped::Quit, true));
+        assert!(loop_lost(Pumped::Quit, false));
+        assert!(loop_lost(Pumped::Failed, false));
+        assert!(loop_lost(Pumped::Failed, true));
+
+        let events = hooks_lost(Instant::now());
+        assert_eq!(events.len(), 2);
+        for ev in &events {
+            assert!(matches!(
+                ev,
+                InputEvent {
+                    source: InputSource::Physical,
+                    kind: InputKind::Key { key, pressed: true },
+                    ..
+                } if key == "Escape"
+            ));
+        }
+
+        // Shutdown succeeds cleanly even if PostThreadMessage(WM_QUIT) fails.
+        let stopping = Arc::new(AtomicBool::new(false));
+        let worker_stop = Arc::clone(&stopping);
+        let (tick_tx, tick_rx) = channel();
+        let handle = std::thread::spawn(move || {
+            tick_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+            assert!(worker_stop.load(Ordering::SeqCst));
+        });
+        let lost = AtomicBool::new(true);
+        assert!(shutdown_monitor(Some(handle), &stopping, &lost, || {
+            tick_tx.send(()).unwrap();
+            false
+        }));
+        assert!(!lost.load(Ordering::SeqCst));
     }
 }

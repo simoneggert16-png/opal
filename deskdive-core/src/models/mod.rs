@@ -91,6 +91,7 @@ pub enum BrainEvent {
 pub enum Target {
     Point(NormPoint),
     Query(String),
+    Node(u64),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -164,6 +165,24 @@ pub enum OsPredicate {
     ClipboardMatches {
         expected_digest: u64,
         actual_digest: u64,
+    },
+    /// Local UIA text readback (never populated for password fields).
+    UiaTextContains {
+        node_id: Option<u64>,
+        needle: String,
+        observed: Option<String>,
+    },
+    /// Local UIA exact value readback (never populated for password fields).
+    UiaValueEquals {
+        node_id: Option<u64>,
+        expected: String,
+        observed: Option<String>,
+    },
+    /// Local UIA checkbox/toggle readback verification.
+    UiaToggleState {
+        node_id: u64,
+        expected: bool,
+        observed: Option<bool>,
     },
 }
 

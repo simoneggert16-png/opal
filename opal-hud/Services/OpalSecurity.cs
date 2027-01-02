@@ -241,6 +241,18 @@ public static class OpalSecurity
         catch { }
     }
 
+    private static void HardenDirectoryAndSubdirs(string rootPath, params string[] subDirs)
+    {
+        if (!HardenUserDirectory(rootPath)) return;
+        HardenExistingFilesInDirectory(rootPath);
+        foreach (string sub in subDirs)
+        {
+            string subPath = Path.Combine(rootPath, sub);
+            if (Directory.Exists(subPath) && HardenUserDirectory(subPath))
+                HardenExistingFilesInDirectory(subPath);
+        }
+    }
+
     public static void HardenDefaultOpalDirectories()
     {
         string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
@@ -250,14 +262,13 @@ public static class OpalSecurity
         string localDeskDive = Path.Combine(localAppData, "DeskDive");
         string deskdiveCfg = Path.Combine(userProfile, ".config", "deskdive");
 
-        if (HardenUserDirectory(localOpal))
-            HardenExistingFilesInDirectory(localOpal);
+        HardenDirectoryAndSubdirs(localOpal, "logs", "tmp", "VirtualScreen");
 
-        if (Directory.Exists(localDeskDive) && HardenUserDirectory(localDeskDive))
-            HardenExistingFilesInDirectory(localDeskDive);
+        if (Directory.Exists(localDeskDive))
+            HardenDirectoryAndSubdirs(localDeskDive, "logs", "tmp");
 
-        if (Directory.Exists(deskdiveCfg) && HardenUserDirectory(deskdiveCfg))
-            HardenExistingFilesInDirectory(deskdiveCfg);
+        if (Directory.Exists(deskdiveCfg))
+            HardenDirectoryAndSubdirs(deskdiveCfg, "logs");
     }
 
     public static string SanitizeInboxLine(string? raw)

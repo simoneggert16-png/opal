@@ -74,7 +74,7 @@ fn identical(a: &Update, b: &Update) -> bool {
     }
 }
 
-pub(super) fn shell(text: &str) -> bool {
+pub(crate) fn shell(text: &str) -> bool {
     let lower = text.to_lowercase();
     let collapsed = lower.split_whitespace().collect::<Vec<_>>().join(" ");
     // Normalize whitespace around pipes so `foo|sh`, `foo |  bash`, etc. all normalize cleanly.
@@ -423,8 +423,8 @@ pub(super) fn destructive(label: &str) -> bool {
 }
 
 /// High-risk actions strictly blocked in unattended/headless voice mode (where no desktop
-/// Confirm button exists). Covers English + German destructive, financial, permission,
-/// account-cancellation, and shell-execution intents.
+/// Confirm button exists). Covers English + German + French destructive, financial,
+/// permission, send/publish, shutdown, account-cancellation, and shell-execution intents.
 pub(super) fn high_risk_headless(label: &str) -> bool {
     if shell(label) {
         return true;
@@ -451,6 +451,9 @@ pub(super) fn high_risk_headless(label: &str) -> bool {
                     | "allow"
                     | "uninstall"
                     | "transfer"
+                    | "send"
+                    | "publish"
+                    | "shutdown"
                     | "löschen"
                     | "loeschen"
                     | "entfernen"
@@ -469,8 +472,106 @@ pub(super) fn high_risk_headless(label: &str) -> bool {
                     | "freigeben"
                     | "genehmigen"
                     | "erlauben"
+                    | "senden"
+                    | "veröffentlichen"
+                    | "veroeffentlichen"
+                    | "herunterfahren"
+                    | "supprimer"
+                    | "effacer"
+                    | "corbeille"
+                    | "acheter"
+                    | "payer"
+                    | "commander"
+                    | "résilier"
+                    | "resilier"
+                    | "annuler"
+                    | "formater"
+                    | "désinstaller"
+                    | "desinstaller"
+                    | "virer"
+                    | "virement"
+                    | "transférer"
+                    | "transferer"
+                    | "autoriser"
+                    | "approuver"
+                    | "révoquer"
+                    | "revoquer"
+                    | "accès"
+                    | "acces"
+                    | "envoyer"
+                    | "publier"
+                    | "éteindre"
+                    | "eteindre"
             )
         })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct UiInteractSpec {
+    pub action: String,
+    pub target: Option<String>,
+    pub node_id: Option<u64>,
+    pub value: Option<String>,
+}
+
+pub(super) fn parse_ui_interact(raw: &str) -> Result<UiInteractSpec, &'static str> {
+    let value: serde_json::Value =
+        serde_json::from_str(raw.trim()).map_err(|_| "Invalid ui_interact JSON target")?;
+    let obj = value
+        .as_object()
+        .ok_or("ui_interact target must be a JSON object")?;
+    let action = obj
+        .get("action")
+        .and_then(serde_json::Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .ok_or("ui_interact requires an action field")?;
+    if !matches!(
+        action.as_str(),
+        "invoke" | "toggle" | "set_value" | "select" | "expand" | "focus" | "read_text" | "snapshot"
+    ) {
+        return Err("Unsupported ui_interact action");
+    }
+    let node_id = match obj.get("node_id") {
+        Some(v) if v.is_null() => None,
+        Some(v) => Some(
+            v.as_u64()
+                .filter(|id| *id > 0)
+                .ok_or("ui_interact node_id must be a positive integer")?,
+        ),
+        None => None,
+    };
+    let target = match obj.get("target") {
+        Some(v) if v.is_null() => None,
+        Some(v) => {
+            let s = v
+                .as_str()
+                .map(str::trim)
+                .ok_or("ui_interact target must be a string")?;
+            (!s.is_empty()).then(|| s.to_owned())
+        }
+        None => None,
+    };
+    if action != "snapshot" && node_id.is_none() && target.is_none() {
+        return Err("ui_interact requires target or node_id");
+    }
+    let text_value = match obj.get("value") {
+        Some(v) if v.is_null() => None,
+        Some(v) => Some(
+            v.as_str()
+                .ok_or("ui_interact value must be a string")?
+                .to_owned(),
+        ),
+        None => None,
+    };
+    if action == "set_value" && text_value.is_none() {
+        return Err("ui_interact set_value requires a value field");
+    }
+    Ok(UiInteractSpec {
+        action,
+        target,
+        node_id,
+        value: text_value,
+    })
 }
 
 /// Whether an update acts on the desktop (moves or clicks the pointer, presses
@@ -487,9 +588,11 @@ pub(super) fn acts_on_desktop(update: &Update) -> bool {
             | Action::Draw { .. }
             | Action::Scroll { .. }
             | Action::Key { .. }
+            | Action::PressHold { .. }
             | Action::Text(_) => true,
             Action::Inspect { .. }
             | Action::Wait(_)
+            | Action::WaitFor { .. }
             | Action::Stop
             | Action::Circle { .. }
             | Action::Box { .. }
@@ -517,6 +620,23 @@ pub(super) fn classify(update: &Update, review_id: u64, timeout: Duration) -> Ga
                         || (matches!(key.as_str(), "enter" | "return") && has_multi)
                 })
         }
+        Update::Ready(Action::PressHold { key, duration_ms }) => {
+            let trimmed = key.trim();
+            if trimmed.is_empty() {
+                return Gate::Block("Empty key name".into());
+            }
+            if *duration_ms > 3000 {
+                return Gate::Block("PressHold duration exceeds 3000ms".into());
+            }
+            let lower = trimmed.to_ascii_lowercase();
+            matches!(lower.as_str(), "delete" | "del" | "backspace")
+        }
+        Update::Ready(Action::WaitFor { timeout_ms, .. }) => {
+            if *timeout_ms > 10_000 {
+                return Gate::Block("wait_for timeout exceeds 10000ms".into());
+            }
+            false
+        }
         Update::Ready(Action::Text(text)) => shell(text),
         Update::Ready(Action::Click {
             target: Target::Query(label),
@@ -531,11 +651,41 @@ pub(super) fn classify(update: &Update, review_id: u64, timeout: Duration) -> Ga
             target,
             expected_effect,
         } => {
-            destructive(intent)
-                || shell(target)
-                || destructive(target)
-                || destructive(expected_effect)
-                || (intent.eq_ignore_ascii_case("launch_app") && shell_interpreter_app(target))
+            let intent_lower = intent.to_ascii_lowercase();
+            if intent_lower == "search_url" {
+                if let Err(err) = native::parse_and_build_search_url(target) {
+                    return Gate::Block(err);
+                }
+                shell(target) || destructive(expected_effect)
+            } else if intent_lower == "ui_interact" {
+                let spec = match parse_ui_interact(target) {
+                    Ok(spec) => spec,
+                    Err(err) => return Gate::Block(err.into()),
+                };
+                if matches!(spec.action.as_str(), "snapshot" | "read_text") {
+                    false
+                } else {
+                    spec.target
+                        .as_deref()
+                        .is_some_and(|t| shell(t) || destructive(t))
+                        || spec
+                            .value
+                            .as_deref()
+                            .is_some_and(|v| shell(v) || destructive(v))
+                        || destructive(expected_effect)
+                }
+            } else if matches!(
+                intent_lower.as_str(),
+                "clipboard_paste_files" | "clipboard_files"
+            ) {
+                true
+            } else {
+                destructive(intent)
+                    || shell(target)
+                    || destructive(target)
+                    || destructive(expected_effect)
+                    || (intent_lower == "launch_app" && shell_interpreter_app(target))
+            }
         }
         _ => false,
     };
@@ -549,14 +699,27 @@ pub(super) fn classify(update: &Update, review_id: u64, timeout: Duration) -> Ga
     }
 }
 
+#[cfg(test)]
 pub(super) fn summary(update: &Update) -> String {
+    summary_redacted(update, false)
+}
+
+pub(super) fn summary_redacted(update: &Update, password_focused: bool) -> String {
     let detail = match update {
         Update::Ready(Action::Key { chord }) => chord.join("+"),
+        Update::Ready(Action::PressHold { key, duration_ms }) => {
+            format!("Hold {key} {duration_ms}ms")
+        }
+        Update::Ready(Action::Text(_)) if password_focused => "Type [hidden]".into(),
         Update::Ready(Action::Text(text)) => format!("Type {text}"),
         Update::Ready(Action::Click {
             target: Target::Query(label),
             ..
         }) => format!("Click {label}"),
+        Update::Ready(Action::Click {
+            target: Target::Node(id),
+            ..
+        }) => format!("Click node #{id}"),
         Update::Ready(Action::Drag {
             from: Target::Query(label),
             ..
@@ -565,6 +728,21 @@ pub(super) fn summary(update: &Update) -> String {
             to: Target::Query(label),
             ..
         }) => format!("Drag to {label}"),
+        Update::SemanticAction { intent, target, .. }
+            if password_focused
+                && intent.eq_ignore_ascii_case("clipboard_paste")
+                && !target.is_empty() =>
+        {
+            "Paste [hidden]".into()
+        }
+        Update::SemanticAction { intent, .. }
+            if matches!(
+                intent.to_ascii_lowercase().as_str(),
+                "clipboard_paste_files" | "clipboard_files"
+            ) =>
+        {
+            "Paste files".into()
+        }
         Update::SemanticAction {
             expected_effect, ..
         } if destructive(expected_effect) => expected_effect.clone(),
@@ -575,11 +753,24 @@ pub(super) fn summary(update: &Update) -> String {
 }
 
 // The frozen observation has no element identity. Require the same focus,
-// display layout and image, allowing only small per-channel capture noise
-// and negligible localized caret/clock churn on real desktop captures.
+// process PID/start-time, display layout and image, allowing only small
+// per-channel capture noise and negligible localized caret/clock churn on
+// real desktop captures.
 // The human pointer can move independently of the target during confirmation.
 pub(super) fn recheck(before: &Observation, after: &Observation) -> Gate {
     const MAX_CHANNEL_DRIFT: u8 = 8;
+    if let (Some(bw), Some(aw)) = (&before.active_window, &after.active_window) {
+        if let (Some(bp), Some(ap)) = (bw.pid, aw.pid)
+            && bp != ap
+        {
+            return Gate::Block(crate::ui_copy::ERR_DRIFT_CANCELLED.into());
+        }
+        if let (Some(bs), Some(as_)) = (bw.process_start_time, aw.process_start_time)
+            && bs != as_
+        {
+            return Gate::Block(crate::ui_copy::ERR_DRIFT_CANCELLED.into());
+        }
+    }
     if before.bounds != after.bounds
         || before.monitors != after.monitors
         || before.active_window != after.active_window
@@ -782,6 +973,7 @@ mod tests {
             title: title.into(),
             app: Some(app.into()),
             bounds: None,
+            ..Default::default()
         };
         assert!(is_shell_or_run_window(Some(&win("#32770", "Run"))));
         assert!(is_shell_or_run_window(Some(&win("#32770", "Ausführen"))));
@@ -789,5 +981,195 @@ mod tests {
         assert!(is_shell_or_run_window(Some(&win("Cascadia_Hosting_Window_Class", "Tab"))));
         assert!(is_shell_or_run_window(Some(&win("App", "Windows PowerShell"))));
         assert!(!is_shell_or_run_window(Some(&win("Editor", "Draft"))));
+    }
+
+    #[test]
+    fn high_risk_headless_covers_fr_de_en_tokens() {
+        for token in [
+            "supprimer",
+            "effacer",
+            "corbeille",
+            "acheter",
+            "payer",
+            "commander",
+            "résilier",
+            "resilier",
+            "annuler",
+            "formater",
+            "désinstaller",
+            "desinstaller",
+            "virer",
+            "virement",
+            "transférer",
+            "transferer",
+            "autoriser",
+            "approuver",
+            "révoquer",
+            "revoquer",
+            "permission",
+            "permissions",
+            "accès",
+            "acces",
+            "send",
+            "senden",
+            "envoyer",
+            "publish",
+            "veröffentlichen",
+            "publier",
+            "shutdown",
+            "herunterfahren",
+            "éteindre",
+        ] {
+            assert!(high_risk_headless(token), "expected high_risk_headless({token})");
+        }
+        assert!(!high_risk_headless("open spotify"));
+        assert!(!high_risk_headless("scroll down"));
+    }
+
+    #[test]
+    fn summary_redacted_hides_password_text_and_clipboard_paste() {
+        let text_update = Update::Ready(Action::Text("supersecret123".into()));
+        assert_eq!(summary(&text_update), "Type supersecret123");
+        assert_eq!(summary_redacted(&text_update, true), "Type [hidden]");
+
+        let paste_update = Update::SemanticAction {
+            intent: "clipboard_paste".into(),
+            target: "my-secret-token".into(),
+            expected_effect: "Paste".into(),
+        };
+        assert_eq!(summary_redacted(&paste_update, false), "clipboard_paste my-secret-token");
+        assert_eq!(summary_redacted(&paste_update, true), "Paste [hidden]");
+
+        let empty_paste = Update::SemanticAction {
+            intent: "clipboard_paste".into(),
+            target: String::new(),
+            expected_effect: "Paste".into(),
+        };
+        assert_eq!(summary_redacted(&empty_paste, true), "clipboard_paste");
+    }
+
+    #[test]
+    fn press_hold_and_clipboard_files_and_search_url_and_ui_interact_are_gated() {
+        let timeout = Duration::from_secs(10);
+        assert!(matches!(
+            classify(&Update::Ready(Action::PressHold { key: " ".into(), duration_ms: 100 }), 1, timeout),
+            Gate::Block(_)
+        ));
+        assert!(matches!(
+            classify(&Update::Ready(Action::PressHold { key: "w".into(), duration_ms: 3001 }), 1, timeout),
+            Gate::Block(_)
+        ));
+        for danger in ["delete", "del", "Backspace"] {
+            assert!(matches!(
+                classify(&Update::Ready(Action::PressHold { key: danger.into(), duration_ms: 200 }), 1, timeout),
+                Gate::Review { .. }
+            ));
+        }
+        assert_eq!(
+            classify(&Update::Ready(Action::PressHold { key: "w".into(), duration_ms: 500 }), 1, timeout),
+            Gate::Allow
+        );
+        assert!(!acts_on_desktop(&Update::Ready(Action::WaitFor {
+            condition: WaitCondition::Change,
+            timeout_ms: 1000,
+            poll_ms: None,
+            roi: None,
+            min_change_fraction: None,
+        })));
+        assert!(acts_on_desktop(&Update::Ready(Action::PressHold {
+            key: "w".into(),
+            duration_ms: 200,
+        })));
+        assert!(matches!(
+            classify(
+                &Update::SemanticAction {
+                    intent: "clipboard_paste_files".into(),
+                    target: r#"["C:/tmp/a.png"]"#.into(),
+                    expected_effect: "Attach file".into(),
+                },
+                2,
+                timeout,
+            ),
+            Gate::Review { .. }
+        ));
+        assert_eq!(
+            classify(
+                &Update::SemanticAction {
+                    intent: "search_url".into(),
+                    target: "galaxus:usb kabel".into(),
+                    expected_effect: "Search galaxus".into(),
+                },
+                3,
+                timeout,
+            ),
+            Gate::Allow
+        );
+        assert!(matches!(
+            classify(
+                &Update::SemanticAction {
+                    intent: "search_url".into(),
+                    target: "evil:test".into(),
+                    expected_effect: "Search".into(),
+                },
+                4,
+                timeout,
+            ),
+            Gate::Block(_)
+        ));
+        assert_eq!(
+            classify(
+                &Update::SemanticAction {
+                    intent: "ui_interact".into(),
+                    target: r#"{"action":"snapshot"}"#.into(),
+                    expected_effect: "Read tree".into(),
+                },
+                5,
+                timeout,
+            ),
+            Gate::Allow
+        );
+        assert!(matches!(
+            classify(
+                &Update::SemanticAction {
+                    intent: "ui_interact".into(),
+                    target: r#"{"action":"invoke","target":"Delete item"}"#.into(),
+                    expected_effect: "Press".into(),
+                },
+                6,
+                timeout,
+            ),
+            Gate::Review { .. }
+        ));
+    }
+
+    #[test]
+    fn recheck_fails_closed_on_pid_or_start_time_mismatch() {
+        let frame = Arc::new(image::RgbaImage::from_pixel(4, 4, image::Rgba([0, 0, 0, 255])));
+        let make_obs = |pid, start_time| Observation {
+            observation_id: 1,
+            captured_at: Instant::now(),
+            bounds: Rect { x: 0, y: 0, width: 4, height: 4 },
+            frame: frame.clone(),
+            monitors: Vec::new(),
+            active_window: Some(WindowInfo {
+                id: "0x10".into(),
+                title: "App".into(),
+                app: Some("App".into()),
+                bounds: None,
+                pid,
+                process_start_time: start_time,
+                process_name: None,
+            }),
+            pointer: None,
+        };
+        assert_eq!(recheck(&make_obs(Some(100), Some(1)), &make_obs(Some(100), Some(1))), Gate::Allow);
+        assert!(matches!(
+            recheck(&make_obs(Some(100), Some(1)), &make_obs(Some(200), Some(1))),
+            Gate::Block(_)
+        ));
+        assert!(matches!(
+            recheck(&make_obs(Some(100), Some(1)), &make_obs(Some(100), Some(2))),
+            Gate::Block(_)
+        ));
     }
 }

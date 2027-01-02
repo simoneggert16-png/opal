@@ -39,6 +39,7 @@ pub(super) fn goal(action: Action) -> Result<MotorGoal, ControlError> {
     let valid = |target: &Target| match target {
         Target::Point(point) => canvas::point(*point),
         Target::Query(query) => !query.trim().is_empty(),
+        Target::Node(id) => *id > 0,
     };
     if !match &goal {
         MotorGoal::Drag { from, to } => valid(from) && valid(to),
@@ -73,7 +74,106 @@ pub(super) fn needs_continuous_samples(goal: &MotorGoal) -> bool {
     }
 }
 
+fn node_center_in_screen(bounds: Rect, screen: Rect) -> Result<(NormPoint, Rect), ControlError> {
+    if bounds.width == 0 || bounds.height == 0 || screen.width == 0 || screen.height == 0 {
+        return Err(ModelError::Protocol("Semantic node has empty bounds".into()).into());
+    }
+    let left = bounds.x.max(screen.x);
+    let top = bounds.y.max(screen.y);
+    let right = bounds
+        .x
+        .saturating_add(bounds.width as i32)
+        .min(screen.x.saturating_add(screen.width as i32));
+    let bottom = bounds
+        .y
+        .saturating_add(bounds.height as i32)
+        .min(screen.y.saturating_add(screen.height as i32));
+    if right <= left || bottom <= top {
+        return Err(ModelError::Protocol("Semantic node is outside observation bounds".into()).into());
+    }
+    let clipped = Rect {
+        x: left,
+        y: top,
+        width: (right - left) as u32,
+        height: (bottom - top) as u32,
+    };
+    let cx = f64::from(left - screen.x) + f64::from(clipped.width.saturating_sub(1)) / 2.0;
+    let cy = f64::from(top - screen.y) + f64::from(clipped.height.saturating_sub(1)) / 2.0;
+    let point = NormPoint {
+        x: (cx / f64::from(screen.width.saturating_sub(1).max(1))).clamp(0.0, 1.0),
+        y: (cy / f64::from(screen.height.saturating_sub(1).max(1))).clamp(0.0, 1.0),
+    };
+    Ok((point, clipped))
+}
+
 impl Work {
+    pub(super) fn resolve_node_target(
+        &self,
+        screen: Rect,
+        node_id: u64,
+    ) -> Result<(NormPoint, Option<Rect>), ControlError> {
+        let nodes = self.desktop.observe_semantics()?;
+        let node = nodes
+            .into_iter()
+            .find(|n| n.node_id == node_id)
+            .ok_or_else(|| ModelError::Protocol(format!("Semantic node {node_id} not found")))?;
+        let bounds = node
+            .bounds
+            .ok_or_else(|| ModelError::Protocol(format!("Semantic node {node_id} has no bounds")))?;
+        let (point, clipped) = node_center_in_screen(bounds, screen)?;
+        Ok((point, Some(clipped)))
+    }
+
+    fn resolve_nodes_in_goal(
+        &self,
+        screen: Rect,
+        goal: MotorGoal,
+    ) -> Result<(MotorGoal, Vec<Option<Rect>>), ControlError> {
+        let map_target = |t: Target| -> Result<(Target, Option<Rect>), ControlError> {
+            match t {
+                Target::Node(id) => {
+                    let (pt, bounds) = self.resolve_node_target(screen, id)?;
+                    Ok((Target::Point(pt), bounds))
+                }
+                other => Ok((other, None)),
+            }
+        };
+        Ok(match goal {
+            MotorGoal::Locate { query } => {
+                let (query, b) = map_target(query)?;
+                (MotorGoal::Locate { query }, vec![b])
+            }
+            MotorGoal::Move { query } => {
+                let (query, b) = map_target(query)?;
+                (MotorGoal::Move { query }, vec![b])
+            }
+            MotorGoal::Click {
+                query,
+                button,
+                count,
+            } => {
+                let (query, b) = map_target(query)?;
+                (
+                    MotorGoal::Click {
+                        query,
+                        button,
+                        count,
+                    },
+                    vec![b],
+                )
+            }
+            MotorGoal::Scroll { target, delta } => {
+                let (target, b) = map_target(target)?;
+                (MotorGoal::Scroll { target, delta }, vec![b])
+            }
+            MotorGoal::Drag { from, to } => {
+                let (from, bf) = map_target(from)?;
+                let (to, bt) = map_target(to)?;
+                (MotorGoal::Drag { from, to }, vec![bf, bt])
+            }
+        })
+    }
+
     pub async fn drive(
         &mut self,
         before: &Observation,
@@ -81,13 +181,20 @@ impl Work {
     ) -> Result<Receipt, ControlError> {
         let started_at = Instant::now();
         let id = before.observation_id;
+        let (goal, node_bounds) = self.resolve_nodes_in_goal(before.bounds, goal)?;
         let targets = if self.continuous && needs_continuous_samples(&goal) {
             match self.stream_motion(before, &goal).await? {
                 StreamOutcome::Receipt(receipt) => return Ok(receipt),
                 StreamOutcome::Targets(targets) => targets,
             }
         } else if !self.continuous || matches!(goal, MotorGoal::Locate { .. }) {
-            self.targets(before, goal.clone()).await?
+            let mut list = self.targets(before, goal.clone()).await?;
+            if let (Some(slot), Some(Some(bounds))) = (list.first_mut(), node_bounds.first())
+                && slot.1.is_none()
+            {
+                slot.1 = Some(*bounds);
+            }
+            list
         } else {
             let mut list = Vec::with_capacity(2);
             match &goal {

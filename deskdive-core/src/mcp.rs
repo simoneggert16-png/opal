@@ -30,6 +30,8 @@ const MAX_WAIT_DURATION: Duration = Duration::from_millis(10_000);
 const MAX_KEY_CHORD_LEN: usize = 8;
 const MAX_KEY_NAME_BYTES: usize = 64;
 const MAX_QUERY_BYTES: usize = 512;
+const MAX_WAIT_FOR_TIMEOUT_MS: u64 = 10_000;
+const MAX_PRESS_HOLD_MS: u64 = 3_000;
 const MAX_SEMANTIC_TARGET_BYTES: usize = 2048;
 const MAX_SEMANTIC_EFFECT_BYTES: usize = 512;
 
@@ -244,9 +246,13 @@ fn tools() -> Value {
         "properties":{"x":{"type":"number","minimum":0,"maximum":1},"y":{"type":"number","minimum":0,"maximum":1}}
     });
     let target = json!({"type":"object","minProperties":1,"maxProperties":1,"additionalProperties":false,
-        "properties":{"point":point,"query":{"type":"string","maxLength":MAX_QUERY_BYTES}}});
+        "properties":{"point":point,"query":{"type":"string","maxLength":MAX_QUERY_BYTES},"node":positive}});
     let rect = json!({"type":"object","required":["x","y","width","height"],
         "properties":{"x":{"type":"integer"},"y":{"type":"integer"},"width":positive,"height":positive}});
+    let wait_condition = json!({
+        "description":"Either \"change\" or an object with one of text_appears, text_gone, title_contains.",
+        "type":["string","object"]
+    });
     let envelope = json!({
         "type":"object","required":["session_id","generation_id","seq","command_id","scene_revision"],
         "properties":{"session_id":text,"generation_id":number,"seq":number,"command_id":text,
@@ -272,12 +278,14 @@ fn tools() -> Value {
         "properties":{
             "text":{"type":"string","maxLength":MAX_TEXT_BYTES,"description":"Type literal text via Unicode injection; this is not a physical key press, so pages may see an empty KeyboardEvent.code. For a real key press (games, shortcut handlers), use key with a single-character chord instead."},
             "key":{"type":"object","description":"Press a real key chord, e.g. {\"chord\":[\"Down\"]} or {\"chord\":[\"s\"]} for a single printable character as a virtual-key press.","required":["chord"],"properties":{"chord":{"type":"array","items":{"type":"string","maxLength":MAX_KEY_NAME_BYTES},"minItems":1,"maxItems":MAX_KEY_CHORD_LEN}}},
+            "press_hold":{"type":"object","description":"Hold a single key down for up to 3000ms (cancel-safe release).","required":["key","duration_ms"],"properties":{"key":{"type":"string","minLength":1,"maxLength":MAX_KEY_NAME_BYTES},"duration_ms":{"type":"integer","minimum":1,"maximum":MAX_PRESS_HOLD_MS}}},
             "click":{"type":"object","required":["target","button","count"],"properties":{"target":target,"button":{"type":"string","enum":["left","right","middle"]},"count":{"type":"integer","minimum":1,"maximum":MAX_CLICK_COUNT}}},
             "move":{"type":"object","required":["target"],"properties":{"target":target}},
             "drag":{"type":"object","required":["from","to"],"properties":{"from":target,"to":target}},
             "scroll":{"type":"object","required":["target","delta"],"properties":{"target":target,"delta":{"type":"integer"}}},
             "inspect":{"type":"object","properties":{"target":target}},
             "wait":{"type":"object","required":["secs","nanos"],"properties":{"secs":{"type":"integer","minimum":0,"maximum":10},"nanos":number}},
+            "wait_for":{"type":"object","description":"Zero-LLM local watcher for screen change, UIA text, or foreground title.","required":["condition","timeout_ms"],"properties":{"condition":wait_condition,"timeout_ms":{"type":"integer","minimum":1,"maximum":MAX_WAIT_FOR_TIMEOUT_MS},"poll_ms":{"type":"integer","minimum":40,"maximum":250},"roi":rect,"min_change_fraction":{"type":"number","exclusiveMinimum":0,"maximum":1}}},
             "circle":circle,
             "box":box_shape,
             "arrow":arrow,
@@ -286,7 +294,7 @@ fn tools() -> Value {
     });
     let update = json!({"type":"object","minProperties":1,"maxProperties":1,"additionalProperties":false,
         "properties":{"ready":action,"semantic_action":{"type":"object","required":["intent","target","expected_effect"],
-            "properties":{"intent":{"type":"string","enum":["open_url","launch_app","focus_window","clipboard_paste"],"description":"Use open_url, launch_app, focus_window or clipboard_paste for native operations."},"target":{"type":"string","maxLength":MAX_SEMANTIC_TARGET_BYTES},"expected_effect":{"type":"string","maxLength":MAX_SEMANTIC_EFFECT_BYTES}}}}});
+            "properties":{"intent":{"type":"string","enum":["open_url","launch_app","focus_window","clipboard_paste","clipboard_paste_files","search_url","ui_interact"],"description":"Native desktop semantic operations."},"target":{"type":"string","maxLength":MAX_SEMANTIC_TARGET_BYTES},"expected_effect":{"type":"string","maxLength":MAX_SEMANTIC_EFFECT_BYTES}}}}});
     let empty = json!({"type":"object","properties":{},"additionalProperties":false});
     json!([
         {"name":"desktop_observe","description":"Capture a PNG and source display geometry without the HUD.","inputSchema":{
@@ -343,7 +351,93 @@ fn validate_target(target: &Target) -> Result<(), Value> {
             }
             Ok(())
         }
+        Target::Node(id) => {
+            if *id == 0 {
+                return Err(error(-32602, "Target node ID must be >= 1"));
+            }
+            Ok(())
+        }
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SemanticSelection {
+    has_node_target: bool,
+    has_point_target: bool,
+    node_ids: Vec<u64>,
+}
+
+fn inspect_semantic_selection(action: &Action) -> SemanticSelection {
+    let mut sel = SemanticSelection {
+        has_node_target: false,
+        has_point_target: false,
+        node_ids: Vec::new(),
+    };
+    let mut record = |t: &Target| match t {
+        Target::Node(id) => {
+            sel.has_node_target = true;
+            sel.node_ids.push(*id);
+        }
+        Target::Point(_) => sel.has_point_target = true,
+        Target::Query(_) => {}
+    };
+    match action {
+        Action::Click { target, .. }
+        | Action::Move { target }
+        | Action::Scroll { target, .. } => record(target),
+        Action::Drag { from, to } => {
+            record(from);
+            record(to);
+        }
+        Action::Inspect {
+            target: Some(target),
+        } => record(target),
+        _ => {}
+    }
+    sel
+}
+
+#[cfg(test)]
+fn resolve_node_targets_and_rect(
+    action: &Action,
+    nodes: &[crate::desktop::SemanticNode],
+    screen: crate::desktop::Rect,
+    has_last_view: bool,
+) -> Result<(SemanticSelection, Option<crate::desktop::Rect>), Value> {
+    let sel = inspect_semantic_selection(action);
+    if !has_last_view && sel.has_point_target && !sel.has_node_target {
+        return Err(error(
+            -32602,
+            "Capture a screenshot before using normalized point targets",
+        ));
+    }
+    let mut first_rect = None;
+    for node_id in &sel.node_ids {
+        let node = nodes
+            .iter()
+            .find(|n| n.node_id == *node_id)
+            .ok_or_else(|| error(-32602, format!("Semantic node {node_id} not found")))?;
+        if let Some(bounds) = node.bounds
+            && bounds.width > 0
+            && bounds.height > 0
+        {
+            let right = bounds.x.saturating_add(bounds.width as i32);
+            let bottom = bounds.y.saturating_add(bounds.height as i32);
+            let s_right = screen.x.saturating_add(screen.width as i32);
+            let s_bottom = screen.y.saturating_add(screen.height as i32);
+            let inter_w = right.min(s_right) - bounds.x.max(screen.x);
+            let inter_h = bottom.min(s_bottom) - bounds.y.max(screen.y);
+            if inter_w > 0 && inter_h > 0 && first_rect.is_none() {
+                first_rect = Some(crate::desktop::Rect {
+                    x: bounds.x.max(screen.x),
+                    y: bounds.y.max(screen.y),
+                    width: inter_w as u32,
+                    height: inter_h as u32,
+                });
+            }
+        }
+    }
+    Ok((sel, first_rect))
 }
 
 fn validate_shape(shape: &OverlayShape) -> Result<(), Value> {
@@ -397,6 +491,18 @@ fn validate_action(action: &Action, in_batch: bool) -> Result<(), Value> {
             }
             Ok(())
         }
+        Action::PressHold { key, duration_ms } => {
+            if key.trim().is_empty() || key.len() > MAX_KEY_NAME_BYTES {
+                return Err(error(-32602, "Invalid key name for press_hold"));
+            }
+            if *duration_ms == 0 || *duration_ms > MAX_PRESS_HOLD_MS {
+                return Err(error(
+                    -32602,
+                    "press_hold duration_ms must be between 1 and 3000",
+                ));
+            }
+            Ok(())
+        }
         Action::Click { target, count, .. } => {
             validate_target(target)?;
             if *count == 0 || *count > MAX_CLICK_COUNT {
@@ -418,6 +524,52 @@ fn validate_action(action: &Action, in_batch: bool) -> Result<(), Value> {
         Action::Wait(duration) => {
             if *duration > MAX_WAIT_DURATION {
                 return Err(error(-32602, "Wait duration exceeds 10000ms"));
+            }
+            Ok(())
+        }
+        Action::WaitFor {
+            condition,
+            timeout_ms,
+            poll_ms,
+            roi,
+            min_change_fraction,
+        } => {
+            if *timeout_ms == 0 || *timeout_ms > MAX_WAIT_FOR_TIMEOUT_MS {
+                return Err(error(
+                    -32602,
+                    "wait_for timeout_ms must be between 1 and 10000",
+                ));
+            }
+            if let Some(poll) = poll_ms
+                && !(40..=250).contains(poll)
+            {
+                return Err(error(-32602, "wait_for poll_ms must be between 40 and 250"));
+            }
+            if let Some(r) = roi
+                && (r.width == 0 || r.height == 0)
+            {
+                return Err(error(-32602, "wait_for roi dimensions must be >= 1"));
+            }
+            if let Some(frac) = min_change_fraction
+                && (!frac.is_finite() || *frac <= 0.0 || *frac > 1.0)
+            {
+                return Err(error(
+                    -32602,
+                    "wait_for min_change_fraction must be in (0, 1]",
+                ));
+            }
+            match condition {
+                control::WaitCondition::Change => {}
+                control::WaitCondition::TextAppears(s)
+                | control::WaitCondition::TextGone(s)
+                | control::WaitCondition::TitleContains(s) => {
+                    if s.trim().is_empty() || s.len() > 256 {
+                        return Err(error(
+                            -32602,
+                            "wait_for text needle must be 1..=256 bytes",
+                        ));
+                    }
+                }
             }
             Ok(())
         }
@@ -444,11 +596,17 @@ fn validate_action(action: &Action, in_batch: bool) -> Result<(), Value> {
 fn validate_semantic_action(intent: &str, target: &str, expected_effect: &str) -> Result<(), Value> {
     if !matches!(
         intent,
-        "open_url" | "launch_app" | "focus_window" | "clipboard_paste"
+        "open_url"
+            | "launch_app"
+            | "focus_window"
+            | "clipboard_paste"
+            | "clipboard_paste_files"
+            | "search_url"
+            | "ui_interact"
     ) {
         return Err(error(
             -32602,
-            "Unsupported semantic_action intent; allowed: open_url, launch_app, focus_window, clipboard_paste",
+            "Unsupported semantic_action intent; allowed: open_url, launch_app, focus_window, clipboard_paste, clipboard_paste_files, search_url, ui_interact",
         ));
     }
     if target.len() > MAX_SEMANTIC_TARGET_BYTES {
@@ -466,79 +624,23 @@ fn validate_semantic_action(intent: &str, target: &str, expected_effect: &str) -
             "Wildcard characters are not allowed in launch_app target",
         ));
     }
-    Ok(())
-}
-
-/// Mirror `control::gate::shell` for concatenated adjacent `Action::Text` steps
-/// in `desktop_batch` so shell commands cannot be smuggled by splitting words.
-fn is_shell_command(text: &str) -> bool {
-    let lower = text.to_lowercase();
-    let multi = [
-        "| sh",
-        "| bash",
-        "| iex",
-        "| powershell",
-        "cmd.exe",
-        "git push --force",
-        "git push -f",
-        "git reset --hard",
-        "reg delete",
-        "vssadmin delete",
-        "cipher /w",
-        "> /dev/",
-        "invoke-expression",
-        "invoke-webrequest",
-        "invoke-restmethod",
-        "-encodedcommand",
-        " -enc ",
-    ];
-    if multi.iter().any(|m| lower.contains(m)) {
-        return true;
+    if intent == "search_url" {
+        crate::control::native::parse_and_build_search_url(target)
+            .map_err(|msg| error(-32602, sanitize_mcp_message(&msg)))?;
     }
-    lower
-        .split(|c: char| !c.is_alphanumeric() && c != '-')
-        .any(|word| {
-            matches!(
-                word,
-                "rm" | "rmdir"
-                    | "del"
-                    | "erase"
-                    | "shred"
-                    | "unlink"
-                    | "mkfs"
-                    | "dd"
-                    | "wipefs"
-                    | "truncate"
-                    | "chmod"
-                    | "chown"
-                    | "chgrp"
-                    | "setfacl"
-                    | "remove-item"
-                    | "diskpart"
-                    | "icacls"
-                    | "revoke"
-                    | "grant"
-                    | "powershell"
-                    | "pwsh"
-                    | "iex"
-                    | "iwr"
-                    | "curl"
-                    | "wget"
-                    | "certutil"
-                    | "bitsadmin"
-                    | "mshta"
-                    | "rundll32"
-                    | "regsvr32"
-                    | "shutdown"
-                    | "format"
-                    | "bcdedit"
-                    | "schtasks"
-                    | "netsh"
-                    | "sudo"
-                    | "pkexec"
-                    | "printenv"
-            )
-        })
+    if intent == "clipboard_paste_files" && target.trim().is_empty() {
+        return Err(error(
+            -32602,
+            "clipboard_paste_files requires a non-empty JSON array or newline paths",
+        ));
+    }
+    if intent == "ui_interact" && !target.trim_start().starts_with('{') {
+        return Err(error(
+            -32602,
+            "ui_interact target must be a JSON object",
+        ));
+    }
+    Ok(())
 }
 
 fn check_batch_split_shell(actions: &[Action]) -> Result<(), Value> {
@@ -550,9 +652,9 @@ fn check_batch_split_shell(actions: &[Action]) -> Result<(), Value> {
                 combined.push_str(text);
                 text_steps += 1;
             }
-            Action::Wait(_) if text_steps > 0 => {}
+            Action::Wait(_) | Action::WaitFor { .. } if text_steps > 0 => {}
             _ => {
-                if text_steps >= 2 && is_shell_command(&combined) {
+                if text_steps >= 2 && crate::control::gate::shell(&combined) {
                     return Err(error(
                         -32602,
                         "Split shell command sequence is not allowed in desktop_batch",
@@ -563,13 +665,27 @@ fn check_batch_split_shell(actions: &[Action]) -> Result<(), Value> {
             }
         }
     }
-    if text_steps >= 2 && is_shell_command(&combined) {
+    if text_steps >= 2 && crate::control::gate::shell(&combined) {
         return Err(error(
             -32602,
             "Split shell command sequence is not allowed in desktop_batch",
         ));
     }
     Ok(())
+}
+
+fn sanitize_verdict(verdict: &crate::models::Verdict) -> crate::models::Verdict {
+    match verdict {
+        crate::models::Verdict::Confirmed { reason } => crate::models::Verdict::Confirmed {
+            reason: sanitize_mcp_message(reason),
+        },
+        crate::models::Verdict::Contradicted { reason } => crate::models::Verdict::Contradicted {
+            reason: sanitize_mcp_message(reason),
+        },
+        crate::models::Verdict::Uncertain { reason } => crate::models::Verdict::Uncertain {
+            reason: sanitize_mcp_message(reason),
+        },
+    }
 }
 
 fn sanitize_mcp_message(msg: &str) -> String {
@@ -751,6 +867,7 @@ async fn call(control: &ControlHandle, request: Value) -> Result<Value, Value> {
                         ..envelope(&st)
                     }
                 };
+                let is_wait_for = matches!(step, Action::WaitFor { .. });
                 let outcome = control
                     .submit(hdr, Update::Ready(step))
                     .await
@@ -760,7 +877,16 @@ async fn call(control: &ControlHandle, request: Value) -> Result<Value, Value> {
                         results.push(json!({"step": idx, "status": "executed", "observation_id": receipt.observation_id}));
                     }
                     ResultMsg::Verified(evidence) => {
-                        results.push(json!({"step": idx, "status": "verified", "observation_id": evidence.observation_id}));
+                        let safe_verdict = sanitize_verdict(&evidence.verdict);
+                        let failed_wait = is_wait_for
+                            && !matches!(safe_verdict, crate::models::Verdict::Confirmed { .. });
+                        results.push(json!({"step": idx, "status": "verified", "observation_id": evidence.observation_id, "verdict": safe_verdict}));
+                        if failed_wait {
+                            return Ok(tool_result(
+                                json!({"status": "failed", "completed": idx, "results": results}),
+                                true,
+                            ));
+                        }
                     }
                     ResultMsg::Failed(reason) => {
                         let reason = sanitize_mcp_message(&reason);
@@ -845,10 +971,12 @@ async fn call(control: &ControlHandle, request: Value) -> Result<Value, Value> {
             let update = match (act.action, act.update) {
                 (Some(action), None) => {
                     validate_action(&action, false)?;
+                    let _selection = inspect_semantic_selection(&action);
                     Update::Ready(action)
                 }
                 (None, Some(Update::Ready(action))) => {
                     validate_action(&action, false)?;
+                    let _selection = inspect_semantic_selection(&action);
                     Update::Ready(action)
                 }
                 (
@@ -868,7 +996,15 @@ async fn call(control: &ControlHandle, request: Value) -> Result<Value, Value> {
                 }
                 _ => return Err(error(-32602, "Provide one action or semantic update")),
             };
-            (act.envelope.unwrap_or_else(|| envelope(&status)), update)
+            let mut hdr = act.envelope.unwrap_or_else(|| envelope(&status));
+            // Allow Target::Node resolution even when no prior screenshot has been captured.
+            if let Update::Ready(ref action) = update
+                && inspect_semantic_selection(action).has_node_target
+                && status.observation_id.is_none()
+            {
+                hdr.observation_id = None;
+            }
+            (hdr, update)
         }
         _ => {
             let annotation: Annotate = params(args)?;
@@ -900,7 +1036,7 @@ async fn call(control: &ControlHandle, request: Value) -> Result<Value, Value> {
         }),
         ResultMsg::Verified(evidence) => json!({
             "status":"verified","observation_id":evidence.observation_id,
-            "verdict":evidence.verdict,"elapsed":evidence.elapsed
+            "verdict":sanitize_verdict(&evidence.verdict),"elapsed":evidence.elapsed
         }),
         ResultMsg::Failed(reason) => {
             return Ok(tool_result(
@@ -1010,8 +1146,20 @@ mod tests {
         assert_eq!(action["type"], "object");
         let props = action["properties"].as_object().unwrap();
         for key in [
-            "text", "key", "click", "move", "drag", "scroll", "inspect", "wait", "circle", "box",
-            "arrow", "label",
+            "text",
+            "key",
+            "press_hold",
+            "click",
+            "move",
+            "drag",
+            "scroll",
+            "inspect",
+            "wait",
+            "wait_for",
+            "circle",
+            "box",
+            "arrow",
+            "label",
         ] {
             assert!(props.contains_key(key), "missing action schema key {key}");
         }
@@ -1057,5 +1205,215 @@ mod tests {
             matches!(args.update, Some(Update::SemanticAction { target, .. }) if target == "Notes")
         );
         assert!(params::<Act>(json!({"update":update, "confirm":true})).is_err());
+    }
+
+    #[test]
+    fn check_batch_split_shell_reuses_gate_shell_for_cmd_and_pwsh() {
+        assert!(check_batch_split_shell(&[
+            Action::Text("c".into()),
+            Action::Text("md /c whoami".into()),
+        ])
+        .is_err());
+        assert!(check_batch_split_shell(&[
+            Action::Text("pw".into()),
+            Action::Text("sh -c echo hi".into()),
+        ])
+        .is_err());
+        assert!(check_batch_split_shell(&[
+            Action::Text("hello ".into()),
+            Action::Text("world".into()),
+        ])
+        .is_ok());
+    }
+
+    #[test]
+    fn target_node_validates_and_resolves_without_prior_screenshot() {
+        let action = Action::Click {
+            target: Target::Node(7),
+            button: crate::desktop::MouseButton::Left,
+            count: 1,
+        };
+        assert!(validate_action(&action, false).is_ok());
+        assert!(validate_action(
+            &Action::Click {
+                target: Target::Node(0),
+                button: crate::desktop::MouseButton::Left,
+                count: 1,
+            },
+            false,
+        )
+        .is_err());
+
+        let nodes = vec![crate::desktop::SemanticNode {
+            node_id: 7,
+            role: "button".into(),
+            title: Some("OK".into()),
+            label: None,
+            id: None,
+            bounds: Some(crate::desktop::Rect {
+                x: 100,
+                y: 200,
+                width: 80,
+                height: 30,
+            }),
+            enabled: true,
+            secure: false,
+            focused: false,
+            value: None,
+            toggle_state: None,
+            patterns: 1,
+        }];
+        let screen = crate::desktop::Rect {
+            x: 0,
+            y: 0,
+            width: 1280,
+            height: 720,
+        };
+        let (sel, rect) = resolve_node_targets_and_rect(&action, &nodes, screen, false).unwrap();
+        assert!(sel.has_node_target);
+        assert_eq!(sel.node_ids, vec![7]);
+        assert_eq!(
+            rect,
+            Some(crate::desktop::Rect {
+                x: 100,
+                y: 200,
+                width: 80,
+                height: 30,
+            })
+        );
+    }
+
+    #[test]
+    fn wait_for_and_press_hold_and_new_intents_are_validated() {
+        assert!(validate_action(
+            &Action::WaitFor {
+                condition: control::WaitCondition::Change,
+                timeout_ms: 10_001,
+                poll_ms: None,
+                roi: None,
+                min_change_fraction: None,
+            },
+            false,
+        )
+        .is_err());
+        assert!(validate_action(
+            &Action::WaitFor {
+                condition: control::WaitCondition::TitleContains("Docs".into()),
+                timeout_ms: 500,
+                poll_ms: Some(90),
+                roi: None,
+                min_change_fraction: None,
+            },
+            false,
+        )
+        .is_ok());
+        assert!(validate_action(
+            &Action::PressHold {
+                key: "w".into(),
+                duration_ms: 3_001,
+            },
+            false,
+        )
+        .is_err());
+        assert!(validate_action(
+            &Action::PressHold {
+                key: "w".into(),
+                duration_ms: 500,
+            },
+            false,
+        )
+        .is_ok());
+        // External MCP must keep rejecting take_screenshot (hosts use desktop_observe instead).
+        assert!(validate_semantic_action("take_screenshot", "screen", "Capture").is_err());
+        assert!(validate_semantic_action("search_url", "digitec:ssd", "Search").is_ok());
+        assert!(validate_semantic_action("search_url", "evil:ssd", "Search").is_err());
+        assert!(validate_semantic_action("clipboard_paste_files", r#"["a.png"]"#, "stage_only").is_ok());
+        assert!(validate_semantic_action("ui_interact", r#"{"action":"snapshot"}"#, "Read").is_ok());
+        assert!(validate_semantic_action("ui_interact", "not-json", "Read").is_err());
+
+        let scrubbed = sanitize_verdict(&crate::models::Verdict::Confirmed {
+            reason: r"Saved to C:\Users\Simon\Pictures\Screenshots\shot.png".into(),
+        });
+        assert_eq!(
+            scrubbed,
+            crate::models::Verdict::Confirmed {
+                reason: "Saved to [REDACTED_PATH]".into(),
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn desktop_batch_aborts_remaining_steps_on_wait_for_timeout() {
+        use std::sync::Arc;
+
+        let desktop = Arc::new(crate::desktop::FakeDesktop::new());
+        let overlay = Arc::new(crate::overlay::NoopOverlay);
+        struct NoopSpeech;
+        impl crate::models::Speech for NoopSpeech {
+            fn open(
+                &self,
+                _ctx: crate::models::Ctx,
+                _pcm: crate::models::Input<crate::models::Pcm>,
+            ) -> crate::models::Output<crate::models::SpeechEvent> {
+                futures::StreamExt::boxed(futures::stream::empty())
+            }
+        }
+        struct NoopBrain;
+        impl crate::models::Brain for NoopBrain {
+            fn open(
+                &self,
+                _ctx: crate::models::Ctx,
+                _input: crate::models::Input<crate::models::BrainInput>,
+            ) -> crate::models::Output<crate::models::BrainEvent> {
+                futures::StreamExt::boxed(futures::stream::empty())
+            }
+        }
+        let motor_profile: crate::models::ProfileConfig =
+            toml::from_str("adapter='direct'").unwrap();
+        let verify_profile: crate::models::ProfileConfig = toml::from_str("adapter='os'").unwrap();
+        let models = crate::models::ModelBundle {
+            speech: Arc::new(NoopSpeech),
+            brain: Arc::new(NoopBrain),
+            motor: crate::models::motor::build(&motor_profile, None).unwrap(),
+            verify: crate::models::verify::build(&verify_profile, None).unwrap(),
+            capabilities: crate::models::ModelCapabilities::default(),
+        };
+        let handle = control::start_control(
+            control::ControlConfig::default(),
+            desktop.clone(),
+            overlay,
+            None,
+            models,
+        )
+        .await
+        .unwrap();
+
+        let response = call(
+            &handle,
+            json!({
+                "name": "desktop_batch",
+                "arguments": {
+                    "actions": [
+                        {
+                            "wait_for": {
+                                "condition": {"title_contains": "NeverMatchesXYZ"},
+                                "timeout_ms": 80,
+                                "poll_ms": 40
+                            }
+                        },
+                        {
+                            "text": "SHOULD_NOT_RUN"
+                        }
+                    ]
+                }
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(response["isError"], true);
+        assert_eq!(response["structuredContent"]["status"], "failed");
+        assert_eq!(response["structuredContent"]["completed"], 0);
+        assert!(desktop.recorded().is_empty());
+        let _ = handle.stop().await;
     }
 }

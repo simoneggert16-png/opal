@@ -30,6 +30,10 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="Opal.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <Resource Include="Assets\opal_orb.png" Condition="Exists('Assets\opal_orb.png')" />
     <Resource Include="Assets\opal_logo.jpg" Condition="Exists('Assets\opal_logo.jpg')" />
     <Resource Include="Assets\opal.ico" Condition="Exists('Assets\opal.ico')" />

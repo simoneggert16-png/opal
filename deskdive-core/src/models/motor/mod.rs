@@ -82,7 +82,7 @@ fn explicit_bounds(query: &str) -> Option<Rect> {
 
 pub(crate) fn is_explicit(target: &Target) -> bool {
     match target {
-        Target::Point(_) => true,
+        Target::Point(_) | Target::Node(_) => true,
         Target::Query(query) => explicit_bounds(query).is_some(),
     }
 }
@@ -116,6 +116,7 @@ pub(crate) fn resolve_explicit(
             };
             Ok(Some((center(bounds, screen)?, Some(bounds))))
         }
+        Target::Node(_) => Ok(None),
     }
 }
 

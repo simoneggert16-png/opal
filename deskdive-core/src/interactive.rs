@@ -227,6 +227,59 @@ pub async fn run(
                     }
                     continue;
                 }
+                if let Some(id_str) = text.strip_prefix("/confirm ") {
+                    match id_str.trim().parse::<u64>() {
+                        Ok(id) => match control.confirm_review(id).await {
+                            Ok(res) => eprintln!("[Opal] Bestätigt (#{id}): {res:?}"),
+                            Err(err) => eprintln!("[Opal] Bestätigung fehlgeschlagen: {err}"),
+                        },
+                        Err(_) => eprintln!("[Opal] Verwendung: /confirm <id>"),
+                    }
+                    continue;
+                }
+                if let Some(id_str) = text.strip_prefix("/deny ") {
+                    match id_str.trim().parse::<u64>() {
+                        Ok(id) => match control.cancel_review(id).await {
+                            Ok(()) => eprintln!("[Opal] Abgelehnt (#{id})"),
+                            Err(err) => eprintln!("[Opal] Ablehnung fehlgeschlagen: {err}"),
+                        },
+                        Err(_) => eprintln!("[Opal] Verwendung: /deny <id>"),
+                    }
+                    continue;
+                }
+                if text.eq_ignore_ascii_case("/mouse-free on")
+                    || text.eq_ignore_ascii_case("/mouse-free off")
+                {
+                    let enabled = text.eq_ignore_ascii_case("/mouse-free on");
+                    let _ = control.set_keep_mouse_free(enabled).await?;
+                    eprintln!(
+                        "[Opal] Keep-Mouse-Free {}",
+                        if enabled { "aktiv" } else { "aus" }
+                    );
+                    continue;
+                }
+                if text.eq_ignore_ascii_case("/silent on")
+                    || text.eq_ignore_ascii_case("/silent off")
+                {
+                    let enabled = text.eq_ignore_ascii_case("/silent on");
+                    let _ = control.set_silent_replies(enabled).await?;
+                    eprintln!(
+                        "[Opal] Stille Antworten {}",
+                        if enabled { "aktiv" } else { "aus" }
+                    );
+                    continue;
+                }
+                if text.eq_ignore_ascii_case("/auto-escalate on")
+                    || text.eq_ignore_ascii_case("/auto-escalate off")
+                {
+                    let enabled = text.eq_ignore_ascii_case("/auto-escalate on");
+                    let _ = control.set_auto_escalate(enabled).await?;
+                    eprintln!(
+                        "[Opal] Auto-Escalate {}",
+                        if enabled { "aktiv" } else { "aus" }
+                    );
+                    continue;
+                }
                 if text.eq_ignore_ascii_case("/mute on")
                     || text.eq_ignore_ascii_case("/mute off")
                     || text.eq_ignore_ascii_case("/mute")

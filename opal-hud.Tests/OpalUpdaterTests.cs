@@ -1,4 +1,8 @@
+using System.Net;
+using System.Net.Http;
+using System.Net.Http.Headers;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.Json;
 using Opal.Services;
 using Xunit;
@@ -116,5 +120,132 @@ public sealed class OpalUpdaterTests
         """;
         using var doc = JsonDocument.Parse(json);
         Assert.Null(OpalUpdaterService.ParseReleaseJson(doc.RootElement, Architecture.X64));
+    }
+
+    [Fact]
+    public void ExtractInformationalVersion_StripsBuildMetadataAndPreservesPrerelease()
+    {
+        string pre = OpalUpdaterService.ExtractInformationalVersion("2.0.0-beta.1+abc123def", new Version(2, 0, 0, 0));
+        Assert.Equal("2.0.0-beta.1", pre);
+        Assert.True(OpalUpdaterService.CompareSemVer(pre, "2.0.0") < 0);
+
+        string withV = OpalUpdaterService.ExtractInformationalVersion("v2.1.3+build.9", new Version(2, 1, 3, 0));
+        Assert.Equal("2.1.3", withV);
+
+        string fallback = OpalUpdaterService.ExtractInformationalVersion(null, new Version(2, 4, 1, 0));
+        Assert.Equal("2.4.1", fallback);
+    }
+
+    [Fact]
+    public void ExtractExpectedSha256_RestrictsBareHashToDotSha256FilesOnly()
+    {
+        const string h1 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+        Assert.Equal(h1, OpalUpdaterService.ExtractExpectedSha256(h1, "Opal-Setup-x64.exe", "Opal-Setup-x64.exe.sha256"));
+        Assert.Null(OpalUpdaterService.ExtractExpectedSha256(h1, "Opal-Setup-x64.exe", "SHA256SUMS.txt"));
+        Assert.Equal(h1, OpalUpdaterService.ExtractExpectedSha256($"{h1}  Opal-Setup-x64.exe", "Opal-Setup-x64.exe", "SHA256SUMS.txt"));
+    }
+
+    private sealed class StubHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(responder(request));
+    }
+
+    [Fact]
+    public async Task CheckForUpdateAsync_ChannelSwitchClearsStalePrereleaseOn304()
+    {
+        string preReleaseJson = """
+        [
+          {
+            "tag_name": "v9.9.0-beta.1",
+            "name": "Opal v9.9.0-beta.1",
+            "prerelease": true,
+            "draft": false,
+            "published_at": "2027-01-01T00:00:00Z",
+            "assets": [
+              {
+                "name": "Opal-Setup-x64.exe",
+                "size": 1000,
+                "browser_download_url": "https://github.com/simoneggert16-png/opal/releases/download/v9.9.0-beta.1/Opal-Setup-x64.exe"
+              },
+              {
+                "name": "Opal-Setup-arm64.exe",
+                "size": 1000,
+                "browser_download_url": "https://github.com/simoneggert16-png/opal/releases/download/v9.9.0-beta.1/Opal-Setup-arm64.exe"
+              },
+              {
+                "name": "Opal-Setup-x86.exe",
+                "size": 1000,
+                "browser_download_url": "https://github.com/simoneggert16-png/opal/releases/download/v9.9.0-beta.1/Opal-Setup-x86.exe"
+              },
+              {
+                "name": "SHA256SUMS.txt",
+                "size": 128,
+                "browser_download_url": "https://github.com/simoneggert16-png/opal/releases/download/v9.9.0-beta.1/SHA256SUMS.txt"
+              }
+            ]
+          }
+        ]
+        """;
+
+        using var handler = new StubHttpHandler(req =>
+        {
+            if (req.RequestUri!.AbsoluteUri.Contains("per_page=10", StringComparison.Ordinal))
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(preReleaseJson, Encoding.UTF8, "application/json")
+                };
+            }
+            return new HttpResponseMessage(HttpStatusCode.NotModified);
+        });
+        using var updater = new OpalUpdaterService(handler);
+
+        var preRes = await updater.CheckForUpdateAsync(includePreReleases: true);
+        Assert.True(preRes.Success);
+        Assert.True(preRes.UpdateAvailable);
+        Assert.Equal("9.9.0-beta.1", preRes.Release?.Version);
+
+        // Switching to stable channel that returns 304 MUST NOT return the cached prerelease
+        var stableRes = await updater.CheckForUpdateAsync(includePreReleases: false);
+        Assert.True(stableRes.Success);
+        Assert.False(stableRes.UpdateAvailable);
+        Assert.Null(stableRes.Release);
+        Assert.Null(updater.LatestAvailable);
+    }
+
+    [Fact]
+    public async Task DownloadAndVerifyUpdateAsync_RejectsOversizedInstallerOver512Mb()
+    {
+        const string validHash = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        using var handler = new StubHttpHandler(req =>
+        {
+            if (req.RequestUri!.AbsoluteUri.EndsWith(".sha256", StringComparison.OrdinalIgnoreCase))
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(validHash, Encoding.UTF8, "text/plain")
+                };
+            }
+            var resp = new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new ByteArrayContent(Array.Empty<byte>())
+            };
+            resp.Content.Headers.ContentLength = OpalUpdaterService.MaxInstallerBytes + 1;
+            return resp;
+        });
+        using var updater = new OpalUpdaterService(handler);
+        var rel = new OpalReleaseInfo(
+            "v9.9.9", "9.9.9", "Huge", "", "https://github.com/simoneggert16-png/opal/releases/tag/v9.9.9",
+            false, DateTimeOffset.UtcNow,
+            "Opal-Setup-x64.exe",
+            "https://github.com/simoneggert16-png/opal/releases/download/v9.9.9/Opal-Setup-x64.exe",
+            OpalUpdaterService.MaxInstallerBytes + 1,
+            "Opal-Setup-x64.exe.sha256",
+            "https://github.com/simoneggert16-png/opal/releases/download/v9.9.9/Opal-Setup-x64.exe.sha256",
+            "Windows x64");
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => updater.DownloadAndVerifyUpdateAsync(rel));
     }
 }

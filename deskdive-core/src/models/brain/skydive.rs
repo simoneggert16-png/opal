@@ -18,7 +18,7 @@ use super::{
     transport::{Events, Socket, receive},
 };
 use crate::{
-    control::{Action, Envelope, ResultMsg, Update},
+    control::{Action, Envelope, ResultMsg, Update, WaitCondition},
     desktop::Observation,
 };
 
@@ -147,6 +147,243 @@ struct FastLaunch {
     window_hint: String,
     display_name: String,
     is_only_open: bool,
+    is_direct_search: bool,
+}
+
+pub(super) fn report_is_uncertain_or_failed(report: &str) -> bool {
+    let lower = report.to_lowercase();
+    [
+        "step_limit",
+        "schritt-limit",
+        "step limit",
+        "ausführungsfehler",
+        "nicht gefunden",
+        "nicht finden",
+        "not found",
+        "konnte nicht",
+        "could not",
+        "couldn't",
+        "failed",
+        "still empty",
+        "didn't change",
+        "timed out",
+        "unavailable",
+        "stalled",
+        "fehlgeschlagen",
+        "nicht installiert",
+        "not installed",
+        "no result",
+        "unterbrochen",
+        "unverändert",
+        "keine änderung",
+    ]
+    .iter()
+    .any(|kw| lower.contains(kw))
+}
+
+fn is_current_page_search(lower: &str) -> bool {
+    [
+        "suche hier",
+        "such hier",
+        "search here",
+        "hier suchen",
+        "hier nach",
+        "here for",
+        "auf dieser seite",
+        "in diesem tab",
+        "on this page",
+        "in this tab",
+    ]
+    .iter()
+    .any(|p| contains_whole_phrase(lower, p))
+}
+
+fn has_post_search_followup(lower: &str) -> bool {
+    const POST_VERBS: &[&str] = &[
+        "click", "klick", "klicke", "play", "spiel", "spiele", "buy", "kauf", "kaufe", "cart",
+        "warenkorb", "add", "leg", "lege", "download", "herunterladen", "send", "sende", "schick",
+        "schicke", "write", "schreib", "schreibe", "abspielen", "öffne das erste",
+        "oeffne das erste", "open the first",
+    ];
+    POST_VERBS.iter().any(|w| contains_whole_phrase(lower, w))
+        || contains_whole_phrase(lower, " und ")
+        || contains_whole_phrase(lower, " and ")
+        || contains_whole_phrase(lower, " dann ")
+        || contains_whole_phrase(lower, " then ")
+}
+
+fn detect_direct_search_or_docs(goal: &str, active_window: Option<&str>) -> Option<FastLaunch> {
+    let trimmed = goal.trim();
+    let lower = trimmed.to_lowercase();
+    if is_current_page_search(&lower) {
+        return None;
+    }
+    if contains_whole_phrase(&lower, "neues google doc")
+        || contains_whole_phrase(&lower, "new google doc")
+        || contains_whole_phrase(&lower, "docs.new")
+    {
+        return Some(FastLaunch {
+            intent: "open_url",
+            target: "https://docs.new".into(),
+            window_hint: String::new(),
+            display_name: "Google Docs".into(),
+            is_only_open: !has_post_search_followup(&lower),
+            is_direct_search: true,
+        });
+    }
+
+    let search_sites: &[(&[&str], &str, &str)] = &[
+        (
+            &["youtube"],
+            "https://www.youtube.com/results?search_query=",
+            "YouTube",
+        ),
+        (
+            &["google"],
+            "https://www.google.com/search?q=",
+            "Google",
+        ),
+        (
+            &["github"],
+            "https://github.com/search?q=",
+            "GitHub",
+        ),
+        (
+            &["wikipedia"],
+            "https://de.wikipedia.org/w/index.php?search=",
+            "Wikipedia",
+        ),
+        (
+            &["migros"],
+            "https://www.migros.ch/de/search?query=",
+            "Migros",
+        ),
+        (
+            &["coop"],
+            "https://www.coop.ch/de/search/?text=",
+            "Coop",
+        ),
+        (
+            &["galaxus"],
+            "https://www.galaxus.ch/de/search?q=",
+            "Galaxus",
+        ),
+        (
+            &["digitec"],
+            "https://www.digitec.ch/de/search?q=",
+            "Digitec",
+        ),
+        (
+            &["amazon"],
+            "https://www.amazon.de/s?k=",
+            "Amazon",
+        ),
+    ];
+
+    // DE: "Suche auf <site> nach <q>" / "Such bei <site> nach <q>"
+    // EN: "Search <site> for <q>" / "Search on <site> for <q>"
+    let de_prefixes = [
+        "suche auf ",
+        "such auf ",
+        "suche bei ",
+        "such bei ",
+        "suche in ",
+        "such in ",
+    ];
+    let en_prefixes = ["search on ", "search in ", "search "];
+
+    let mut matched: Option<(&str, &str, String)> = None;
+    for p in de_prefixes {
+        if let Some(idx) = lower.find(p) {
+            let after_chars = lower[..idx + p.len()].chars().count();
+            let rest: String = trimmed.chars().skip(after_chars).collect();
+            let rest_lower = rest.to_lowercase();
+            if let Some(nach_idx) = rest_lower.find(" nach ") {
+                let site_chars = rest_lower[..nach_idx].chars().count();
+                let after_nach = rest_lower[..nach_idx + " nach ".len()].chars().count();
+                let site_raw: String = rest.chars().take(site_chars).collect();
+                let query_raw: String = rest.chars().skip(after_nach).collect();
+                let site_norm = site_raw.trim().to_ascii_lowercase();
+                for (keys, base_url, label) in search_sites {
+                    if keys.iter().any(|k| site_norm == *k) {
+                        matched = Some((base_url, label, query_raw));
+                        break;
+                    }
+                }
+            }
+            if matched.is_some() {
+                break;
+            }
+        }
+    }
+    if matched.is_none() {
+        for p in en_prefixes {
+            if let Some(idx) = lower.find(p) {
+                let after_chars = lower[..idx + p.len()].chars().count();
+                let rest: String = trimmed.chars().skip(after_chars).collect();
+                let rest_lower = rest.to_lowercase();
+                if let Some(for_idx) = rest_lower.find(" for ") {
+                    let site_chars = rest_lower[..for_idx].chars().count();
+                    let after_for = rest_lower[..for_idx + " for ".len()].chars().count();
+                    let site_raw: String = rest.chars().take(site_chars).collect();
+                    let query_raw: String = rest.chars().skip(after_for).collect();
+                    let site_norm = site_raw.trim().to_ascii_lowercase();
+                    for (keys, base_url, label) in search_sites {
+                        if keys.iter().any(|k| site_norm == *k) {
+                            let url_base = if *label == "Wikipedia" {
+                                "https://en.wikipedia.org/w/index.php?search="
+                            } else {
+                                base_url
+                            };
+                            matched = Some((url_base, label, query_raw));
+                            break;
+                        }
+                    }
+                }
+                if matched.is_some() {
+                    break;
+                }
+            }
+        }
+    }
+
+    let (base_url, label, query_raw) = matched?;
+    let mut query = query_raw
+        .trim()
+        .trim_end_matches(|c: char| matches!(c, '.' | '!' | '?' | ',' | '"' | '\''))
+        .trim()
+        .to_owned();
+    let mut has_followup = false;
+    let q_lower = query.to_lowercase();
+    for sep in [" und ", " and ", " dann ", " then "] {
+        if let Some(pos) = q_lower.find(sep) {
+            let cut_chars = q_lower[..pos].chars().count();
+            query = query.chars().take(cut_chars).collect::<String>().trim().to_owned();
+            has_followup = true;
+            break;
+        }
+    }
+    if query.is_empty() {
+        return None;
+    }
+    let encoded: String = url::form_urlencoded::byte_serialize(query.as_bytes()).collect();
+    let full_url = format!("{base_url}{encoded}");
+    // Preserve duplicate-tab guard when the user explicitly says "Open <site> and search..."
+    // on an already-active site.
+    let starts_with_open = ["open ", "öffne ", "oeffne "]
+        .iter()
+        .any(|p| lower.starts_with(p));
+    if starts_with_open && active_window_matches_url(&full_url, active_window) {
+        return None;
+    }
+    Some(FastLaunch {
+        intent: "open_url",
+        target: full_url,
+        window_hint: String::new(),
+        display_name: label.into(),
+        is_only_open: !has_followup && !has_post_search_followup(&q_lower),
+        is_direct_search: true,
+    })
 }
 
 fn url_host_brand(url: &str) -> Option<String> {
@@ -711,6 +948,10 @@ fn extract_dynamic_app_name(goal: &str) -> Option<String> {
 /// If the goal is purely opening that app/URL (no follow-up task), skip the LLM completely.
 fn detect_fast_launch(goal: &str, active_window: Option<&str>) -> Option<FastLaunch> {
     let lower = goal.to_lowercase();
+    // DE+EN direct search URL & docs.new short-circuit BEFORE invoking Helium.
+    if let Some(search_fast) = detect_direct_search_or_docs(goal, active_window) {
+        return Some(search_fast);
+    }
     // Instant native screenshot (saves PNG + copies to Windows Clipboard for immediate Ctrl+V!)
     let wants_screenshot = lower.contains("screenshot")
         || lower.contains("bildschirmfoto")
@@ -738,6 +979,7 @@ fn detect_fast_launch(goal: &str, active_window: Option<&str>) -> Option<FastLau
             window_hint: String::new(),
             display_name: "Screenshot".into(),
             is_only_open: !has_send_or_followup,
+            is_direct_search: false,
         });
     }
     let wants_open = [
@@ -796,6 +1038,7 @@ fn detect_fast_launch(goal: &str, active_window: Option<&str>) -> Option<FastLau
                 window_hint: String::new(),
                 display_name: "die Website".into(),
                 is_only_open: !has_followup,
+                is_direct_search: false,
             });
         }
     }
@@ -835,6 +1078,7 @@ fn detect_fast_launch(goal: &str, active_window: Option<&str>) -> Option<FastLau
                 window_hint: String::new(),
                 display_name: (*label).into(),
                 is_only_open: !has_followup,
+                is_direct_search: false,
             });
         }
     }
@@ -845,6 +1089,7 @@ fn detect_fast_launch(goal: &str, active_window: Option<&str>) -> Option<FastLau
             window_hint: String::new(),
             display_name: "X".into(),
             is_only_open: !has_followup,
+            is_direct_search: false,
         });
     }
 
@@ -902,6 +1147,7 @@ fn detect_fast_launch(goal: &str, active_window: Option<&str>) -> Option<FastLau
                 window_hint: (*hint).into(),
                 display_name: (*label).into(),
                 is_only_open: !has_followup,
+                is_direct_search: false,
             });
         }
     }
@@ -920,6 +1166,7 @@ fn detect_fast_launch(goal: &str, active_window: Option<&str>) -> Option<FastLau
             window_hint: hint,
             display_name: app_name,
             is_only_open: true,
+            is_direct_search: false,
         });
     }
 
@@ -1385,14 +1632,18 @@ pub(super) async fn execute_task(
                 window_hint: String::new(),
                 display_name: "die Website".into(),
                 is_only_open,
+                is_direct_search: false,
             })
         })
         .or_else(|| detect_fast_launch(&goal, active_window.as_deref()));
     if let Some(mut fast) = fast_launch {
-        // Respect `open_only_hint`: when `false`, always continue to the visual executor;
-        // when `true`, fast-exit unless word-bounded interactive verbs contradict it.
-        fast.is_only_open =
-            open_only_hint && fast.is_only_open && !goal_has_interactive_followup(&goal);
+        // Respect `open_only_hint` for general launches; direct voice search URLs / docs.new
+        // also short-circuit cleanly unless a real post-search followup action is requested.
+        fast.is_only_open = if fast.is_direct_search {
+            fast.is_only_open && !has_post_search_followup(&goal.to_lowercase())
+        } else {
+            open_only_hint && fast.is_only_open && !goal_has_interactive_followup(&goal)
+        };
         let mut launch_result: Option<ResultMsg> = None;
         for fast_attempt in 0..2 {
             *live_seq += 1;
@@ -1635,104 +1886,44 @@ pub(super) async fn execute_task(
                             _ => {}
                         }
                     }
-                    // For direct `open_url` fast-launches, wait for the SPA/page to actually paint
-                    // (taking a second snap if the browser is still on a loading shell title) so
-                    // Gemini Live can read real prices/content straight off the loaded page!
+                    // For direct `open_url` fast-launches, wait reactively with `Action::WaitFor`
+                    // (returns in ~200ms once pixels change instead of hardcoded 1150ms/900ms sleeps!)
                     if fast.intent == "open_url" && !ctx.cancellation_token.is_cancelled() {
-                        for snap_round in 0..2 {
-                            let cur_title_now = last_observation
-                                .as_ref()
-                                .and_then(|(o, _)| o.active_window.as_ref())
-                                .map(|w| w.title.as_str());
-                            let already_titled =
-                                !is_browser_loading_shell(cur_title_now, &fast.target);
-                            let wait_ms = if snap_round == 0 {
-                                if already_titled { 200 } else { 1150 }
-                            } else {
-                                900
-                            };
-                            let wait_until = tokio::time::Instant::now()
-                                + std::time::Duration::from_millis(wait_ms);
-                            loop {
-                                tokio::select! {
-                                    biased;
-                                    _ = ctx.cancellation_token.cancelled() => {
-                                        return Ok(TaskOutcome::Cancelled);
-                                    }
-                                    _ = tokio::time::sleep_until(wait_until) => break,
-                                    item = input.next(), if *open => match item {
-                                        None => {
-                                            *open = false;
-                                            return Ok(TaskOutcome::Cancelled);
-                                        }
-                                        Some(BrainInput::Observation { observation, scene_revision }) => {
-                                            latest_scene_rev = scene_revision;
-                                            *last_observation = Some((observation, scene_revision));
-                                        }
-                                        Some(BrainInput::Audio(pcm)) => {
-                                            if let Some(pre_roll) = busy_voice.push(pcm) {
-                                                return Ok(TaskOutcome::VoiceInterrupted {
-                                                    pre_roll,
-                                                    socket_closed,
-                                                });
-                                            }
-                                        }
-                                        Some(BrainInput::Text(extra)) if !extra.trim().is_empty() => {
-                                            return Ok(TaskOutcome::Completed {
-                                                report: format!(
-                                                    "Aufgabe nach {steps} Schritten durch neue Benutzereingabe unterbrochen: {}",
-                                                    extra.trim()
-                                                ),
-                                                steps,
-                                                socket_closed,
-                                            });
-                                        }
-                                        Some(other) => {
-                                            buffered_inputs.push_back(other);
-                                        }
-                                    },
-                                    live_msg = receive(socket), if !socket_closed => match live_msg {
-                                        Ok(Some(value)) => {
-                                            if let Some(h) = value["sessionResumptionUpdate"]["newHandle"].as_str()
-                                                && value["sessionResumptionUpdate"]["resumable"] == true
-                                                && !h.is_empty()
-                                            {
-                                                *resumption_handle = Some(h.to_owned());
-                                                pool.save_handle(&ctx.session_id, h).await;
-                                            }
-                                            if live_tool_cancelled(&value, &live_call_id) {
-                                                return Ok(TaskOutcome::Cancelled);
-                                            }
-                                        }
-                                        Ok(None) | Err(_) => socket_closed = true,
-                                    }
-                                }
-                            }
+                        let cur_title_now = last_observation
+                            .as_ref()
+                            .and_then(|(o, _)| o.active_window.as_ref())
+                            .map(|w| w.title.as_str());
+                        if is_browser_loading_shell(cur_title_now, &fast.target) {
                             *live_seq += 1;
-                            let snap_id = format!("skydive_snap_{task_seq}_{}", *live_seq);
-                            let snap_obs_id = None;
+                            let wait_id = format!("skydive_wait_{task_seq}_{}", *live_seq);
                             let _ = events
                                 .emit(BrainEvent::Update {
                                     envelope: Envelope {
                                         session_id: ctx.session_id.clone(),
                                         generation_id: ctx.generation_id,
                                         seq: *live_seq,
-                                        command_id: snap_id.clone(),
-                                        observation_id: snap_obs_id,
+                                        command_id: wait_id.clone(),
+                                        observation_id: None,
                                         scene_revision: latest_scene_rev,
                                     },
-                                    update: Update::Ready(Action::Inspect { target: None }),
+                                    update: Update::Ready(Action::WaitFor {
+                                        condition: WaitCondition::Change,
+                                        timeout_ms: 2500,
+                                        poll_ms: Some(100),
+                                        roi: None,
+                                        min_change_fraction: Some(0.02),
+                                    }),
                                 })
                                 .await;
-                            let snap_deadline =
-                                tokio::time::Instant::now() + std::time::Duration::from_millis(900);
+                            let wait_deadline =
+                                tokio::time::Instant::now() + std::time::Duration::from_millis(2900);
                             loop {
                                 tokio::select! {
                                     biased;
                                     _ = ctx.cancellation_token.cancelled() => {
                                         return Ok(TaskOutcome::Cancelled);
                                     }
-                                    _ = tokio::time::sleep_until(snap_deadline) => break,
+                                    _ = tokio::time::sleep_until(wait_deadline) => break,
                                     item = input.next(), if *open => match item {
                                         None => {
                                             *open = false;
@@ -1760,7 +1951,7 @@ pub(super) async fn execute_task(
                                                 socket_closed,
                                             });
                                         }
-                                        Some(BrainInput::ToolResult { command_id, result }) if command_id == snap_id => {
+                                        Some(BrainInput::ToolResult { command_id, result }) if command_id == wait_id => {
                                             if let ResultMsg::Nack { current_revision, .. } = &result {
                                                 latest_scene_rev = *current_revision;
                                             }
@@ -1811,12 +2002,103 @@ pub(super) async fn execute_task(
                                     }
                                 }
                             }
-                            let cur_title = last_observation
-                                .as_ref()
-                                .and_then(|(o, _)| o.active_window.as_ref())
-                                .map(|w| w.title.as_str());
-                            if !is_browser_loading_shell(cur_title, &fast.target) {
-                                break;
+                        }
+                        *live_seq += 1;
+                        let snap_id = format!("skydive_snap_{task_seq}_{}", *live_seq);
+                        let _ = events
+                            .emit(BrainEvent::Update {
+                                envelope: Envelope {
+                                    session_id: ctx.session_id.clone(),
+                                    generation_id: ctx.generation_id,
+                                    seq: *live_seq,
+                                    command_id: snap_id.clone(),
+                                    observation_id: None,
+                                    scene_revision: latest_scene_rev,
+                                },
+                                update: Update::Ready(Action::Inspect { target: None }),
+                            })
+                            .await;
+                        let snap_deadline =
+                            tokio::time::Instant::now() + std::time::Duration::from_millis(900);
+                        loop {
+                            tokio::select! {
+                                biased;
+                                _ = ctx.cancellation_token.cancelled() => {
+                                    return Ok(TaskOutcome::Cancelled);
+                                }
+                                _ = tokio::time::sleep_until(snap_deadline) => break,
+                                item = input.next(), if *open => match item {
+                                    None => {
+                                        *open = false;
+                                        return Ok(TaskOutcome::Cancelled);
+                                    }
+                                    Some(BrainInput::Observation { observation, scene_revision }) => {
+                                        *last_observation = Some((observation, scene_revision));
+                                    }
+                                    Some(BrainInput::Audio(pcm)) => {
+                                        if let Some(pre_roll) = busy_voice.push(pcm) {
+                                            return Ok(TaskOutcome::VoiceInterrupted {
+                                                pre_roll,
+                                                socket_closed,
+                                            });
+                                        }
+                                    }
+                                    Some(BrainInput::Text(extra)) if !extra.trim().is_empty() => {
+                                        return Ok(TaskOutcome::Completed {
+                                            report: format!(
+                                                "Aufgabe nach {steps} Schritten durch neue Benutzereingabe unterbrochen: {}",
+                                                extra.trim()
+                                            ),
+                                            steps,
+                                            socket_closed,
+                                        });
+                                    }
+                                    Some(BrainInput::ToolResult { command_id, result }) if command_id == snap_id => {
+                                        let _ = &result;
+                                        while let Some(next_item) = tokio::task::unconstrained(input.next()).now_or_never() {
+                                            match next_item {
+                                                Some(BrainInput::Observation { observation, scene_revision }) => {
+                                                    *last_observation = Some((observation, scene_revision));
+                                                }
+                                                Some(BrainInput::Audio(pcm)) => {
+                                                    if let Some(pre_roll) = busy_voice.push(pcm) {
+                                                        return Ok(TaskOutcome::VoiceInterrupted {
+                                                            pre_roll,
+                                                            socket_closed,
+                                                        });
+                                                    }
+                                                }
+                                                Some(other) => {
+                                                    buffered_inputs.push_back(other);
+                                                    break;
+                                                }
+                                                None => {
+                                                    *open = false;
+                                                    break;
+                                                }
+                                            }
+                                        }
+                                        break;
+                                    }
+                                    Some(other) => {
+                                        buffered_inputs.push_back(other);
+                                    }
+                                },
+                                live_msg = receive(socket), if !socket_closed => match live_msg {
+                                    Ok(Some(value)) => {
+                                        if let Some(h) = value["sessionResumptionUpdate"]["newHandle"].as_str()
+                                            && value["sessionResumptionUpdate"]["resumable"] == true
+                                            && !h.is_empty()
+                                        {
+                                            *resumption_handle = Some(h.to_owned());
+                                            pool.save_handle(&ctx.session_id, h).await;
+                                        }
+                                        if live_tool_cancelled(&value, &live_call_id) {
+                                            return Ok(TaskOutcome::Cancelled);
+                                        }
+                                    }
+                                    Ok(None) | Err(_) => socket_closed = true,
+                                }
                             }
                         }
                     }
@@ -2142,11 +2424,17 @@ pub(super) async fn execute_task(
     } else {
         report.trim().to_owned()
     };
+    let status = if report_is_uncertain_or_failed(&final_report) {
+        "uncertain"
+    } else {
+        "completed"
+    };
     crate::session_log::record(
         "skydive_task_complete",
         json!({
             "task_seq": task_seq,
             "steps": steps,
+            "status": status,
             "socket_closed": socket_closed,
             "report": final_report,
         }),
@@ -2342,5 +2630,87 @@ mod tests {
         // Interactive followup word-boundary check doesn't false-trigger on substrings
         assert!(!goal_has_interactive_followup("Show the display legal example"));
         assert!(goal_has_interactive_followup("Open Migros and leg Mangos in den Warenkorb"));
+    }
+
+    #[test]
+    fn fast_launch_direct_search_urls_docs_new_and_here_guard() {
+        let yt_de = detect_fast_launch("Suche auf YouTube nach Rust Tutorials", None)
+            .expect("DE YouTube search");
+        assert_eq!(yt_de.intent, "open_url");
+        assert_eq!(
+            yt_de.target,
+            "https://www.youtube.com/results?search_query=Rust+Tutorials"
+        );
+        assert!(yt_de.is_only_open);
+        assert!(yt_de.is_direct_search);
+
+        let yt_en = detect_fast_launch("Search YouTube for Lo-Fi beats", None)
+            .expect("EN YouTube search");
+        assert_eq!(
+            yt_en.target,
+            "https://www.youtube.com/results?search_query=Lo-Fi+beats"
+        );
+        assert!(yt_en.is_only_open);
+
+        let gh = detect_fast_launch("Search GitHub for deskdive rust", None)
+            .expect("GitHub search");
+        assert_eq!(gh.target, "https://github.com/search?q=deskdive+rust");
+
+        let g = detect_fast_launch("Suche auf Google nach Wetter Diepoldsau", None)
+            .expect("Google search");
+        assert_eq!(g.target, "https://www.google.com/search?q=Wetter+Diepoldsau");
+
+        let wiki_de = detect_fast_launch("Suche auf Wikipedia nach Zürich", None)
+            .expect("DE Wikipedia");
+        assert!(wiki_de.target.starts_with("https://de.wikipedia.org/w/index.php?search="));
+
+        let wiki_en = detect_fast_launch("Search Wikipedia for Rust", None)
+            .expect("EN Wikipedia");
+        assert_eq!(wiki_en.target, "https://en.wikipedia.org/w/index.php?search=Rust");
+
+        let migros = detect_fast_launch("Suche bei Migros nach Bio Äpfel", None)
+            .expect("Migros search");
+        assert!(migros.target.starts_with("https://www.migros.ch/de/search?query="));
+
+        let coop = detect_fast_launch("Suche auf Coop nach Milch", None)
+            .expect("Coop search");
+        assert_eq!(coop.target, "https://www.coop.ch/de/search/?text=Milch");
+
+        let galaxus = detect_fast_launch("Suche auf Galaxus nach OLED Monitor", None)
+            .expect("Galaxus search");
+        assert_eq!(galaxus.target, "https://www.galaxus.ch/de/search?q=OLED+Monitor");
+
+        let digitec = detect_fast_launch("Suche auf Digitec nach RTX 5090", None)
+            .expect("Digitec search");
+        assert_eq!(digitec.target, "https://www.digitec.ch/de/search?q=RTX+5090");
+
+        let amazon = detect_fast_launch("Search Amazon for USB C cable", None)
+            .expect("Amazon search");
+        assert_eq!(amazon.target, "https://www.amazon.de/s?k=USB+C+cable");
+
+        // Followup action after search must NOT be only_open
+        let yt_play = detect_fast_launch("Suche auf YouTube nach Katze und spiel das erste Video ab", None)
+            .expect("YouTube search + play");
+        assert!(!yt_play.is_only_open);
+
+        // docs.new short-circuits
+        let doc_de = detect_fast_launch("Neues Google Doc", None).expect("DE docs.new");
+        assert_eq!(doc_de.target, "https://docs.new");
+        assert!(doc_de.is_only_open);
+        let doc_en = detect_fast_launch("New Google Doc", None).expect("EN docs.new");
+        assert_eq!(doc_en.target, "https://docs.new");
+        let doc_url = detect_fast_launch("Öffne docs.new", None).expect("docs.new");
+        assert_eq!(doc_url.target, "https://docs.new");
+
+        // CRITICAL guard: NEVER trigger on "suche hier nach ..." / "search here for ..."
+        assert!(detect_fast_launch("Suche hier nach Mangos", Some("Migros - Google Chrome")).is_none());
+        assert!(detect_fast_launch("search here for headphones", Some("Amazon - Google Chrome")).is_none());
+        assert!(detect_fast_launch("Suche auf YouTube hier nach Cats", Some("YouTube - Google Chrome")).is_none());
+
+        // Uncertain report classifier
+        assert!(report_is_uncertain_or_failed("STEP_LIMIT: reached 180 steps"));
+        assert!(report_is_uncertain_or_failed("Ausführungsfehler nach 2 Schritten: timeout"));
+        assert!(report_is_uncertain_or_failed("Konnte den Button nicht finden"));
+        assert!(!report_is_uncertain_or_failed("YouTube wurde geöffnet."));
     }
 }

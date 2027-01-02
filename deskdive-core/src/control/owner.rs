@@ -119,8 +119,10 @@ pub(super) struct Owner {
     motion_window_start: Option<Instant>,
     motion_acc: (f64, f64),
     last_vision_refresh: Instant,
-    vision_refresh: Option<BoxFuture<'static, Result<Observation, DesktopError>>>,
-    mic_retry_at: Option<Instant>,
+    vision_refresh: Option<(u64, BoxFuture<'static, Result<Observation, DesktopError>>)>,
+    mic_retry_at: Option<(u64, Instant)>,
+    control_epoch: Arc<AtomicU64>,
+    last_scroll: Option<(Instant, i32)>,
     no_overlay: bool,
     recent_typed_text: String,
     recent_typed_at: Option<Instant>,
@@ -135,6 +137,8 @@ pub(super) struct Owner {
     has_partial: bool,
     review_observation: Option<u64>,
     instant_turn: bool,
+    instant_browser_only: bool,
+    instant_at_cursor: bool,
     audio_queue: VecDeque<Vec<i16>>,
     dialogue: Option<Dialogue>,
     speech: Option<Microphone>,
@@ -149,6 +153,9 @@ impl Owner {
         audio: Option<Arc<dyn AudioBackend>>,
         models: ModelBundle,
     ) -> Self {
+        crate::models::brain::live_media::set_keep_mouse_free(config.keep_mouse_free);
+        crate::models::brain::live_media::set_silent_replies(config.silent_replies);
+        crate::models::brain::live_media::set_auto_escalate(config.auto_escalate);
         Self {
             events: broadcast::channel(256).0,
             status: ControlStatus {
@@ -159,6 +166,7 @@ impl Owner {
                 next_seq: 1,
                 state: Ready,
                 review_id: None,
+                control_epoch: 1,
             },
             token: CancellationToken::new(),
             job: None,
@@ -178,6 +186,8 @@ impl Owner {
             last_vision_refresh: Instant::now(),
             vision_refresh: None,
             mic_retry_at: None,
+            control_epoch: Arc::new(AtomicU64::new(1)),
+            last_scroll: None,
             no_overlay: std::env::var("DESKDIVE_NO_OVERLAY").ok().as_deref() == Some("1"),
             recent_typed_text: String::new(),
             recent_typed_at: None,
@@ -192,11 +202,33 @@ impl Owner {
             has_partial: false,
             review_observation: None,
             instant_turn: false,
+            instant_browser_only: true,
+            instant_at_cursor: false,
             audio_queue: VecDeque::new(),
             dialogue: None,
             speech: None,
             playback: None,
         }
+    }
+
+    pub(super) fn current_epoch(&self) -> u64 {
+        self.control_epoch
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub(super) fn bump_epoch(&mut self) -> u64 {
+        let next = self
+            .control_epoch
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
+            + 1;
+        self.status.control_epoch = next;
+        next
+    }
+
+    pub(super) fn is_password_focused(&self) -> bool {
+        self.desktop
+            .focus_identity()
+            .is_some_and(|f| f.is_password)
     }
 
     pub(super) async fn run(
@@ -248,14 +280,12 @@ impl Owner {
                 || self.job.is_some()
                 || self.playback.is_some()
                 || (self.speech.is_some() && !has_pending);
-            let mic_retry = self
-                .mic_retry_at
-                .filter(|_| {
-                    self.speech.is_none()
-                        && !self.muted
-                        && self.status.state != Terminated
-                        && self.is_headless_voice()
-                });
+            let mic_retry = self.mic_retry_at.map(|(_, at)| at).filter(|_| {
+                self.speech.is_none()
+                    && !self.muted
+                    && self.status.state != Terminated
+                    && self.is_headless_voice()
+            });
             let can_vision_refresh = self.vision_refresh.is_none()
                 && self.is_headless_voice()
                 && crate::models::brain::live_media::is_live_screen()
@@ -269,6 +299,15 @@ impl Owner {
                 biased;
                 _ = async { tokio::time::sleep_until(deadline.unwrap()).await }, if deadline.is_some() => {
                     if has_pending {
+                        if let Some(review_id) = self.pending.as_ref().map(|p| p.prompt.review_id) {
+                            crate::session_log::record(
+                                "review_resolved",
+                                serde_json::json!({
+                                    "review_id": review_id,
+                                    "outcome": "expired",
+                                }),
+                            );
+                        }
                         self.pause_with_error("Confirmation expired. The action was cancelled.").await;
                     } else {
                         self.recover_headless_or_pause(ModelError::DeadlineExceeded, false).await;
@@ -358,17 +397,25 @@ impl Owner {
                     None => break,
                 },
                 _ = async { tokio::time::sleep_until(mic_retry.unwrap()).await }, if mic_retry.is_some() => {
-                    self.mic_retry_at = None;
-                    self.listen();
-                    let _ = self.present().await;
+                    let retry_epoch = self.mic_retry_at.take().map(|(e, _)| e);
+                    if retry_epoch == Some(self.current_epoch()) {
+                        self.listen();
+                        let _ = self.present().await;
+                    }
                 }
                 _ = tokio::time::sleep(Duration::from_millis(50)), if draining_audio => {}
                 // Non-blocking passive Live Screen preview refresh completion.
-                result = async { self.vision_refresh.as_mut().unwrap().await },
+                result = async {
+                    match &mut self.vision_refresh {
+                        Some((_, fut)) => fut.await,
+                        None => std::future::pending().await,
+                    }
+                },
                     if self.vision_refresh.is_some() => {
-                    self.vision_refresh = None;
+                    let (refresh_epoch, _) = self.vision_refresh.take().unwrap();
                     self.last_vision_refresh = Instant::now();
-                    if let Ok(observation) = result
+                    if refresh_epoch == self.current_epoch()
+                        && let Ok(observation) = result
                         && self.job.is_none()
                         && self.active_command.is_none()
                         && self.pending.is_none()
@@ -387,9 +434,11 @@ impl Owner {
                     self.last_vision_refresh = Instant::now();
                     let desktop = self.desktop.clone();
                     let request = self.capture_request.clone();
-                    self.vision_refresh = Some(Box::pin(async move {
-                        desktop.observe(request).await
-                    }));
+                    let epoch = self.current_epoch();
+                    self.vision_refresh = Some((
+                        epoch,
+                        Box::pin(async move { desktop.observe(request).await }),
+                    ));
                 }
             }
         }
@@ -419,9 +468,13 @@ impl Owner {
             }
             Control::InterruptSpeech(reply) => {
                 // Immediately flush Gemini's spoken playback and return straight to Listening!
-                let microphone = self.speech.take();
+                let mut microphone = self.speech.take();
                 let res = self.interrupt(Listening).await;
                 if res.is_ok() {
+                    let epoch = self.bump_epoch();
+                    if let Some(mic) = &mut microphone {
+                        mic.epoch = epoch;
+                    }
                     self.speech = microphone;
                     if self.speech.is_none() {
                         self.listen();
@@ -439,6 +492,10 @@ impl Owner {
             }
             Control::SetMuted(muted, reply) => {
                 self.muted = muted;
+                let epoch = self.bump_epoch();
+                if let Some(brain) = &mut self.dialogue {
+                    brain.epoch = epoch;
+                }
                 if muted {
                     self.mic_retry_at = None;
                     self.partial(String::new());
@@ -469,6 +526,21 @@ impl Owner {
                     );
                 }
                 let _ = reply.send(Ok(self.muted));
+            }
+            Control::SetKeepMouseFree(enabled, reply) => {
+                self.config.keep_mouse_free = enabled;
+                crate::models::brain::live_media::set_keep_mouse_free(enabled);
+                let _ = reply.send(Ok(enabled));
+            }
+            Control::SetSilentReplies(enabled, reply) => {
+                self.config.silent_replies = enabled;
+                crate::models::brain::live_media::set_silent_replies(enabled);
+                let _ = reply.send(Ok(enabled));
+            }
+            Control::SetAutoEscalate(enabled, reply) => {
+                self.config.auto_escalate = enabled;
+                crate::models::brain::live_media::set_auto_escalate(enabled);
+                let _ = reply.send(Ok(enabled));
             }
             Control::Interrupt(envelope, update, reply) => {
                 self.submit(envelope, update, reply.into()).await;
@@ -617,8 +689,11 @@ impl Owner {
                 }
                 // Cancel the active desktop action immediately, but return to Listening
                 // instead of dead Paused so SkyIsland voice mode never becomes deaf/mute!
-                let microphone = self.speech.take();
+                let mut microphone = self.speech.take();
                 if self.interrupt(Listening).await.is_ok() {
+                    if let Some(mic) = &mut microphone {
+                        mic.epoch = self.current_epoch();
+                    }
                     self.speech = microphone;
                     if self.speech.is_none() {
                         self.listen();
@@ -655,8 +730,11 @@ impl Owner {
     ) {
         if self.is_headless_voice() {
             self.report_error(error);
-            let microphone = self.speech.take();
+            let mut microphone = self.speech.take();
             if self.interrupt(Listening).await.is_ok() {
+                if let Some(mic) = &mut microphone {
+                    mic.epoch = self.current_epoch();
+                }
                 self.speech = microphone;
                 if self.speech.is_none() {
                     self.listen_with_prewarm(prewarm);
@@ -715,6 +793,7 @@ impl Owner {
         }
         if matches!(self.status.state, Terminated | Paused | Editing) {
             self.last_escape = None;
+            self.bump_epoch();
             self.status.state = Ready;
             self.listen();
             self.present().await?;
@@ -730,6 +809,8 @@ impl Owner {
         self.hud_command = None;
         self.review_observation = None;
         self.instant_turn = false;
+        self.instant_browser_only = true;
+        self.instant_at_cursor = false;
         self.audio_queue.clear();
         self.takeover_until = None;
         self.command_grace_until = None;
@@ -745,6 +826,7 @@ impl Owner {
         self.playback = None;
         self.token = CancellationToken::new();
         self.status.generation_id += 1;
+        self.bump_epoch();
     }
 
     fn report_error(&self, error: impl std::fmt::Display) {
@@ -877,9 +959,17 @@ impl Owner {
                     let active = self.last.as_ref().and_then(|o| o.active_window.as_ref());
                     if caps.capture
                         && caps.input_injection
-                        && let Some(update) = instant::parse_browser(text, active)
+                        && let Some(action) = instant::parse_with_context(
+                            text,
+                            instant::InstantContext {
+                                active_window: active,
+                                last_scroll: self.last_scroll,
+                                semantic_nodes: None,
+                            },
+                        )
+                        && action.browser_only
                     {
-                        self.submit_instant(update, reply).await;
+                        self.submit_instant(action, reply).await;
                         return;
                     }
                 }
@@ -1041,9 +1131,12 @@ impl Owner {
         self.status.next_seq += 1;
         if matches!(update, Update::Ready(Action::Stop) | Update::Cancelled(_)) {
             if matches!(update, Update::Cancelled(_)) && self.is_headless_voice() {
-                let microphone = self.speech.take();
+                let mut microphone = self.speech.take();
                 let result = self.interrupt(Listening).await.map(|_| self.ack());
                 if result.is_ok() {
+                    if let Some(mic) = &mut microphone {
+                        mic.epoch = self.current_epoch();
+                    }
                     self.speech = microphone;
                     if self.speech.is_none() {
                         self.listen_with_prewarm(false);
@@ -1204,11 +1297,12 @@ impl Owner {
                         }
                     };
                     if high_risk {
+                        let pw_focused = self.is_password_focused();
                         crate::session_log::record(
                             "gate_blocked_headless",
                             serde_json::json!({
                                 "autonomy": autonomy.id(),
-                                "summary": gate::summary(&update),
+                                "summary": gate::summary_redacted(&update, pw_focused),
                             }),
                         );
                         self.respond(
@@ -1226,8 +1320,13 @@ impl Owner {
                 return;
             }
         }
-        if let Some(payload) = typed_payload {
+        if let Some(payload) = typed_payload
+            && !self.is_password_focused()
+        {
             self.record_recent_typed(&payload, cur_win);
+        }
+        if let Update::Ready(Action::Scroll { delta, .. }) = &update {
+            self.last_scroll = Some((Instant::now(), *delta));
         }
         self.execute(update, reply);
     }
@@ -1249,6 +1348,8 @@ impl Owner {
         }
         let mut work = self.work();
         let instant = self.instant_turn;
+        let instant_browser_only = self.instant_browser_only;
+        let instant_at_cursor = self.instant_at_cursor;
         let presentation = (entering || instant).then(|| (self.scene(), self.hud_context()));
         let cues = self.feedback();
         let fragment = matches!(update, Update::Begin(_) | Update::Delta(_));
@@ -1272,7 +1373,7 @@ impl Owner {
         self.active_command = reply.command_id.clone();
         self.active_command_is_passive = matches!(
             update,
-            Update::Ready(Action::Wait(_) | Action::Inspect { .. })
+            Update::Ready(Action::Wait(_) | Action::WaitFor { .. } | Action::Inspect { .. })
         );
         self.job = Some(Box::pin(async move {
             let result = async {
@@ -1284,7 +1385,13 @@ impl Owner {
                 }
                 ActionFeedback::attach(&mut work, cues.clone());
                 if instant {
-                    let result = instant::execute(&mut work, update).await?;
+                    let result = instant::execute_action(
+                        &mut work,
+                        update,
+                        instant_browser_only,
+                        instant_at_cursor,
+                    )
+                    .await?;
                     // The foreground and scroll position may have changed.
                     work.last = None;
                     return Ok(result);

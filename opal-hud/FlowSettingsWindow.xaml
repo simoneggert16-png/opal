@@ -733,11 +733,68 @@
                                         <TextBlock Text="Toggle Obsidian Cursor Overlay" Foreground="#D1D1D6" FontSize="12.2" VerticalAlignment="Center" Margin="0,0,12,0"/>
                                         <Button x:Name="BtnHkCursor" Grid.Column="1" Content="Ctrl+Alt+C" Tag="Cursor" Style="{StaticResource FlowTabBtn}" Height="28" Padding="12,0" FontFamily="Consolas" FontSize="11.5" Click="OnRecordHotkeyClick"/>
                                     </Grid>
-                                    <Grid>
+                                    <Grid Margin="0,0,0,6">
                                         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                                         <TextBlock Text="Toggle Virtual Screen Mode" Foreground="#D1D1D6" FontSize="12.2" VerticalAlignment="Center" Margin="0,0,12,0"/>
                                         <Button x:Name="BtnHkVScreen" Grid.Column="1" Content="Ctrl+Alt+V" Tag="VScreen" Style="{StaticResource FlowTabBtn}" Height="28" Padding="12,0" FontFamily="Consolas" FontSize="11.5" Click="OnRecordHotkeyClick"/>
                                     </Grid>
+                                    <Grid>
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                        <TextBlock Text="Mute / Unmute Microphone" Foreground="#D1D1D6" FontSize="12.2" VerticalAlignment="Center" Margin="0,0,12,0"/>
+                                        <Button x:Name="BtnHkMute" Grid.Column="1" Content="Ctrl+Alt+M" Tag="Mute" Style="{StaticResource FlowTabBtn}" Height="28" Padding="12,0" FontFamily="Consolas" FontSize="11.5" Click="OnRecordHotkeyClick"/>
+                                    </Grid>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- Behavior & HUD Telemetry -->
+                            <Border CornerRadius="16" Padding="14,12" Margin="0,0,0,10" Background="#0EFFFFFF" BorderBrush="#1CFFFFFF" BorderThickness="1">
+                                <StackPanel>
+                                    <TextBlock Text="Behavior &amp; Telemetry" Foreground="#F5F5F7" FontSize="13.5" FontWeight="SemiBold" Margin="0,0,0,8"/>
+
+                                    <Grid Margin="0,0,0,8">
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                        <StackPanel Margin="0,0,14,0">
+                                            <TextBlock Text="Keep my mouse free" Foreground="#F5F5F7" FontSize="12.5" FontWeight="SemiBold"/>
+                                            <TextBlock Text="Avoids stealing your physical pointer during automated tasks." Foreground="#8E8E93" FontSize="11" TextWrapping="Wrap" Margin="0,1,0,0"/>
+                                        </StackPanel>
+                                        <CheckBox x:Name="ChkKeepMouseFree" Grid.Column="1" Style="{StaticResource AppleToggle}" Checked="OnBehaviorToggleChanged" Unchecked="OnBehaviorToggleChanged"/>
+                                    </Grid>
+
+                                    <Grid Margin="0,0,0,8">
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                        <StackPanel Margin="0,0,14,0">
+                                            <TextBlock Text="Silent Replies" Foreground="#F5F5F7" FontSize="12.5" FontWeight="SemiBold"/>
+                                            <TextBlock Text="Displays responses immediately in the HUD while staying in listening mode." Foreground="#8E8E93" FontSize="11" TextWrapping="Wrap" Margin="0,1,0,0"/>
+                                        </StackPanel>
+                                        <CheckBox x:Name="ChkSilentReplies" Grid.Column="1" Style="{StaticResource AppleToggle}" Checked="OnBehaviorToggleChanged" Unchecked="OnBehaviorToggleChanged"/>
+                                    </Grid>
+
+                                    <Grid Margin="0,0,0,8">
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                        <StackPanel Margin="0,0,14,0">
+                                            <TextBlock Text="Auto-Escalate on Hard Tasks" Foreground="#F5F5F7" FontSize="12.5" FontWeight="SemiBold"/>
+                                            <TextBlock Text="Switches automatically to a stronger reasoning model for complex requests." Foreground="#8E8E93" FontSize="11" TextWrapping="Wrap" Margin="0,1,0,0"/>
+                                        </StackPanel>
+                                        <CheckBox x:Name="ChkAutoEscalate" Grid.Column="1" Style="{StaticResource AppleToggle}" Checked="OnBehaviorToggleChanged" Unchecked="OnBehaviorToggleChanged"/>
+                                    </Grid>
+
+                                    <Grid>
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                        <StackPanel Margin="0,0,14,0">
+                                            <TextBlock Text="Show Tool Latency" Foreground="#F5F5F7" FontSize="12.5" FontWeight="SemiBold"/>
+                                            <TextBlock Text="Shows a compact millisecond latency readout for the latest tool call." Foreground="#8E8E93" FontSize="11" TextWrapping="Wrap" Margin="0,1,0,0"/>
+                                        </StackPanel>
+                                        <CheckBox x:Name="ChkShowLatencyChip" Grid.Column="1" Style="{StaticResource AppleToggle}" Checked="OnBehaviorToggleChanged" Unchecked="OnBehaviorToggleChanged"/>
+                                    </Grid>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- Agent Autonomy Mode -->
+                            <Border CornerRadius="16" Padding="14,12" Margin="0,0,0,10" Background="#0EFFFFFF" BorderBrush="#1CFFFFFF" BorderThickness="1">
+                                <StackPanel>
+                                    <TextBlock Text="Agent Autonomy Mode" Foreground="#F5F5F7" FontSize="13.5" FontWeight="SemiBold"/>
+                                    <TextBlock Text="Controls how independently DeskDive agents execute desktop and workspace actions." Foreground="#8E8E93" FontSize="11.2" TextWrapping="Wrap" Margin="0,2,0,8"/>
+                                    <ComboBox x:Name="CmbAutonomyMode" Style="{StaticResource GlassCombo}" SelectionChanged="OnAutonomyModeChanged"/>
                                 </StackPanel>
                             </Border>
 

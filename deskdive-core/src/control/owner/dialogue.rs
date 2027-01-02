@@ -52,6 +52,7 @@ pub(super) struct Dialogue {
     pending_audio: VecDeque<Vec<i16>>,
     finishing: bool,
     eof: bool,
+    pub epoch: u64,
     opening_generation: u64,
     opening_scene_revision: u64,
     pub deadline: Option<Instant>,
@@ -310,34 +311,67 @@ impl Dialogue {
 
 /// A barge-in cancels the reply, but the recognizer still owns the new utterance.
 pub(super) struct Microphone {
+    pub epoch: u64,
     pub events: Output<SpeechEvent>,
     onset: SpeechOnset,
     _cancel: tokio_util::sync::DropGuard,
 }
 
 impl Owner {
+    fn maybe_semantics_for_command(&self, text: &str) -> Option<Vec<crate::desktop::SemanticNode>> {
+        let lower = text.trim().to_lowercase();
+        let wants_button = [
+            "press ", "click ", "klick ", "klicke ", "drück ", "drücke ", "drueck ", "druecke ",
+            "hey opal", "bitte ", "please ", "can you ", "kannst du ",
+        ]
+        .iter()
+        .any(|p| lower.contains(p));
+        wants_button
+            .then(|| self.desktop.observe_semantics().ok())
+            .flatten()
+    }
+
     pub(super) async fn command(&mut self, text: String, reply: Option<Reply<()>>) {
+        let pw_focused = self.is_password_focused();
         if self.config.deadband_px >= 32.0 {
             crate::session_log::record(
                 "user_command",
                 serde_json::json!({
-                    "text": text,
+                    "text": if pw_focused { "[hidden]" } else { text.as_str() },
                     "state": format!("{:?}", self.status.state),
                 }),
             );
         }
+        let nodes = self
+            .desktop
+            .capabilities()
+            .capture
+            .then(|| self.maybe_semantics_for_command(&text))
+            .flatten();
+        let active = self.last.as_ref().and_then(|o| o.active_window.as_ref());
         let instant = self
             .desktop
             .capabilities()
             .capture
-            .then(|| instant::parse(&text))
+            .then(|| {
+                instant::parse_with_context(
+                    &text,
+                    instant::InstantContext {
+                        active_window: active,
+                        last_scroll: self.last_scroll,
+                        semantic_nodes: nodes.as_deref(),
+                    },
+                )
+            })
             .flatten();
         let error = if matches!(self.status.state, Terminated | Paused | Reviewing) {
             Some(ControlError::Blocked(self.status.state))
         } else if text.trim().is_empty() {
             Some(ControlError::InvalidRequest("Empty command".into()))
         } else {
-            instant.as_ref().and_then(|update| self.input_error(update))
+            instant
+                .as_ref()
+                .and_then(|action| self.input_error(&action.update))
         };
         if let Some(error) = error {
             if let Some(reply) = reply {
@@ -355,6 +389,9 @@ impl Owner {
             }
             return;
         }
+        if let Some(microphone) = &mut mic {
+            microphone.epoch = self.current_epoch();
+        }
         self.speech = mic;
         if self.speech.is_none() {
             self.listen();
@@ -362,16 +399,22 @@ impl Owner {
         if self.config.deadband_px >= 32.0 {
             self.command_grace_until = Some(Instant::now() + Duration::from_millis(650));
         }
-        let Some(update) = instant else {
+        let Some(action) = instant else {
             self.prepare_brain(BrainInput::Text(text), reply);
             return;
         };
         self.hud_command = Some(Arc::from(text));
-        self.submit_instant(update, reply).await;
+        self.submit_instant(action, reply).await;
     }
 
-    pub(super) async fn submit_instant(&mut self, update: Update, reply: Option<Reply<()>>) {
+    pub(super) async fn submit_instant(
+        &mut self,
+        action: instant::InstantAction,
+        reply: Option<Reply<()>>,
+    ) {
         self.instant_turn = true;
+        self.instant_browser_only = action.browser_only;
+        self.instant_at_cursor = action.at_cursor;
         self.submit(
             Envelope {
                 session_id: self.status.session_id.clone(),
@@ -381,7 +424,7 @@ impl Owner {
                 observation_id: self.status.observation_id,
                 scene_revision: self.status.scene_revision,
             },
-            update,
+            action.update,
             Destination {
                 command_reply: reply,
                 ..Destination::default()
@@ -453,6 +496,7 @@ impl Owner {
             eof: false,
             deferred_updates: VecDeque::new(),
             deferred_audio: VecDeque::new(),
+            epoch: self.current_epoch(),
             opening_generation: self.status.generation_id,
             opening_scene_revision: self.status.scene_revision,
             _cancel: cancel,
@@ -484,7 +528,7 @@ impl Owner {
         {
             // The opening PCM is already on this socket. Detach it during
             // cleanup so a drained job cannot reply to a withdrawn tool.
-            let microphone = self.speech.take();
+            let mut microphone = self.speech.take();
             brain.clear_deferred();
             brain.pending_feedback.clear();
             brain.finishing = false;
@@ -494,6 +538,11 @@ impl Owner {
                 Running
             };
             if self.interrupt(target_state).await.is_ok() {
+                let epoch = self.current_epoch();
+                brain.epoch = epoch;
+                if let Some(mic) = &mut microphone {
+                    mic.epoch = epoch;
+                }
                 if self.is_headless_voice() {
                     brain.clear_deadline();
                 } else {
@@ -513,13 +562,16 @@ impl Owner {
     async fn interrupt_speech(&mut self) {
         // Local STT owns the start of the next utterance, even after closing
         // the previous HTTP brain.
-        let microphone = self.speech.take();
+        let mut microphone = self.speech.take();
         let state = if microphone.is_some() {
             Listening
         } else {
             Ready
         };
         if self.interrupt(state).await.is_ok() {
+            if let Some(mic) = &mut microphone {
+                mic.epoch = self.current_epoch();
+            }
             self.speech = microphone;
             if self.is_headless_voice() && self.speech.is_some() && self.dialogue.is_none() && self.job.is_none() {
                 self.prepare_brain(BrainInput::Audio(Vec::new()), None);
@@ -544,6 +596,16 @@ impl Owner {
                 Err(error) => ResultMsg::Failed(error.to_string()),
             };
             if self.config.deadband_px >= 32.0 {
+                let duration_ms = match &result {
+                    ResultMsg::Executed { timings, .. } => {
+                        (timings.queued
+                            + timings.grounding.unwrap_or(Duration::ZERO)
+                            + timings.execution)
+                            .as_millis() as u64
+                    }
+                    ResultMsg::Verified(ev) => ev.elapsed.as_millis() as u64,
+                    ResultMsg::Failed(_) | ResultMsg::Nack { .. } => 0,
+                };
                 let summary = match &result {
                     ResultMsg::Executed { .. } => serde_json::json!({ "status": "executed" }),
                     ResultMsg::Verified(ev) => serde_json::json!({
@@ -561,6 +623,7 @@ impl Owner {
                     "tool_result",
                     serde_json::json!({
                         "command_id": command_id,
+                        "duration_ms": duration_ms,
                         "result": summary,
                         "active_window": self.last.as_ref().and_then(|o| o.active_window.as_ref()).map(|w| &w.title),
                     }),
@@ -612,8 +675,11 @@ impl Owner {
             // report the error, cancel the failed turn, and return cleanly to Listening
             // so the user never gets stuck in a silent, unrecoverable Paused state!
             self.report_error(error);
-            let microphone = self.speech.take();
+            let mut microphone = self.speech.take();
             if self.interrupt(Listening).await.is_ok() {
+                if let Some(mic) = &mut microphone {
+                    mic.epoch = self.current_epoch();
+                }
                 self.speech = microphone;
                 if self.speech.is_none() {
                     self.listen();
@@ -625,6 +691,13 @@ impl Owner {
     }
 
     pub(super) async fn brain_event(&mut self, step: Result<BrainStep, String>) {
+        if self
+            .dialogue
+            .as_ref()
+            .is_some_and(|d| d.epoch != self.current_epoch())
+        {
+            return;
+        }
         let event = match step {
             Ok(BrainStep::Event(event)) => event,
             Ok(BrainStep::Reject(envelope)) => {
@@ -764,8 +837,11 @@ impl Owner {
         }
         if self.dialogue.is_some() {
             // The recognizer owns the next utterance, even as the old turn ends.
-            let microphone = self.speech.take();
+            let mut microphone = self.speech.take();
             self.retire_generation();
+            if let Some(mic) = &mut microphone {
+                mic.epoch = self.current_epoch();
+            }
             self.speech = microphone;
         } else if self.instant_turn {
             self.status.generation_id += 1;
@@ -773,6 +849,8 @@ impl Owner {
             self.hud_command = None;
         }
         self.instant_turn = false;
+        self.instant_browser_only = true;
+        self.instant_at_cursor = false;
         if self.speech.is_some() {
             self.status.state = Listening;
         } else {
@@ -833,6 +911,7 @@ impl Owner {
             .boxed();
         let ctx = self.context(CancellationToken::new());
         self.speech = Some(Microphone {
+            epoch: self.current_epoch(),
             _cancel: ctx.cancellation_token.clone().drop_guard(),
             onset: SpeechOnset::default(),
             events: self.models.speech.open(ctx, pcm),
@@ -856,6 +935,13 @@ impl Owner {
     }
 
     pub(super) async fn speech_event(&mut self, event: Option<Result<SpeechEvent, ModelError>>) {
+        if self
+            .speech
+            .as_ref()
+            .is_some_and(|mic| mic.epoch != self.current_epoch())
+        {
+            return;
+        }
         let prompt = match event {
             Some(Ok(SpeechEvent::Partial(text))) => {
                 self.partial(text);
@@ -866,9 +952,18 @@ impl Owner {
                 if text.trim().is_empty() {
                     return;
                 }
-                if self.status.state == Running
-                    || (self.desktop.capabilities().capture && instant::parse(&text).is_some())
-                {
+                let active = self.last.as_ref().and_then(|o| o.active_window.as_ref());
+                let is_instant = self.desktop.capabilities().capture
+                    && instant::parse_with_context(
+                        &text,
+                        instant::InstantContext {
+                            active_window: active,
+                            last_scroll: self.last_scroll,
+                            semantic_nodes: None,
+                        },
+                    )
+                    .is_some();
+                if self.status.state == Running || is_instant {
                     self.command(text, None).await;
                     return;
                 }
@@ -901,9 +996,12 @@ impl Owner {
                 };
                 self.partial(String::new());
                 if self.dialogue.is_some() {
-                    let microphone = self.speech.take();
+                    let mut microphone = self.speech.take();
                     if self.interrupt(Running).await.is_err() {
                         return;
+                    }
+                    if let Some(mic) = &mut microphone {
+                        mic.epoch = self.current_epoch();
                     }
                     self.speech = microphone;
                 }
@@ -948,7 +1046,10 @@ impl Owner {
                     && self.status.state != Terminated
                     && self.audio.is_some()
                 {
-                    self.mic_retry_at = Some(Instant::now() + Duration::from_secs(3));
+                    self.mic_retry_at = Some((
+                        self.current_epoch(),
+                        Instant::now() + Duration::from_secs(3),
+                    ));
                 }
                 if self.status.state == Listening {
                     self.status.state = Ready;

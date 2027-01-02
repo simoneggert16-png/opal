@@ -41,6 +41,7 @@ public sealed class OpalUpdaterService : IDisposable
 {
     public const string RepoOwner = "simoneggert16-png";
     public const string RepoName = "opal";
+    public const long MaxInstallerBytes = 512L * 1024 * 1024;
     private const string LatestReleaseApi = $"https://api.github.com/repos/{RepoOwner}/{RepoName}/releases/latest";
     private const string AllReleasesApi = $"https://api.github.com/repos/{RepoOwner}/{RepoName}/releases?per_page=10";
     private const string TrustedDownloadPrefix = $"https://github.com/{RepoOwner}/{RepoName}/releases/download/";
@@ -52,6 +53,7 @@ public sealed class OpalUpdaterService : IDisposable
     private readonly CancellationTokenSource _bgCts = new();
     private readonly object _stateGate = new();
     private string? _lastEtag;
+    private bool? _lastIncludePreReleases;
     private OpalReleaseInfo? _latestAvailable;
     private bool _disposed;
 
@@ -62,32 +64,51 @@ public sealed class OpalUpdaterService : IDisposable
         get { lock (_stateGate) return _latestAvailable; }
     }
 
+    public static string ExtractInformationalVersion(string? infoVersion, Version? assemblyVersion)
+    {
+        if (!string.IsNullOrWhiteSpace(infoVersion))
+        {
+            string s = infoVersion.Trim().TrimStart('v', 'V');
+            int plus = s.IndexOf('+');
+            if (plus >= 0) s = s[..plus].Trim();
+            if (!string.IsNullOrWhiteSpace(s)) return s;
+        }
+        return assemblyVersion is not null
+            ? $"{assemblyVersion.Major}.{assemblyVersion.Minor}.{Math.Max(0, assemblyVersion.Build)}"
+            : "2.0.0";
+    }
+
     public static string CurrentVersion
     {
         get
         {
-            Version? v = Assembly.GetExecutingAssembly().GetName().Version;
-            return v is not null ? $"{v.Major}.{v.Minor}.{Math.Max(0, v.Build)}" : "2.0.0";
+            var asm = Assembly.GetExecutingAssembly();
+            string? info = asm.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+            return ExtractInformationalVersion(info, asm.GetName().Version);
         }
     }
 
     public static string CurrentArchToken => MapArchitectureToken(RuntimeInformation.OSArchitecture);
 
     public OpalUpdaterService()
-    {
-        var handler = new HttpClientHandler
+        : this(new HttpClientHandler
         {
             AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate,
             AllowAutoRedirect = true,
             MaxAutomaticRedirections = 5
-        };
+        }, cleanupStaleDirs: true)
+    {
+    }
+
+    internal OpalUpdaterService(HttpMessageHandler handler, bool cleanupStaleDirs = false)
+    {
         _http = new HttpClient(handler)
         {
             Timeout = TimeSpan.FromSeconds(25)
         };
         _http.DefaultRequestHeaders.UserAgent.ParseAdd($"Opal-Updater/{CurrentVersion}");
         _http.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
-        CleanupStaleUpdateDirs();
+        if (cleanupStaleDirs) CleanupStaleUpdateDirs();
     }
 
     public void StartBackgroundPolling(Func<bool>? includePreReleases = null)
@@ -120,17 +141,36 @@ public sealed class OpalUpdaterService : IDisposable
         string current = CurrentVersion;
         try
         {
+            string? etagToSend = null;
+            lock (_stateGate)
+            {
+                if (_lastIncludePreReleases != includePreReleases)
+                {
+                    _lastIncludePreReleases = includePreReleases;
+                    _lastEtag = null;
+                    _latestAvailable = null;
+                }
+                else if (!includePreReleases)
+                {
+                    etagToSend = _lastEtag;
+                }
+            }
+
             string url = includePreReleases ? AllReleasesApi : LatestReleaseApi;
             using var req = new HttpRequestMessage(HttpMethod.Get, url);
-            if (!includePreReleases && !string.IsNullOrEmpty(_lastEtag))
+            if (!string.IsNullOrEmpty(etagToSend))
             {
-                req.Headers.TryAddWithoutValidation("If-None-Match", _lastEtag);
+                req.Headers.TryAddWithoutValidation("If-None-Match", etagToSend);
             }
 
             using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
             if (resp.StatusCode == HttpStatusCode.NotModified)
             {
-                var cached = LatestAvailable;
+                OpalReleaseInfo? cached;
+                lock (_stateGate)
+                {
+                    cached = _lastIncludePreReleases == includePreReleases ? _latestAvailable : null;
+                }
                 if (cached is not null && CompareSemVer(cached.Version, current) > 0)
                 {
                     return new UpdateCheckResult(true, true, current, cached, $"Opal v{cached.Version} is available.");
@@ -140,6 +180,7 @@ public sealed class OpalUpdaterService : IDisposable
 
             if (resp.StatusCode == HttpStatusCode.NotFound)
             {
+                lock (_stateGate) { _latestAvailable = null; }
                 return new UpdateCheckResult(true, false, current, null, $"Opal v{current} is up to date.");
             }
 
@@ -150,7 +191,7 @@ public sealed class OpalUpdaterService : IDisposable
 
             if (!includePreReleases && resp.Headers.ETag is not null)
             {
-                _lastEtag = resp.Headers.ETag.Tag;
+                lock (_stateGate) { _lastEtag = resp.Headers.ETag.Tag; }
             }
 
             string body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
@@ -232,7 +273,7 @@ public sealed class OpalUpdaterService : IDisposable
 
         // 1. Fetch and validate expected 64-hex SHA-256 BEFORE downloading the binary
         string checksumContent = await _http.GetStringAsync(release.ChecksumUrl, ct).ConfigureAwait(false);
-        string? expectedHash = ExtractExpectedSha256(checksumContent, release.AssetName);
+        string? expectedHash = ExtractExpectedSha256(checksumContent, release.AssetName, release.ChecksumAssetName);
         if (string.IsNullOrEmpty(expectedHash) || !Sha256HexRegex.IsMatch(expectedHash))
         {
             throw new InvalidOperationException(
@@ -259,6 +300,10 @@ public sealed class OpalUpdaterService : IDisposable
             resp.EnsureSuccessStatusCode();
 
             long total = resp.Content.Headers.ContentLength ?? release.AssetSizeBytes;
+            if (total > MaxInstallerBytes)
+            {
+                throw new InvalidOperationException($"Refused installer exceeding maximum allowed size ({MaxInstallerBytes / (1024 * 1024)} MB).");
+            }
             using var src = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
             using (var fs = new FileStream(destExe, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, useAsync: true))
             {
@@ -267,6 +312,10 @@ public sealed class OpalUpdaterService : IDisposable
                 int read;
                 while ((read = await src.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
                 {
+                    if (downloaded + read > MaxInstallerBytes)
+                    {
+                        throw new InvalidOperationException($"Aborted download: installer exceeded maximum allowed size ({MaxInstallerBytes / (1024 * 1024)} MB).");
+                    }
                     await fs.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
                     downloaded += read;
                     if (total > 0)
@@ -295,7 +344,7 @@ public sealed class OpalUpdaterService : IDisposable
                     System.Text.Encoding.ASCII.GetBytes(expectedHash.ToLowerInvariant())))
             {
                 throw new CryptographicException(
-                    $"SHA-256 mismatch for {release.AssetName}! Expected {expectedHash[..12]}…, got {actualHash[..12]}…");
+                    $"SHA-256 mismatch for {release.AssetName}. Expected {expectedHash[..12]}…, got {actualHash[..12]}…");
             }
 
             progress?.Report((1.0, $"Verified SHA-256 ({actualHash[..12]}…) · Launching installer…"));
@@ -443,7 +492,7 @@ public sealed class OpalUpdaterService : IDisposable
             ArchitectureLabel: archLabel);
     }
 
-    public static string? ExtractExpectedSha256(string checksumText, string assetName)
+    public static string? ExtractExpectedSha256(string checksumText, string assetName, string? checksumAssetName = null)
     {
         if (string.IsNullOrWhiteSpace(checksumText) || string.IsNullOrWhiteSpace(assetName))
         {
@@ -453,11 +502,14 @@ public sealed class OpalUpdaterService : IDisposable
         var lines = checksumText
             .Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
-        // Single-line per-file .sha256 (either "<64hex>" or "<64hex>  <filename>")
+        bool allowBareHash = checksumAssetName is null
+            || checksumAssetName.EndsWith(".sha256", StringComparison.OrdinalIgnoreCase);
+
+        // Single-line per-file .sha256 (bare "<64hex>" allowed ONLY for *.sha256 filenames, never SHA256SUMS.txt)
         if (lines.Length == 1)
         {
             var singleParts = lines[0].Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
-            if (singleParts.Length == 1 && Sha256HexRegex.IsMatch(singleParts[0]))
+            if (singleParts.Length == 1 && allowBareHash && Sha256HexRegex.IsMatch(singleParts[0]))
             {
                 return singleParts[0].ToLowerInvariant();
             }

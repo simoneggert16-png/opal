@@ -109,6 +109,7 @@ async fn gemini_grounding_runs_two_stage_box2d_zoom_crop_and_omits_temperature()
             title: "Steam".into(),
             app: Some("steamwebhelper.exe".into()),
             bounds: None,
+            ..Default::default()
         }),
         pointer: None,
     };
@@ -220,6 +221,7 @@ async fn gemini_chat_enforces_single_action_and_injects_active_window_context() 
             title: "Freundesliste".into(),
             app: Some("steamwebhelper.exe".into()),
             bounds: None,
+            ..Default::default()
         }),
         pointer: Some(PointerState {
             point: NormPoint { x: 0.45, y: 0.21 },
@@ -424,6 +426,7 @@ async fn live_benchmark_skydive_fast_speed() {
             title: "Freundesliste".into(),
             app: Some("steamwebhelper.exe".into()),
             bounds: None,
+            ..Default::default()
         }),
         pointer: Some(PointerState {
             point: NormPoint { x: 0.45, y: 0.21 },
@@ -526,6 +529,7 @@ async fn live_benchmark_skydive_fast_speed() {
                 title: "Unbenannt - Paint".into(),
                 app: Some("mspaint.exe".into()),
                 bounds: None,
+                ..Default::default()
             }),
             pointer: Some(PointerState {
                 point: NormPoint { x: 0.5, y: 0.5 },
@@ -658,6 +662,7 @@ async fn live_benchmark_steam_ultrawide_screenshot() {
             title: "Freundesliste".into(),
             app: Some("steamwebhelper.exe".into()),
             bounds: None,
+            ..Default::default()
         }),
         pointer: None,
     };
@@ -796,6 +801,7 @@ async fn live_smoke_skydive_voice_delegation() {
             title: "Freundesliste".into(),
             app: Some("steamwebhelper.exe".into()),
             bounds: None,
+            ..Default::default()
         }),
         pointer: Some(PointerState {
             point: NormPoint { x: 0.45, y: 0.21 },
@@ -845,6 +851,7 @@ async fn live_smoke_skydive_voice_delegation() {
                     title: "Steam".into(),
                     app: Some("steamwebhelper.exe".into()),
                     bounds: None,
+                    ..Default::default()
                 });
                 next_obs.pointer = Some(PointerState {
                     point: NormPoint { x: 0.3795, y: 0.212 },

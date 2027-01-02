@@ -8,6 +8,7 @@ use std::{
 };
 
 use futures::{FutureExt, future::BoxFuture};
+use serde::Deserialize;
 use url::Url;
 use zeroize::Zeroize;
 
@@ -16,6 +17,96 @@ use super::{
     motor, speech, verify,
 };
 pub use super::{ProfileConfig, Routes, RoutingConfig};
+use crate::desktop::Rect;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct EscalationConfig {
+    #[serde(default)]
+    pub escalation: Option<String>,
+    #[serde(default)]
+    pub escalation_effort: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawRoutes {
+    speech: String,
+    brain: String,
+    motor: String,
+    verify: String,
+    #[serde(default)]
+    escalation: Option<String>,
+    #[serde(default)]
+    escalation_effort: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawRoutingConfig {
+    routing: RawRoutes,
+    #[serde(default)]
+    profiles: BTreeMap<String, ProfileConfig>,
+    verify_roi: Option<Rect>,
+}
+
+fn resolve_escalation_with_env(
+    primary_model: &str,
+    _primary_effort: Option<&str>,
+    auto_escalate: Option<&str>,
+    env_model: Option<&str>,
+    env_effort: Option<&str>,
+) -> Option<(String, Option<String>)> {
+    if auto_escalate.is_some_and(|v| {
+        let lower = v.trim().to_ascii_lowercase();
+        matches!(lower.as_str(), "0" | "false")
+    }) {
+        return None;
+    }
+    let primary = primary_model.trim();
+    let primary_lower = primary.to_ascii_lowercase();
+    let (target_model, default_effort) = if let Some(override_model) = env_model
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        (override_model.to_owned(), None)
+    } else if primary_lower == "gemini-4-helium"
+        || primary_lower.contains("helium")
+        || primary_lower.contains("flash-lite")
+        || primary_lower.contains("mini")
+    {
+        ("gemini-4-hydrogen".to_owned(), Some("low".to_owned()))
+    } else {
+        return None;
+    };
+    if target_model.eq_ignore_ascii_case(primary) {
+        return None;
+    }
+    let target_effort = env_effort
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or(default_effort);
+    Some((target_model, target_effort))
+}
+
+/// Resolve an optional escalation model/effort target for stalled or failed steps.
+/// Honors `DESKDIVE_AUTO_ESCALATE`, `DESKDIVE_ESCALATION_MODEL`, and
+/// `DESKDIVE_ESCALATION_EFFORT`.
+pub fn resolve_escalation_target(
+    primary_model: &str,
+    primary_effort: Option<&str>,
+) -> Option<(String, Option<String>)> {
+    let auto = env::var("DESKDIVE_AUTO_ESCALATE").ok();
+    let model = env::var("DESKDIVE_ESCALATION_MODEL").ok();
+    let effort = env::var("DESKDIVE_ESCALATION_EFFORT").ok();
+    resolve_escalation_with_env(
+        primary_model,
+        primary_effort,
+        auto.as_deref(),
+        model.as_deref(),
+        effort.as_deref(),
+    )
+}
 
 const MAX_ENV_FILE_BYTES: u64 = 64 * 1024;
 
@@ -129,14 +220,38 @@ impl RoutingConfig {
         path.is_file().then_some(path)
     }
 
-    pub fn from_toml_str(source: &str) -> Result<Self, ModelError> {
+    /// Parse routing TOML plus optional `[routing].escalation` / `escalation_effort`
+    /// without mutating `Routes` (100% backward-compatible with existing configs).
+    pub fn from_toml_with_escalation(source: &str) -> Result<(Self, EscalationConfig), ModelError> {
         // toml::de::Error includes the offending line, which may contain a literal key.
-        let config: Self = toml::from_str(source).map_err(|error: toml::de::Error| {
+        let raw: RawRoutingConfig = toml::from_str(source).map_err(|error: toml::de::Error| {
             let line = error
                 .span()
                 .map_or(1, |s| source[..s.start].matches('\n').count() + 1);
             ModelError::Config(format!("Routing TOML error near line {line}"))
         })?;
+        let escalation = EscalationConfig {
+            escalation: raw
+                .routing
+                .escalation
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty()),
+            escalation_effort: raw
+                .routing
+                .escalation_effort
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty()),
+        };
+        let config = Self {
+            routing: Routes {
+                speech: raw.routing.speech,
+                brain: raw.routing.brain,
+                motor: raw.routing.motor,
+                verify: raw.routing.verify,
+            },
+            profiles: raw.profiles,
+            verify_roi: raw.verify_roi,
+        };
         for profile in config.profiles.values() {
             validate(profile)?;
         }
@@ -148,7 +263,11 @@ impl RoutingConfig {
                 "Verification region must have positive dimensions".into(),
             ));
         }
-        Ok(config)
+        Ok((config, escalation))
+    }
+
+    pub fn from_toml_str(source: &str) -> Result<Self, ModelError> {
+        Self::from_toml_with_escalation(source).map(|(cfg, _)| cfg)
     }
 
     pub fn from_file(path: impl AsRef<Path>) -> Result<Self, ModelError> {
@@ -634,5 +753,87 @@ OVERRIDE=new\n";
             Some("plain_val")
         );
         assert_eq!(file_value(env_src, "OVERRIDE").as_deref(), Some("new"));
+    }
+
+    #[test]
+    fn toml_backward_compatibility_and_escalation_fields() {
+        let legacy = "\
+[routing]\n\
+speech = \"disabled\"\n\
+brain = \"disabled\"\n\
+motor = \"direct\"\n\
+verify = \"os\"\n";
+        let (cfg, esc) = RoutingConfig::from_toml_with_escalation(legacy).unwrap();
+        assert_eq!(cfg.routing.brain, "disabled");
+        assert_eq!(esc, EscalationConfig::default());
+
+        let with_esc = "\
+[routing]\n\
+speech = \"disabled\"\n\
+brain = \"helium\"\n\
+motor = \"direct\"\n\
+verify = \"os\"\n\
+escalation = \"hydrogen\"\n\
+escalation_effort = \"low\"\n\
+[profiles.helium]\n\
+adapter = \"gemini\"\n\
+model = \"gemini-4-helium\"\n";
+        let (cfg2, esc2) = RoutingConfig::from_toml_with_escalation(with_esc).unwrap();
+        assert_eq!(cfg2.routing.brain, "helium");
+        assert_eq!(esc2.escalation.as_deref(), Some("hydrogen"));
+        assert_eq!(esc2.escalation_effort.as_deref(), Some("low"));
+        assert!(RoutingConfig::from_toml_str(with_esc).is_ok());
+
+        let unknown = format!("{legacy}bogus_field = true\n");
+        assert!(RoutingConfig::from_toml_str(&unknown).is_err());
+    }
+
+    #[test]
+    fn resolve_escalation_target_defaults_and_overrides() {
+        assert_eq!(
+            resolve_escalation_with_env("gemini-4-helium", Some("none"), None, None, None),
+            Some(("gemini-4-hydrogen".into(), Some("low".into())))
+        );
+        assert_eq!(
+            resolve_escalation_with_env("gemini-2.5-flash-lite", None, None, None, None),
+            Some(("gemini-4-hydrogen".into(), Some("low".into())))
+        );
+        assert_eq!(
+            resolve_escalation_with_env("gpt-4o-mini", None, None, None, None),
+            Some(("gemini-4-hydrogen".into(), Some("low".into())))
+        );
+        assert_eq!(
+            resolve_escalation_with_env("gemini-4-hydrogen", Some("low"), None, None, None),
+            None
+        );
+        assert_eq!(
+            resolve_escalation_with_env("gemini-4-helium", None, Some("0"), None, None),
+            None
+        );
+        assert_eq!(
+            resolve_escalation_with_env("gemini-4-helium", None, Some("false"), None, None),
+            None
+        );
+        assert_eq!(
+            resolve_escalation_with_env(
+                "claude-sonnet-4-5",
+                None,
+                None,
+                Some("claude-opus-4"),
+                Some("medium"),
+            ),
+            Some(("claude-opus-4".into(), Some("medium".into())))
+        );
+        // Same target as primary returns None.
+        assert_eq!(
+            resolve_escalation_with_env(
+                "gemini-4-hydrogen",
+                None,
+                None,
+                Some("gemini-4-hydrogen"),
+                None,
+            ),
+            None
+        );
     }
 }

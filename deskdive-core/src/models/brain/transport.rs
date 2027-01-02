@@ -11,7 +11,55 @@ use reqwest::{
     header::{CONTENT_TYPE, HeaderMap, HeaderValue},
 };
 use serde_json::Value;
-use tokio::{net::TcpStream, sync::mpsc, time::sleep_until};
+use tokio::{
+    net::TcpStream,
+    sync::mpsc,
+    time::{Instant, sleep_until},
+};
+
+const DEFAULT_CONNECT_TIMEOUT_SECS: u64 = 10;
+const DEFAULT_HTTP_HEADER_TIMEOUT_SECS: u64 = 15;
+const DEFAULT_STREAM_IDLE_TIMEOUT_SECS: u64 = 20;
+const DEFAULT_STREAM_TOTAL_TIMEOUT_SECS: u64 = 120;
+const MAX_RETRY_AFTER_SECS: u64 = 3;
+
+fn timeout_from_env(name: &str, default_secs: u64) -> Duration {
+    std::env::var(name)
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|&s| s > 0)
+        .map(Duration::from_secs)
+        .unwrap_or_else(|| Duration::from_secs(default_secs))
+}
+
+fn parse_retry_after(headers: &HeaderMap) -> Option<Duration> {
+    let raw = headers.get(reqwest::header::RETRY_AFTER)?.to_str().ok()?;
+    let secs = raw.trim().parse::<u64>().ok()?;
+    Some(Duration::from_secs(secs.min(MAX_RETRY_AFTER_SECS)))
+}
+
+fn is_transient_send_error(err: &reqwest::Error) -> bool {
+    if err.is_timeout() || err.is_connect() {
+        return true;
+    }
+    let mut source = std::error::Error::source(err);
+    while let Some(curr) = source {
+        if let Some(io_err) = curr.downcast_ref::<io::Error>()
+            && matches!(
+                io_err.kind(),
+                io::ErrorKind::ConnectionReset
+                    | io::ErrorKind::ConnectionAborted
+                    | io::ErrorKind::BrokenPipe
+                    | io::ErrorKind::TimedOut
+                    | io::ErrorKind::UnexpectedEof
+            )
+        {
+            return true;
+        }
+        source = curr.source();
+    }
+    false
+}
 use tokio_tungstenite::{
     MaybeTlsStream, WebSocketStream, client_async_tls,
     tungstenite::{
@@ -182,6 +230,7 @@ impl Transport {
         }
         let client = Client::builder()
             .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(DEFAULT_CONNECT_TIMEOUT_SECS))
             .tcp_nodelay(true)
             .tcp_keepalive(Duration::from_secs(20))
             .pool_idle_timeout(Duration::from_secs(120))
@@ -415,11 +464,34 @@ pub async fn receive(socket: &mut Socket) -> Result<Option<Value>, ModelError> {
 pub struct Records {
     lines: stream::BoxStream<'static, io::Result<String>>,
     single: bool,
+    idle_timeout: Duration,
+    deadline: Instant,
     pub done: bool,
 }
 
 impl Records {
     pub async fn send(request: RequestBuilder) -> Result<Self, ModelError> {
+        let header_timeout = timeout_from_env(
+            "DESKDIVE_HTTP_HEADER_TIMEOUT_SECS",
+            DEFAULT_HTTP_HEADER_TIMEOUT_SECS,
+        );
+        let idle_timeout = timeout_from_env(
+            "DESKDIVE_STREAM_IDLE_TIMEOUT_SECS",
+            DEFAULT_STREAM_IDLE_TIMEOUT_SECS,
+        );
+        let total_timeout = timeout_from_env(
+            "DESKDIVE_STREAM_TOTAL_TIMEOUT_SECS",
+            DEFAULT_STREAM_TOTAL_TIMEOUT_SECS,
+        );
+        Self::send_with_timeouts(request, header_timeout, idle_timeout, total_timeout).await
+    }
+
+    pub(crate) async fn send_with_timeouts(
+        request: RequestBuilder,
+        header_timeout: Duration,
+        idle_timeout: Duration,
+        total_timeout: Duration,
+    ) -> Result<Self, ModelError> {
         let backoffs = [Duration::from_millis(300), Duration::from_millis(850)];
         let mut attempt = 0usize;
         let response = loop {
@@ -428,9 +500,9 @@ impl Records {
                 Some(c) => c,
                 None => {
                     // Non-cloneable stream body: send directly without retry.
-                    let resp = request
-                        .send()
+                    let resp = tokio::time::timeout(header_timeout, request.send())
                         .await
+                        .map_err(|_| ModelError::Transport("HTTP response timed out".into()))?
                         .map_err(|_| ModelError::Transport("HTTP request failed".into()))?;
                     if !resp.status().is_success() {
                         return Err(http_error(resp).await);
@@ -438,26 +510,38 @@ impl Records {
                     break resp;
                 }
             };
-            match req.send().await {
-                Ok(resp) if resp.status().is_success() => break resp,
-                Ok(resp) => {
+            match tokio::time::timeout(header_timeout, req.send()).await {
+                Ok(Ok(resp)) if resp.status().is_success() => break resp,
+                Ok(Ok(resp)) => {
                     let code = resp.status().as_u16();
-                    let retryable = matches!(code, 429 | 500 | 502 | 503 | 504)
-                        && !is_loopback_host(resp.url())
-                        && !resp.url().path().ends_with("/audio/transcriptions");
+                    let retry_after = matches!(code, 429 | 503)
+                        .then(|| parse_retry_after(resp.headers()))
+                        .flatten();
+                    let is_transcription = resp.url().path().ends_with("/audio/transcriptions");
+                    let retryable = !is_transcription
+                        && (retry_after.is_some()
+                            || (matches!(code, 429 | 500 | 502 | 503 | 504)
+                                && !is_loopback_host(resp.url())));
                     if retryable && attempt < backoffs.len() {
-                        tokio::time::sleep(backoffs[attempt]).await;
+                        let delay = retry_after.unwrap_or(backoffs[attempt]);
+                        tokio::time::sleep(delay).await;
                         attempt += 1;
                         continue;
                     }
                     return Err(http_error(resp).await);
                 }
+                Ok(Err(err)) if is_transient_send_error(&err) && attempt < backoffs.len() => {
+                    tokio::time::sleep(backoffs[attempt]).await;
+                    attempt += 1;
+                    continue;
+                }
+                Ok(Err(_)) => return Err(ModelError::Transport("HTTP request failed".into())),
                 Err(_) if attempt < backoffs.len() => {
                     tokio::time::sleep(backoffs[attempt]).await;
                     attempt += 1;
                     continue;
                 }
-                Err(_) => return Err(ModelError::Transport("HTTP request failed".into())),
+                Err(_) => return Err(ModelError::Transport("HTTP response timed out".into())),
             }
         };
         let single = response
@@ -472,6 +556,8 @@ impl Records {
         Ok(Self {
             lines,
             single,
+            idle_timeout,
+            deadline: Instant::now() + total_timeout,
             done: false,
         })
     }
@@ -481,7 +567,29 @@ impl Records {
             return Ok(None);
         }
         let mut data = String::new();
-        while let Some(line) = self.lines.next().await {
+        loop {
+            let now = Instant::now();
+            if now >= self.deadline {
+                return Err(ModelError::Transport(
+                    "HTTP stream exceeded total timeout".into(),
+                ));
+            }
+            let remaining = self.deadline.saturating_duration_since(now);
+            let step_timeout = self.idle_timeout.min(remaining);
+            let maybe_line = match tokio::time::timeout(step_timeout, self.lines.next()).await {
+                Ok(item) => item,
+                Err(_) => {
+                    let msg = if remaining <= self.idle_timeout {
+                        "HTTP stream exceeded total timeout"
+                    } else {
+                        "HTTP stream stalled (idle timeout)"
+                    };
+                    return Err(ModelError::Transport(msg.into()));
+                }
+            };
+            let Some(line) = maybe_line else {
+                break;
+            };
             let line = line.map_err(|_| ModelError::Transport("HTTP stream interrupted".into()))?;
             if self.single {
                 data.push_str(&line);
@@ -563,5 +671,195 @@ mod tests {
                 "expected allowed endpoint: {allowed}"
             );
         }
+    }
+
+    #[test]
+    fn retry_after_clamps_to_three_seconds() {
+        let mut h = HeaderMap::new();
+        h.insert(reqwest::header::RETRY_AFTER, HeaderValue::from_static("2"));
+        assert_eq!(parse_retry_after(&h), Some(Duration::from_secs(2)));
+        h.insert(reqwest::header::RETRY_AFTER, HeaderValue::from_static("60"));
+        assert_eq!(parse_retry_after(&h), Some(Duration::from_secs(3)));
+        h.insert(
+            reqwest::header::RETRY_AFTER,
+            HeaderValue::from_static("invalid"),
+        );
+        assert_eq!(parse_retry_after(&h), None);
+    }
+
+    #[tokio::test]
+    async fn stalled_sse_stream_fails_fast_on_idle_timeout() {
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::TcpListener,
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = sock.read(&mut buf).await;
+            let _ = sock
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+                )
+                .await;
+            tokio::time::sleep(Duration::from_millis(800)).await;
+        });
+
+        let transport = Transport::new(&format!("http://{addr}"), None, "authorization").unwrap();
+        let mut records = Records::send_with_timeouts(
+            transport.post("/stream"),
+            Duration::from_secs(2),
+            Duration::from_millis(120),
+            Duration::from_secs(2),
+        )
+        .await
+        .unwrap();
+        let err = records.next().await.unwrap_err();
+        assert!(
+            matches!(err, ModelError::Transport(ref msg) if msg.contains("idle timeout")),
+            "expected idle timeout error, got {err:?}"
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn chunked_stream_within_idle_timeout_succeeds_past_idle_duration() {
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::TcpListener,
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = sock.read(&mut buf).await;
+            sock.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+            )
+            .await
+            .unwrap();
+            for i in 0..4 {
+                tokio::time::sleep(Duration::from_millis(55)).await;
+                let chunk = format!("data: {{\"n\":{i}}}\n\n");
+                sock.write_all(chunk.as_bytes()).await.unwrap();
+                sock.flush().await.unwrap();
+            }
+            sock.write_all(b"data: [DONE]\n\n").await.unwrap();
+        });
+
+        let transport = Transport::new(&format!("http://{addr}"), None, "authorization").unwrap();
+        // Total stream time ~220ms > 120ms idle timeout, but each chunk arrives in 55ms < 120ms.
+        let mut records = Records::send_with_timeouts(
+            transport.post("/stream"),
+            Duration::from_secs(2),
+            Duration::from_millis(120),
+            Duration::from_secs(2),
+        )
+        .await
+        .unwrap();
+        let mut seen = Vec::new();
+        while let Some(v) = records.next().await.unwrap() {
+            seen.push(v["n"].as_i64().unwrap());
+        }
+        assert_eq!(seen, vec![0, 1, 2, 3]);
+        assert!(records.done);
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn trickle_stream_exceeding_total_cap_fails_cleanly() {
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::TcpListener,
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = sock.read(&mut buf).await;
+            let _ = sock
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+                )
+                .await;
+            for i in 0..20 {
+                tokio::time::sleep(Duration::from_millis(45)).await;
+                let chunk = format!("data: {{\"n\":{i}}}\n\n");
+                if sock.write_all(chunk.as_bytes()).await.is_err() {
+                    break;
+                }
+            }
+        });
+
+        let transport = Transport::new(&format!("http://{addr}"), None, "authorization").unwrap();
+        let mut records = Records::send_with_timeouts(
+            transport.post("/stream"),
+            Duration::from_secs(2),
+            Duration::from_millis(200),
+            Duration::from_millis(180),
+        )
+        .await
+        .unwrap();
+        let mut hit_total_timeout = false;
+        loop {
+            match records.next().await {
+                Ok(Some(_)) => continue,
+                Ok(None) => break,
+                Err(ModelError::Transport(msg)) if msg.contains("total timeout") => {
+                    hit_total_timeout = true;
+                    break;
+                }
+                Err(other) => panic!("unexpected error: {other:?}"),
+            }
+        }
+        assert!(hit_total_timeout);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn retry_after_header_is_respected_on_429() {
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::TcpListener,
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            for attempt in 0..2 {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 1024];
+                let _ = sock.read(&mut buf).await;
+                let resp = if attempt == 0 {
+                    "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                } else {
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}"
+                };
+                sock.write_all(resp.as_bytes()).await.unwrap();
+                let _ = sock.shutdown().await;
+            }
+        });
+
+        let start = Instant::now();
+        let transport = Transport::new(&format!("http://{addr}"), None, "authorization").unwrap();
+        let mut records = Records::send_with_timeouts(
+            transport.post("/test"),
+            Duration::from_secs(2),
+            Duration::from_secs(2),
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+        let value = records.next().await.unwrap().unwrap();
+        assert_eq!(value["ok"], true);
+        assert!(
+            start.elapsed() >= Duration::from_millis(900),
+            "expected Retry-After delay, elapsed {:?}",
+            start.elapsed()
+        );
+        server.await.unwrap();
     }
 }

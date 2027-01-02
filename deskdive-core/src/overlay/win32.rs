@@ -27,7 +27,7 @@ use windows_sys::{
 use super::native::{Surfaces, UiInput};
 use super::*;
 use crate::desktop::win32::{
-    PILL_PROPERTY, exclude_from_capture,
+    HUD_PROVEN_PROPERTY, PILL_PROPERTY, exclude_from_capture,
     gdi::{self, Dib, PhysicalPixels},
     is_own_input,
 };
@@ -161,6 +161,7 @@ impl Layer {
 impl Drop for Layer {
     fn drop(&mut self) {
         unsafe {
+            RemovePropW(self.0, HUD_PROVEN_PROPERTY);
             RemovePropW(self.0, PILL_PROPERTY);
             DestroyWindow(self.0);
         }
@@ -199,7 +200,15 @@ impl Windows {
         if unsafe { SetPropW(pill.0, PILL_PROPERTY, pill.0) } == 0 {
             return Err(backend(io::Error::last_os_error()));
         }
-        let excluded = exclude_from_capture(canvas.0) & exclude_from_capture(pill.0);
+        let canvas_excluded = exclude_from_capture(canvas.0);
+        if canvas_excluded {
+            unsafe { SetPropW(canvas.0, HUD_PROVEN_PROPERTY, canvas.0) };
+        }
+        let pill_excluded = exclude_from_capture(pill.0);
+        if pill_excluded {
+            unsafe { SetPropW(pill.0, HUD_PROVEN_PROPERTY, pill.0) };
+        }
+        let excluded = canvas_excluded & pill_excluded;
         Ok(Self {
             canvas,
             pill,

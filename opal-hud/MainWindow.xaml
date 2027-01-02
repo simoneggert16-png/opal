@@ -315,6 +315,8 @@
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="Auto"/>
                                 <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
 
                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
@@ -328,7 +330,7 @@
 
                             <TextBlock x:Name="CompactVoiceText"
                                        Grid.Column="1"
-                                       Margin="10,0,8,0"
+                                       Margin="10,0,6,0"
                                        Text="Opal · Listening"
                                        Foreground="#FFFFFFFF"
                                        FontSize="12.5"
@@ -336,8 +338,39 @@
                                        TextTrimming="CharacterEllipsis"
                                        VerticalAlignment="Center"/>
 
-                            <Button x:Name="CompactMuteBtn"
+                            <!-- Amber Paused pill (shown strictly while IsPaused) -->
+                            <Border x:Name="CompactPausedBadge"
                                     Grid.Column="2"
+                                    Margin="0,0,4,0"
+                                    Padding="6,2"
+                                    CornerRadius="8"
+                                    Background="#26FF9F0A"
+                                    BorderBrush="#70FF9F0A"
+                                    BorderThickness="1"
+                                    VerticalAlignment="Center"
+                                    Visibility="Collapsed">
+                                <TextBlock Text="Paused" Foreground="#FFFF9F0A" FontSize="9.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                            </Border>
+
+                            <!-- Compact persistent privacy badge (VS / Screen / Cam) -->
+                            <Border x:Name="CompactPrivacyBadge"
+                                    Grid.Column="3"
+                                    Margin="0,0,6,0"
+                                    Padding="6,2"
+                                    CornerRadius="8"
+                                    Background="#18FFFFFF"
+                                    BorderBrush="#2EFFFFFF"
+                                    BorderThickness="1"
+                                    VerticalAlignment="Center"
+                                    Visibility="Collapsed">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Ellipse x:Name="CompactPrivacyDot" Width="5" Height="5" Fill="#FF38BDF8" Margin="0,0,4,0" VerticalAlignment="Center"/>
+                                    <TextBlock x:Name="CompactPrivacyLabel" Text="VS" Foreground="#E6FFFFFF" FontSize="9.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </Border>
+
+                            <Button x:Name="CompactMuteBtn"
+                                    Grid.Column="4"
                                     Width="26" Height="26"
                                     Margin="0,0,6,0"
                                     Style="{StaticResource GlassCircleButton}"
@@ -357,7 +390,7 @@
                                 </Grid>
                             </Button>
 
-                            <Button Grid.Column="3"
+                            <Button Grid.Column="5"
                                     Width="26" Height="26"
                                     Style="{StaticResource GlassCircleButton}"
                                     Background="#D8FF453A"
@@ -366,6 +399,77 @@
                                     Click="OnVoiceToggleClick">
                                 <Border Width="8" Height="8" CornerRadius="2" Background="#FFFFFFFF"/>
                             </Button>
+                        </Grid>
+
+                        <!-- 4B. COMPACT 10-SECOND ACTION CONFIRMATION -->
+                        <Grid x:Name="CompactConfirmView" Visibility="Collapsed" Margin="11,0,6,0">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="*"/>
+                                <RowDefinition Height="2"/>
+                            </Grid.RowDefinitions>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+
+                            <TextBlock x:Name="CompactConfirmSummary"
+                                       Grid.Row="0" Grid.Column="0"
+                                       Margin="0,0,8,0"
+                                       Text="Confirm action"
+                                       Foreground="#FFFFFFFF"
+                                       FontSize="12"
+                                       FontWeight="SemiBold"
+                                       TextTrimming="CharacterEllipsis"
+                                       VerticalAlignment="Center"/>
+
+                            <TextBlock x:Name="CompactConfirmCountdown"
+                                       Grid.Row="0" Grid.Column="1"
+                                       Margin="0,0,8,0"
+                                       Text="10s"
+                                       Foreground="#D8FFFFFF"
+                                       FontSize="11"
+                                       FontWeight="SemiBold"
+                                       Typography.NumeralAlignment="Tabular"
+                                       VerticalAlignment="Center"/>
+
+                            <Button x:Name="BtnCompactConfirm"
+                                    Grid.Row="0" Grid.Column="2"
+                                    Height="24"
+                                    Padding="10,0"
+                                    Margin="0,0,4,0"
+                                    Style="{StaticResource GlassPillButton}"
+                                    Background="#FFFFFFFF"
+                                    BorderBrush="#FFFFFFFF"
+                                    Foreground="#FF080A10"
+                                    Content="Confirm"
+                                    FontSize="10.5"
+                                    FontWeight="SemiBold"
+                                    ToolTip="Approve this action"
+                                    Click="OnConfirmPendingClick"/>
+
+                            <Button x:Name="BtnCompactDeny"
+                                    Grid.Row="0" Grid.Column="3"
+                                    Height="24"
+                                    Padding="10,0"
+                                    Style="{StaticResource GlassPillButton}"
+                                    Background="#D8FF453A"
+                                    BorderBrush="#66FFFFFF"
+                                    Foreground="#FFFFFFFF"
+                                    Content="Deny"
+                                    FontSize="10.5"
+                                    FontWeight="SemiBold"
+                                    ToolTip="Cancel this action"
+                                    Click="OnDenyPendingClick"/>
+
+                            <Border Grid.Row="1" Grid.ColumnSpan="4" Margin="0,0,4,0" CornerRadius="1" Background="#26FFFFFF">
+                                <Border CornerRadius="1" Background="#FFFFFFFF" RenderTransformOrigin="0,0.5">
+                                    <Border.RenderTransform>
+                                        <ScaleTransform x:Name="CompactConfirmProgressScale" ScaleX="1" ScaleY="1"/>
+                                    </Border.RenderTransform>
+                                </Border>
+                            </Border>
                         </Grid>
 
                         <!-- 5. COMPACT OPAL FLOW DICTATION (WHISPER FLOW · TYPE ANYWHERE) -->
@@ -450,6 +554,20 @@
                                            Margin="8,0,0,0"
                                            Typography.NumeralAlignment="Tabular"
                                            VerticalAlignment="Center"/>
+                                <Border x:Name="HeaderPrivacyBadge"
+                                        Margin="8,0,0,0"
+                                        Padding="6,2"
+                                        CornerRadius="8"
+                                        Background="#18FFFFFF"
+                                        BorderBrush="#2EFFFFFF"
+                                        BorderThickness="1"
+                                        VerticalAlignment="Center"
+                                        Visibility="Collapsed">
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Ellipse x:Name="HeaderPrivacyDot" Width="5" Height="5" Fill="#FF38BDF8" Margin="0,0,4,0" VerticalAlignment="Center"/>
+                                        <TextBlock x:Name="HeaderPrivacyLabel" Text="Virtual" Foreground="#E6FFFFFF" FontSize="9.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                </Border>
                             </StackPanel>
 
                             <Button x:Name="ExpandedMuteBtn"
@@ -517,6 +635,74 @@
                                       Width="10" Height="6" Stretch="Uniform"/>
                             </Button>
                         </Grid>
+
+                        <!-- SECTION 0: 10-SECOND ACTION CONFIRMATION BANNER -->
+                        <Border x:Name="ExpandedConfirmBanner"
+                                Margin="0,12,0,0"
+                                Padding="12,10"
+                                CornerRadius="14"
+                                Background="#24141822"
+                                BorderBrush="#52FFFFFF"
+                                BorderThickness="1"
+                                Visibility="Collapsed">
+                            <StackPanel>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock x:Name="ExpandedConfirmSummary"
+                                               Text="Confirm desktop action"
+                                               Foreground="#FFFFFFFF"
+                                               FontSize="12"
+                                               FontWeight="SemiBold"
+                                               TextWrapping="Wrap"
+                                               Margin="0,0,8,0"/>
+                                    <TextBlock x:Name="ExpandedConfirmCountdown"
+                                               Grid.Column="1"
+                                               Text="10s"
+                                               Foreground="#D8FFFFFF"
+                                               FontSize="11.5"
+                                               FontWeight="SemiBold"
+                                               Typography.NumeralAlignment="Tabular"
+                                               VerticalAlignment="Top"/>
+                                </Grid>
+
+                                <Border Margin="0,8,0,8" Height="3" CornerRadius="1.5" Background="#28FFFFFF">
+                                    <Border CornerRadius="1.5" Background="#FFFFFFFF" RenderTransformOrigin="0,0.5">
+                                        <Border.RenderTransform>
+                                            <ScaleTransform x:Name="ExpandedConfirmProgressScale" ScaleX="1" ScaleY="1"/>
+                                        </Border.RenderTransform>
+                                    </Border>
+                                </Border>
+
+                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                    <Button x:Name="BtnExpandedDeny"
+                                            Height="26"
+                                            Padding="12,0"
+                                            Margin="0,0,8,0"
+                                            Style="{StaticResource GlassPillButton}"
+                                            Background="#FFFF453A"
+                                            BorderBrush="#44FFFFFF"
+                                            Foreground="#FFFFFFFF"
+                                            Content="Deny"
+                                            FontSize="11"
+                                            FontWeight="SemiBold"
+                                            Click="OnDenyPendingClick"/>
+                                    <Button x:Name="BtnExpandedConfirm"
+                                            Height="26"
+                                            Padding="12,0"
+                                            Style="{StaticResource GlassPillButton}"
+                                            Background="#FFFFFFFF"
+                                            BorderBrush="#FFFFFFFF"
+                                            Foreground="#FF080A10"
+                                            Content="Confirm"
+                                            FontSize="11"
+                                            FontWeight="SemiBold"
+                                            Click="OnConfirmPendingClick"/>
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
 
                         <!-- SECTION A: LIVE MEDIA / SPOTIFY -->
                         <StackPanel x:Name="ExpandedMediaSection" Margin="0,14,0,0" Visibility="Collapsed">
@@ -657,6 +843,7 @@
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="Auto"/>
                                         <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
                                     </Grid.ColumnDefinitions>
 
                                     <StackPanel x:Name="ExpandedWavePanel" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,10,0">
@@ -666,9 +853,33 @@
                                         <Border x:Name="ESV3" Width="2.5" Height="9" CornerRadius="1.25" Background="#FFFFFFFF" VerticalAlignment="Center"/>
                                     </StackPanel>
 
-                                    <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,6,0">
                                         <TextBlock x:Name="ExpandedVoiceStatus" Text="Opal ready" Foreground="#FFFFFFFF" FontSize="12.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
                                         <TextBlock x:Name="ExpandedVoiceDetail" Text="Gemini 4 Live · DeskDive Core (@lymvista)" Foreground="#CCFFFFFF" FontSize="11" TextTrimming="CharacterEllipsis"/>
+                                    </StackPanel>
+
+                                    <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Border x:Name="PausedBadge"
+                                                Margin="0,0,4,0"
+                                                Padding="7,2"
+                                                CornerRadius="8"
+                                                Background="#26FF9F0A"
+                                                BorderBrush="#70FF9F0A"
+                                                BorderThickness="1"
+                                                VerticalAlignment="Center"
+                                                Visibility="Collapsed">
+                                            <TextBlock Text="Paused" Foreground="#FFFF9F0A" FontSize="9.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                        </Border>
+                                        <Border x:Name="LatencyChip"
+                                                Padding="6,2"
+                                                CornerRadius="8"
+                                                Background="#18FFFFFF"
+                                                BorderBrush="#30FFFFFF"
+                                                BorderThickness="1"
+                                                VerticalAlignment="Center"
+                                                Visibility="Collapsed">
+                                            <TextBlock x:Name="LatencyChipText" Text="0 ms" Foreground="#D8FFFFFF" FontSize="9.5" FontWeight="SemiBold" Typography.NumeralAlignment="Tabular" VerticalAlignment="Center"/>
+                                        </Border>
                                     </StackPanel>
                                 </Grid>
 
@@ -916,6 +1127,45 @@
                                         Click="OnBringToScreenClick"/>
                             </Grid>
                         </Border>
+
+                        <!-- SECTION E: QUICK BEHAVIOR TOGGLES -->
+                        <UniformGrid Columns="3" Margin="0,8,0,0" Height="26">
+                            <Button x:Name="BtnToggleMouseFree"
+                                    Margin="0,0,4,0"
+                                    Padding="6,0"
+                                    Style="{StaticResource GlassPillButton}"
+                                    Background="#14FFFFFF"
+                                    BorderBrush="#26FFFFFF"
+                                    Foreground="#C8FFFFFF"
+                                    FontSize="10"
+                                    FontWeight="SemiBold"
+                                    Content="Mouse Free"
+                                    ToolTip="Keep your physical mouse free during computer-use tasks"
+                                    Click="OnToggleMouseFreeClick"/>
+                            <Button x:Name="BtnToggleSilentReplies"
+                                    Margin="0,0,4,0"
+                                    Padding="6,0"
+                                    Style="{StaticResource GlassPillButton}"
+                                    Background="#14FFFFFF"
+                                    BorderBrush="#26FFFFFF"
+                                    Foreground="#C8FFFFFF"
+                                    FontSize="10"
+                                    FontWeight="SemiBold"
+                                    Content="Silent"
+                                    ToolTip="Show replies as captions without speaking dwell"
+                                    Click="OnToggleSilentRepliesClick"/>
+                            <Button x:Name="BtnToggleAutoEscalate"
+                                    Padding="6,0"
+                                    Style="{StaticResource GlassPillButton}"
+                                    Background="#2638BDF8"
+                                    BorderBrush="#6638BDF8"
+                                    Foreground="#FFFFFFFF"
+                                    FontSize="10"
+                                    FontWeight="SemiBold"
+                                    Content="Auto-Escalate"
+                                    ToolTip="Escalate hard reasoning tasks automatically"
+                                    Click="OnToggleAutoEscalateClick"/>
+                        </UniformGrid>
 
                         <!-- COMPACT IDLE-PILL CUSTOMIZER (ZERO SELF-GLAZE FOOTER) -->
                         <Grid Margin="0,9,0,0">

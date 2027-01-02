@@ -54,9 +54,13 @@ public partial class MainWindow : Window
     private OpalCursorWindow? _cursorOverlay;
     private OpalSpotlightWindow? _spotlightOverlay;
     private OpalInputBindings _inputBindings = OpalInputBindings.Load();
+    private OpalBehaviorSettings _behaviorSettings = OpalBehaviorSettings.Load();
     private readonly LiquidBackdropSampler _backdropSampler = new();
     private MouseButtonHook? _mouseHook;
     private FileSystemWatcher? _inboxWatcher;
+    private long _voiceActionSeq;
+    private ulong? _lastPendingReviewId;
+    private double _activeConfirmTotalSec = 10.0;
 
     private readonly DispatcherTimer _localTimer;
     private readonly DispatcherTimer _hoverExpandTimer;
@@ -158,15 +162,24 @@ public partial class MainWindow : Window
 
     private static void SavePersistedIdleStyle(IdlePillStyle style)
     {
+        string tmp = $"{HudPrefsPath}.{Guid.NewGuid():N}.tmp";
         try
         {
             string? dir = Path.GetDirectoryName(HudPrefsPath);
-            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-            string tmp = HudPrefsPath + ".tmp";
-            File.WriteAllText(tmp, $"{{\"idle_style\":\"{style}\"}}");
+            if (!string.IsNullOrEmpty(dir))
+            {
+                if (!OpalSecurity.HardenUserDirectory(dir))
+                    Directory.CreateDirectory(dir);
+            }
+            File.WriteAllText(tmp, $"{{\"idle_style\":\"{style}\"}}\n", new System.Text.UTF8Encoding(false));
+            OpalSecurity.HardenUserFile(tmp);
             File.Move(tmp, HudPrefsPath, overwrite: true);
+            OpalSecurity.HardenUserFile(HudPrefsPath);
         }
-        catch { }
+        catch
+        {
+            try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+        }
     }
 
     public IdlePillStyle IdleStyle => _idleStyle;
@@ -279,6 +292,9 @@ public partial class MainWindow : Window
         };
         _webcam.StreamJpegReady += b64 => _voice.SendCameraFrame(b64);
 
+        _voice.BringConfirmationForwardRequested += () =>
+            Dispatcher.BeginInvoke(DispatcherPriority.Send, BringConfirmationForward);
+
         _flow.StateChanged += snap =>
         {
             Dispatcher.BeginInvoke(DispatcherPriority.Send, () =>
@@ -335,6 +351,7 @@ public partial class MainWindow : Window
             if (!NeedsContinuousSubAnim()) { _subAnimTimer.Stop(); return; }
             double t = _animClock.Elapsed.TotalSeconds;
             _lastSubAnimSec = t;
+            if (HasPendingConfirm) UpdateConfirmCountdownUi();
             AnimateEqualizer(t);
             AnimateVoiceWave(t);
             AnimateAntigravityRings(t);
@@ -433,7 +450,7 @@ public partial class MainWindow : Window
         TryRegister(HotkeyToggleFlow, "Flow Dictation", _inputBindings.ToggleFlowHotkey, failed);
         TryRegister(HotkeyToggleCursor, "Opal Cursor", _inputBindings.ToggleCursorHotkey, failed);
         TryRegister(HotkeyToggleVScreen, "Virtual Screen", _inputBindings.ToggleVirtualScreenHotkey, failed);
-        TryRegister(HotkeyToggleMute, "Mute / Unmute Mic", "Ctrl+Alt+M", failed);
+        TryRegister(HotkeyToggleMute, "Mute / Unmute Mic", _inputBindings.ToggleMuteHotkey, failed);
         return failed;
     }
 
@@ -764,7 +781,7 @@ public partial class MainWindow : Window
             }
         }, ct);
 
-        // 3. Opal voice bridge polling loop (background thread — inbox uses FileSystemWatcher, zero 220ms File.Exists polling!)
+        // 3. Opal voice bridge polling loop (single Poll() per tick — snapshot passed directly to UI thread)
         _ = Task.Run(async () =>
         {
             VoiceSnapshot? lastVoice = null;
@@ -772,6 +789,7 @@ public partial class MainWindow : Window
             {
                 try
                 {
+                    long seqBefore = Interlocked.Read(ref _voiceActionSeq);
                     var newVoice = _voice.Poll();
                     bool voiceChanged = lastVoice is null || !Equals(lastVoice, newVoice);
                     if (voiceChanged)
@@ -780,13 +798,27 @@ public partial class MainWindow : Window
                         _ = Dispatcher.BeginInvoke(() =>
                         {
                             if (Volatile.Read(ref _shutdownOnce) != 0) return;
-                            // Re-read fresh snapshot on UI thread so we never overwrite a fresher Start/Stop!
-                            var freshVoice = _voice.Poll();
+                            if (seqBefore != Interlocked.Read(ref _voiceActionSeq)) return;
+
                             bool dirty = false;
-                            if (!Equals(_voiceSnap, freshVoice))
+                            if (!Equals(_voiceSnap, newVoice))
                             {
-                                _voiceSnap = freshVoice;
-                                _isVoiceRunningVolatile = freshVoice.IsRunning;
+                                _voiceSnap = newVoice;
+                                _isVoiceRunningVolatile = newVoice.IsRunning;
+                                if (_voiceSnap.Phase == VoicePhase.Stopped)
+                                    _liveCameraError = null;
+                                if (newVoice.PendingReviewId.HasValue && newVoice.PendingReviewId != _lastPendingReviewId)
+                                {
+                                    _lastPendingReviewId = newVoice.PendingReviewId;
+                                    _activeConfirmTotalSec = newVoice.PendingReviewDeadlineUtc.HasValue
+                                        ? Math.Clamp((newVoice.PendingReviewDeadlineUtc.Value - DateTime.UtcNow).TotalSeconds, 1.0, 120.0)
+                                        : 10.0;
+                                    BringConfirmationForwardCore();
+                                }
+                                else if (!newVoice.PendingReviewId.HasValue)
+                                {
+                                    _lastPendingReviewId = null;
+                                }
                                 dirty = true;
                             }
                             if (!_voiceSnap.IsRunning && _webcam.IsRunning && Volatile.Read(ref _cameraToggling) == 0)
@@ -968,7 +1000,7 @@ public partial class MainWindow : Window
                 if (_voiceSnap.IsRunning)
                 {
                     _voice.ToggleMute();
-                    _voiceSnap = _voice.Poll();
+                    SyncVoiceSnapshotFromUi();
                     _uiDirty = false;
                     ApplyStateToUi();
                     RecomputeTargets();
@@ -1007,11 +1039,87 @@ public partial class MainWindow : Window
         RecomputeTargets();
     }
 
+    private void SyncVoiceSnapshotFromUi()
+    {
+        Interlocked.Increment(ref _voiceActionSeq);
+        _voiceSnap = _voice.Poll();
+        _isVoiceRunningVolatile = _voiceSnap.IsRunning;
+        if (_voiceSnap.Phase == VoicePhase.Stopped)
+            _liveCameraError = null;
+        if (_voiceSnap.PendingReviewId.HasValue && _voiceSnap.PendingReviewId != _lastPendingReviewId)
+        {
+            _lastPendingReviewId = _voiceSnap.PendingReviewId;
+            _activeConfirmTotalSec = _voiceSnap.PendingReviewDeadlineUtc.HasValue
+                ? Math.Clamp((_voiceSnap.PendingReviewDeadlineUtc.Value - DateTime.UtcNow).TotalSeconds, 1.0, 120.0)
+                : 10.0;
+        }
+        else if (!_voiceSnap.PendingReviewId.HasValue)
+        {
+            _lastPendingReviewId = null;
+        }
+    }
+
+    private void BringConfirmationForwardCore()
+    {
+        _manualHidden = false;
+        _fullscreenOverridePeek = true;
+        _autoHideIdleHoverPeek = true;
+        EnsureTopmostNoActivate();
+    }
+
+    private void BringConfirmationForward()
+    {
+        if (Volatile.Read(ref _shutdownOnce) != 0) return;
+        BringConfirmationForwardCore();
+        _uiDirty = false;
+        ApplyStateToUi();
+        RecomputeTargets();
+    }
+
+    public OpalBehaviorSettings BehaviorSettings => _behaviorSettings;
+
+    public void SetKeepMouseFree(bool enabled)
+    {
+        _behaviorSettings.KeepMouseFree = enabled;
+        _behaviorSettings.Save();
+        _voice.SetKeepMouseFree(enabled);
+        SyncVoiceSnapshotFromUi();
+        RefreshBehaviorUi();
+    }
+
+    public void SetSilentReplies(bool enabled)
+    {
+        _behaviorSettings.SilentReplies = enabled;
+        _behaviorSettings.Save();
+        _voice.SetSilentReplies(enabled);
+        SyncVoiceSnapshotFromUi();
+        _uiDirty = false;
+        ApplyStateToUi();
+        RecomputeTargets();
+    }
+
+    public void SetAutoEscalate(bool enabled)
+    {
+        _behaviorSettings.AutoEscalateHardTasks = enabled;
+        _behaviorSettings.Save();
+        _voice.SetAutoEscalate(enabled);
+        SyncVoiceSnapshotFromUi();
+        RefreshBehaviorUi();
+    }
+
+    public void SetShowLatencyChip(bool enabled)
+    {
+        _behaviorSettings.ShowLatencyChip = enabled;
+        _behaviorSettings.Save();
+        _uiDirty = false;
+        ApplyStateToUi();
+        RecomputeTargets();
+    }
+
     public void ToggleVoiceFromHotkey()
     {
         _voice.InterruptOrToggle();
-        _voiceSnap = _voice.Poll();
-        _isVoiceRunningVolatile = _voiceSnap.IsRunning;
+        SyncVoiceSnapshotFromUi();
         if (_voiceSnap.IsRunning) { _manualHidden = false; EnsureTopmostNoActivate(); }
         _uiDirty = false;
         ApplyStateToUi();
@@ -1021,8 +1129,7 @@ public partial class MainWindow : Window
     public void ForceToggleVoiceFromButton()
     {
         _voice.Toggle();
-        _voiceSnap = _voice.Poll();
-        _isVoiceRunningVolatile = _voiceSnap.IsRunning;
+        SyncVoiceSnapshotFromUi();
         if (_voiceSnap.IsRunning) { _manualHidden = false; EnsureTopmostNoActivate(); }
         else { _ = StopCameraCleanlyAsync(); }
         _uiDirty = false;
@@ -1305,8 +1412,7 @@ public partial class MainWindow : Window
                 else if (cmd.Equals("!collapse", StringComparison.OrdinalIgnoreCase)) { _forceExpandedUntilSec = -1; SetExpanded(false); }
                 else { _voice.SendTextCommand(cmd); _manualHidden = false; }
             }
-            _voiceSnap = _voice.Poll();
-            _isVoiceRunningVolatile = _voiceSnap.IsRunning;
+            SyncVoiceSnapshotFromUi();
         }
         catch { }
     }
@@ -1477,6 +1583,9 @@ public partial class MainWindow : Window
 
         if (_forceExpandedUntilSec > nowSec && !_isExpanded) SetExpanded(true);
 
+        if (HasPendingConfirm)
+            UpdateConfirmCountdownUi();
+
         if (_lastLiveScreenUi != (_voice.IsLiveScreenEnabled && _voiceSnap.IsRunning)
             || _lastLiveCameraUi != _webcam.IsRunning
             || _lastMutedUi != (_voiceSnap.IsRunning && _voice.IsMuted))
@@ -1578,20 +1687,40 @@ public partial class MainWindow : Window
     }
 
     private bool HasActiveFlow => _flowSnap.Phase != FlowPhase.Idle;
+    private bool HasPendingConfirm =>
+        _voiceSnap.PendingReviewId.HasValue
+        && (!_voiceSnap.PendingReviewDeadlineUtc.HasValue || DateTime.UtcNow < _voiceSnap.PendingReviewDeadlineUtc.Value);
     private bool HasActiveAntigravity => _ag.Phase == AntigravityPhase.Working || _ag.Phase == AntigravityPhase.Done;
     private bool HasActiveMedia => _media.HasSession && _media.IsPlaying;
     private bool HasAnyMedia => _media.HasSession;
-    private bool ShowDualSplit => !_isExpanded && (_voiceSnap.IsRunning || HasActiveFlow || HasActiveAntigravity) && HasActiveMedia;
+    private bool ShowDualSplit => !_isExpanded && !HasPendingConfirm && (_voiceSnap.IsRunning || HasActiveFlow || HasActiveAntigravity) && HasActiveMedia;
+
+    private void UpdateConfirmCountdownUi()
+    {
+        if (!_voiceSnap.PendingReviewId.HasValue) return;
+        double remainingSec = _voiceSnap.PendingReviewDeadlineUtc.HasValue
+            ? Math.Max(0.0, (_voiceSnap.PendingReviewDeadlineUtc.Value - DateTime.UtcNow).TotalSeconds)
+            : 10.0;
+        double total = Math.Max(1.0, _activeConfirmTotalSec);
+        double ratio = Math.Clamp(remainingSec / total, 0.0, 1.0);
+        string secsText = $"{Math.Max(0, (int)Math.Ceiling(remainingSec))}s";
+
+        CompactConfirmCountdown.Text = secsText;
+        CompactConfirmProgressScale.ScaleX = ratio;
+        ExpandedConfirmCountdown.Text = secsText;
+        ExpandedConfirmProgressScale.ScaleX = ratio;
+    }
 
     private void ApplyStateToUi()
     {
-        bool showFlowCompact = HasActiveFlow;
-        bool showVoiceCompact = !showFlowCompact && _voiceSnap.IsRunning;
-        bool showAgCompact = !showFlowCompact && !showVoiceCompact && HasActiveAntigravity;
-        bool showMediaCompact = !showFlowCompact && !showVoiceCompact && !showAgCompact && HasAnyMedia;
-        bool showIdleCompact = !showFlowCompact && !showVoiceCompact && !showAgCompact && !showMediaCompact;
+        bool showConfirm = HasPendingConfirm;
+        bool showFlowCompact = !showConfirm && HasActiveFlow;
+        bool showVoiceCompact = !showConfirm && !showFlowCompact && _voiceSnap.IsRunning;
+        bool showAgCompact = !showConfirm && !showFlowCompact && !showVoiceCompact && HasActiveAntigravity;
+        bool showMediaCompact = !showConfirm && !showFlowCompact && !showVoiceCompact && !showAgCompact && HasAnyMedia;
+        bool showIdleCompact = !showConfirm && !showFlowCompact && !showVoiceCompact && !showAgCompact && !showMediaCompact;
 
-        string morphKey = $"{_isExpanded}|{showFlowCompact}|{showVoiceCompact}|{showAgCompact}|{showMediaCompact}|{ShowDualSplit}";
+        string morphKey = $"{_isExpanded}|{showConfirm}|{showFlowCompact}|{showVoiceCompact}|{showAgCompact}|{showMediaCompact}|{ShowDualSplit}";
         if (morphKey != _lastMorphKey)
         {
             _lastMorphKey = morphKey;
@@ -1601,6 +1730,18 @@ public partial class MainWindow : Window
         if (!_previewMode && _cursorOverlay is not null)
         {
             _cursorOverlay.SetAgentExecuting(_voiceSnap.Phase == VoicePhase.Executing, _voiceSnap.StatusText);
+        }
+
+        CompactConfirmView.Visibility = showConfirm ? Visibility.Visible : Visibility.Collapsed;
+        ExpandedConfirmBanner.Visibility = showConfirm ? Visibility.Visible : Visibility.Collapsed;
+        if (showConfirm)
+        {
+            string summary = string.IsNullOrWhiteSpace(_voiceSnap.PendingReviewSummary)
+                ? "Confirm desktop action"
+                : _voiceSnap.PendingReviewSummary;
+            CompactConfirmSummary.Text = summary;
+            ExpandedConfirmSummary.Text = summary;
+            UpdateConfirmCountdownUi();
         }
 
         CompactFlowView.Visibility = showFlowCompact ? Visibility.Visible : Visibility.Collapsed;
@@ -1759,7 +1900,24 @@ public partial class MainWindow : Window
 
         bool hasReply = !string.IsNullOrWhiteSpace(_voiceSnap.LastReplyText);
         LiveReplyBorder.Visibility = hasReply ? Visibility.Visible : Visibility.Collapsed;
-        if (hasReply) LiveReplyText.Text = _voiceSnap.LastReplyText;
+        LiveReplyText.Text = hasReply ? _voiceSnap.LastReplyText : string.Empty;
+
+        bool isPaused = _voiceSnap.IsRunning && _voiceSnap.IsPaused;
+        CompactPausedBadge.Visibility = isPaused ? Visibility.Visible : Visibility.Collapsed;
+        PausedBadge.Visibility = isPaused ? Visibility.Visible : Visibility.Collapsed;
+
+        bool showLatency = _behaviorSettings.ShowLatencyChip && _voiceSnap.LastToolLatencyMs.HasValue;
+        LatencyChip.Visibility = showLatency ? Visibility.Visible : Visibility.Collapsed;
+        if (showLatency)
+        {
+            LatencyChipText.Text = $"{_voiceSnap.LastToolLatencyMs!.Value} ms";
+            LatencyChip.ToolTip = string.IsNullOrWhiteSpace(_voiceSnap.LastToolName)
+                ? "Last tool latency"
+                : $"{_voiceSnap.LastToolName} latency";
+        }
+
+        RefreshBehaviorUi();
+        RefreshPrivacyBadges();
 
         if (_voiceSnap.IsRunning)
         {
@@ -1785,6 +1943,7 @@ public partial class MainWindow : Window
 
         HeaderStatusDot.Fill = HasActiveFlow ? BrushSkyBlue
             : _webcam.IsRunning ? BrushRed
+            : (_voiceSnap.IsRunning && _voiceSnap.IsPaused) ? BrushAmber
             : (_voiceSnap.IsRunning && _voice.IsMuted) ? BrushAmber
             : (_voice.IsLiveScreenEnabled && _voiceSnap.IsRunning) ? BrushSkyBlue
             : _voiceSnap.IsRunning ? BrushPureWhite
@@ -1792,6 +1951,10 @@ public partial class MainWindow : Window
             : HasActiveMedia ? GetCachedMediaAccentBrush(_media.AccentColor)
             : BrushMutedLight;
 
+        if (_voiceSnap.Phase == VoicePhase.Stopped)
+        {
+            _liveCameraError = null;
+        }
         if (!string.IsNullOrWhiteSpace(_liveCameraError))
         {
             ExpandedVoiceDetail.Text = _liveCameraError;
@@ -1831,8 +1994,9 @@ public partial class MainWindow : Window
         else
         {
             _expandBlendSpring.Target = 0.0;
-            if (HasActiveFlow) { _widthSpring.Target = 352.0; _heightSpring.Target = 38.0; _radiusSpring.Target = 19.0; }
-            else if (_voiceSnap.IsRunning) { _widthSpring.Target = 364.0; _heightSpring.Target = 38.0; _radiusSpring.Target = 19.0; }
+            if (HasPendingConfirm) { _widthSpring.Target = 416.0; _heightSpring.Target = 42.0; _radiusSpring.Target = 21.0; }
+            else if (HasActiveFlow) { _widthSpring.Target = 352.0; _heightSpring.Target = 38.0; _radiusSpring.Target = 19.0; }
+            else if (_voiceSnap.IsRunning) { _widthSpring.Target = 396.0; _heightSpring.Target = 38.0; _radiusSpring.Target = 19.0; }
             else if (HasActiveAntigravity) { _widthSpring.Target = 316.0; _heightSpring.Target = 38.0; _radiusSpring.Target = 19.0; }
             else if (HasAnyMedia) { _widthSpring.Target = 294.0; _heightSpring.Target = 38.0; _radiusSpring.Target = 19.0; }
             else
@@ -1861,7 +2025,8 @@ public partial class MainWindow : Window
 
     private bool NeedsContinuousSubAnim() =>
         !IsCurrentlyHidden() &&
-        ((HasAnyMedia && _media.IsPlaying) ||
+        (HasPendingConfirm ||
+         (HasAnyMedia && _media.IsPlaying) ||
          HasActiveFlow ||
          (_voiceSnap.IsRunning && !(_voice.IsMuted && _voiceSnap.Phase is not (VoicePhase.Executing or VoicePhase.Agent or VoicePhase.Speaking))) ||
          _ag.Phase == AntigravityPhase.Working);
@@ -2037,6 +2202,7 @@ public partial class MainWindow : Window
         if (masterOpacity > 0.05 && (_previewMode || (t - _lastSubAnimSec) >= 0.030))
         {
             _lastSubAnimSec = t;
+            if (HasPendingConfirm) UpdateConfirmCountdownUi();
             AnimateEqualizer(t);
             AnimateVoiceWave(t);
             AnimateAntigravityRings(t);
@@ -2314,12 +2480,120 @@ public partial class MainWindow : Window
         });
     }
 
+    private void RefreshPrivacyBadges()
+    {
+        if (CompactPrivacyBadge is null || HeaderPrivacyBadge is null) return;
+
+        bool liveCam = _webcam.IsRunning;
+        bool vScreen = _virtualScreen.IsVirtualMode;
+        bool voiceRunning = _voiceSnap.IsRunning;
+        bool liveScreen = _voice.IsLiveScreenEnabled && voiceRunning;
+
+        if (liveCam)
+        {
+            CompactPrivacyDot.Fill = BrushRed;
+            CompactPrivacyLabel.Text = "Cam";
+            CompactPrivacyBadge.Visibility = Visibility.Visible;
+            HeaderPrivacyDot.Fill = BrushRed;
+            HeaderPrivacyLabel.Text = "Cam";
+            HeaderPrivacyBadge.Visibility = Visibility.Visible;
+        }
+        else if (vScreen)
+        {
+            CompactPrivacyDot.Fill = BrushSkyBlue;
+            CompactPrivacyLabel.Text = "VS";
+            CompactPrivacyBadge.Visibility = Visibility.Visible;
+            HeaderPrivacyDot.Fill = BrushSkyBlue;
+            HeaderPrivacyLabel.Text = "Virtual";
+            HeaderPrivacyBadge.Visibility = Visibility.Visible;
+        }
+        else if (voiceRunning)
+        {
+            var dotBrush = liveScreen ? BrushSkyBlue : BrushAmber;
+            CompactPrivacyDot.Fill = dotBrush;
+            CompactPrivacyLabel.Text = "Screen";
+            CompactPrivacyBadge.Visibility = Visibility.Visible;
+            HeaderPrivacyDot.Fill = dotBrush;
+            HeaderPrivacyLabel.Text = "Screen";
+            HeaderPrivacyBadge.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            CompactPrivacyBadge.Visibility = Visibility.Collapsed;
+            HeaderPrivacyBadge.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private void RefreshBehaviorUi()
+    {
+        if (BtnToggleMouseFree is null || BtnToggleSilentReplies is null || BtnToggleAutoEscalate is null) return;
+
+        bool mouseFree = _behaviorSettings.KeepMouseFree;
+        BtnToggleMouseFree.Background = mouseFree ? BrushSkyBlueBg : BrushGlassIdleBg;
+        BtnToggleMouseFree.BorderBrush = mouseFree ? BrushSkyBlueBorder : BrushGlassIdleBorder;
+        BtnToggleMouseFree.Foreground = mouseFree ? BrushPureWhite : BrushMutedLight;
+
+        bool silent = _behaviorSettings.SilentReplies;
+        BtnToggleSilentReplies.Background = silent ? BrushSkyBlueBg : BrushGlassIdleBg;
+        BtnToggleSilentReplies.BorderBrush = silent ? BrushSkyBlueBorder : BrushGlassIdleBorder;
+        BtnToggleSilentReplies.Foreground = silent ? BrushPureWhite : BrushMutedLight;
+
+        bool autoEsc = _behaviorSettings.AutoEscalateHardTasks;
+        BtnToggleAutoEscalate.Background = autoEsc ? BrushSkyBlueBg : BrushGlassIdleBg;
+        BtnToggleAutoEscalate.BorderBrush = autoEsc ? BrushSkyBlueBorder : BrushGlassIdleBorder;
+        BtnToggleAutoEscalate.Foreground = autoEsc ? BrushPureWhite : BrushMutedLight;
+    }
+
+    private void OnConfirmPendingClick(object sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        if (_voiceSnap.PendingReviewId is ulong id)
+        {
+            _voice.ConfirmPendingReview(id);
+            SyncVoiceSnapshotFromUi();
+            _uiDirty = false;
+            ApplyStateToUi();
+            RecomputeTargets();
+        }
+    }
+
+    private void OnDenyPendingClick(object sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        if (_voiceSnap.PendingReviewId is ulong id)
+        {
+            _voice.DenyPendingReview(id);
+            SyncVoiceSnapshotFromUi();
+            _uiDirty = false;
+            ApplyStateToUi();
+            RecomputeTargets();
+        }
+    }
+
+    private void OnToggleMouseFreeClick(object sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        SetKeepMouseFree(!_behaviorSettings.KeepMouseFree);
+    }
+
+    private void OnToggleSilentRepliesClick(object sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        SetSilentReplies(!_behaviorSettings.SilentReplies);
+    }
+
+    private void OnToggleAutoEscalateClick(object sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        SetAutoEscalate(!_behaviorSettings.AutoEscalateHardTasks);
+    }
+
     private void OnMuteToggleClick(object sender, RoutedEventArgs e)
     {
         e.Handled = true;
         if (_showcaseMode || !_voiceSnap.IsRunning) return;
         _voice.ToggleMute();
-        _voiceSnap = _voice.Poll();
+        SyncVoiceSnapshotFromUi();
         _uiDirty = false;
         ApplyStateToUi();
         RecomputeTargets();
@@ -2346,8 +2620,7 @@ public partial class MainWindow : Window
         if (_showcaseMode) return;
         bool next = !(_voice.IsLiveScreenEnabled && _voiceSnap.IsRunning);
         _voice.SetLiveScreen(next);
-        _voiceSnap = _voice.Poll();
-        _isVoiceRunningVolatile = _voiceSnap.IsRunning;
+        SyncVoiceSnapshotFromUi();
         if (_voiceSnap.IsRunning) { _manualHidden = false; EnsureTopmostNoActivate(); }
         _uiDirty = false;
         ApplyStateToUi();
@@ -2387,8 +2660,7 @@ public partial class MainWindow : Window
             else
             {
                 _voice.SetLiveCamera(true);
-                _voiceSnap = _voice.Poll();
-                _isVoiceRunningVolatile = _voiceSnap.IsRunning;
+                SyncVoiceSnapshotFromUi();
                 if (_voiceSnap.IsRunning) { _manualHidden = false; EnsureTopmostNoActivate(); }
             }
         }
@@ -2448,6 +2720,7 @@ public partial class MainWindow : Window
                 VScreenActiveDot.Visibility = v ? Visibility.Visible : Visibility.Collapsed;
             }
         }
+        RefreshPrivacyBadges();
     }
 
     private void OnSelectLiveScreenClick(object sender, RoutedEventArgs e)
@@ -2614,8 +2887,7 @@ public partial class MainWindow : Window
             if (!string.IsNullOrEmpty(cmd))
             {
                 _voice.SendTextCommand(cmd);
-                _voiceSnap = _voice.Poll();
-                _isVoiceRunningVolatile = _voiceSnap.IsRunning;
+                SyncVoiceSnapshotFromUi();
                 _uiDirty = false;
                 ApplyStateToUi();
                 RecomputeTargets();

@@ -49,6 +49,116 @@ fn validate_launch_app_target(target: &str) -> Result<(), ControlError> {
     Ok(())
 }
 
+/// Map an allowlisted search site name to a fixed HTTPS origin and URL-encode `query`.
+pub(crate) fn build_allowlisted_search_url(site: &str, query: &str) -> Result<String, String> {
+    let clean_query = query.trim();
+    if clean_query.is_empty()
+        || clean_query.chars().count() > 512
+        || clean_query.chars().any(char::is_control)
+    {
+        return Err("Search query must be 1..=512 printable characters".into());
+    }
+    let encoded: String = url::form_urlencoded::byte_serialize(clean_query.as_bytes()).collect();
+    let url = match site.trim().to_ascii_lowercase().as_str() {
+        "youtube" | "yt" => format!("https://www.youtube.com/results?search_query={encoded}"),
+        "google" => format!("https://www.google.com/search?q={encoded}"),
+        "github" | "gh" => format!("https://github.com/search?q={encoded}"),
+        "wikipedia" | "wiki" => format!("https://en.wikipedia.org/w/index.php?search={encoded}"),
+        "wikipedia_de" | "wiki_de" => format!("https://de.wikipedia.org/w/index.php?search={encoded}"),
+        "migros" => format!("https://www.migros.ch/de/search?query={encoded}"),
+        "coop" => format!("https://www.coop.ch/de/search/?text={encoded}"),
+        "galaxus" => format!("https://www.galaxus.ch/de/search?q={encoded}"),
+        "digitec" => format!("https://www.digitec.ch/de/search?q={encoded}"),
+        "amazon" => format!("https://www.amazon.de/s?k={encoded}"),
+        "rewe" => format!("https://www.rewe.de/suche/?search={encoded}"),
+        "edeka" => format!("https://www.edeka24.de/index.php?lang=0&cl=search&searchparam={encoded}"),
+        _ => return Err(format!("Search site '{site}' is not allowlisted")),
+    };
+    Ok(url)
+}
+
+/// Parse a `search_url` semantic target encoded as either JSON `{"site","query"}` or `"site:query"`.
+pub(crate) fn parse_and_build_search_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.starts_with('{') {
+        let value: serde_json::Value =
+            serde_json::from_str(trimmed).map_err(|_| "Invalid search_url JSON".to_owned())?;
+        let site = value
+            .get("site")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| "search_url JSON requires site".to_owned())?;
+        let query = value
+            .get("query")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| "search_url JSON requires query".to_owned())?;
+        return build_allowlisted_search_url(site, query);
+    }
+    let (site, query) = trimmed
+        .split_once(':')
+        .ok_or_else(|| "search_url target must be 'site:query' or JSON".to_owned())?;
+    build_allowlisted_search_url(site, query)
+}
+
+/// Resolve only allowlisted user profile folders with strict traversal and symlink checks.
+pub(crate) fn resolve_known_user_folder(name: &str) -> Result<std::path::PathBuf, ControlError> {
+    let key = name.trim().to_ascii_lowercase();
+    if key.is_empty() || key.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|']) || key.contains("..") {
+        return Err(ControlError::InvalidRequest("Invalid folder name".into()));
+    }
+    let home = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(std::path::PathBuf::from)
+        .ok_or_else(|| ControlError::InvalidRequest("Home directory unavailable".into()))?;
+    let rel = match key.as_str() {
+        "home" | "benutzerordner" | "user" => None,
+        "desktop" => Some("Desktop"),
+        "downloads" | "download" => Some("Downloads"),
+        "documents" | "dokumente" | "docs" => Some("Documents"),
+        "pictures" | "bilder" | "photos" | "fotos" => Some("Pictures"),
+        "music" | "musik" => Some("Music"),
+        "videos" | "movies" | "filme" => Some("Videos"),
+        _ => {
+            return Err(ControlError::InvalidRequest(
+                "Folder is not in the allowed user folder list".into(),
+            ));
+        }
+    };
+    let candidate = match rel {
+        Some(sub) => home.join(sub),
+        None => home.clone(),
+    };
+    let meta = std::fs::symlink_metadata(&candidate).map_err(|err| {
+        ControlError::InvalidRequest(format!("Folder unavailable: {err}"))
+    })?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err(ControlError::InvalidRequest(
+            "Refusing to open symlink or non-directory folder".into(),
+        ));
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(ControlError::InvalidRequest(
+                "Refusing to open reparse point folder".into(),
+            ));
+        }
+    }
+    let canon_home = std::fs::canonicalize(&home).map_err(|err| {
+        ControlError::InvalidRequest(format!("Home canonicalize failed: {err}"))
+    })?;
+    let canon_target = std::fs::canonicalize(&candidate).map_err(|err| {
+        ControlError::InvalidRequest(format!("Folder canonicalize failed: {err}"))
+    })?;
+    if !canon_target.starts_with(&canon_home) {
+        return Err(ControlError::InvalidRequest(
+            "Resolved folder escaped home directory".into(),
+        ));
+    }
+    Ok(canon_target)
+}
+
 fn validate_open_url(target: &str) -> Result<Url, ControlError> {
     if target.starts_with('-')
         || target.contains(char::is_whitespace)
@@ -112,12 +222,6 @@ pub(super) fn focused(observation: &Observation, target: &str) -> bool {
     })
 }
 
-pub(super) async fn launch(intent: &str, target: &str) -> Result<(), ControlError> {
-    let cancel = CancellationToken::new();
-    let _guard = cancel.clone().drop_guard();
-    launch_with_cancel(intent, target, cancel).await.map(|_| ())
-}
-
 pub(super) async fn launch_with_cancel(
     intent: &str,
     target: &str,
@@ -133,6 +237,13 @@ pub(super) async fn launch_with_cancel(
     let effective_target = if intent == "open_url" {
         let url = validate_open_url(target)?;
         canonical_open_url(target, &url)
+    } else if intent == "search_url" {
+        let built = parse_and_build_search_url(target).map_err(ControlError::InvalidRequest)?;
+        let url = validate_open_url(&built)?;
+        canonical_open_url(&built, &url)
+    } else if intent == "open_folder" {
+        let folder = resolve_known_user_folder(target)?;
+        folder.to_string_lossy().into_owned()
     } else {
         if intent == "launch_app" {
             validate_launch_app_target(target)?;
@@ -147,11 +258,18 @@ pub(super) async fn launch_with_cancel(
         }
         target.to_owned()
     };
+    let effective_intent = if intent == "search_url" {
+        "open_url"
+    } else {
+        intent
+    };
     #[cfg(target_os = "windows")]
-    if let Some(result) = windows_fast_launch(intent, &effective_target, cancel.clone()).await {
+    if let Some(result) =
+        windows_fast_launch(effective_intent, &effective_target, cancel.clone()).await
+    {
         return result;
     }
-    let mut command = launcher(intent, &effective_target)?;
+    let mut command = launcher(effective_intent, &effective_target)?;
     let status = tokio::time::timeout(
         Duration::from_secs(10),
         command
@@ -234,6 +352,19 @@ async fn windows_fast_launch(
                 Err(err) => Some(Err(err)),
             }
         }
+        "open_folder" => {
+            let path = target.to_owned();
+            let launched = tokio::task::spawn_blocking(move || {
+                win32_launch_detached_via_explorer(&path) || win32_shell_open(&path)
+            })
+            .await
+            .unwrap_or(false);
+            return Some(if launched {
+                Ok(false)
+            } else {
+                Err(DesktopError::Backend("Failed to open folder".into()).into())
+            });
+        }
         "take_screenshot" | "screenshot" => {
             let mode = target.trim().to_owned();
             let res = tokio::task::spawn_blocking(move || win32_take_screenshot(&mode))
@@ -262,21 +393,16 @@ pub(super) async fn take_screenshot_with_path(_target: &str) -> Result<String, C
 #[cfg(target_os = "windows")]
 pub(crate) fn win32_take_screenshot(mode: &str) -> Result<String, ControlError> {
     use std::path::PathBuf;
-    use std::ptr::{copy_nonoverlapping, null_mut};
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use windows_sys::Win32::{
-        Foundation::{GlobalFree, RECT},
+        Foundation::RECT,
         Graphics::{
             Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute},
             Gdi::{
                 BI_RGB, BITMAPINFOHEADER, GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO,
                 MonitorFromWindow,
             },
-        },
-        System::{
-            DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData},
-            Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock},
         },
         UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowRect},
     };
@@ -373,59 +499,29 @@ pub(crate) fn win32_take_screenshot(mode: &str) -> Result<String, ControlError> 
         ..Default::default()
     };
 
+    let mut dib = vec![0u8; total_bytes];
     unsafe {
-        let hmem = GlobalAlloc(GMEM_MOVEABLE, total_bytes);
-        if !hmem.is_null() {
-            let ptr = GlobalLock(hmem).cast::<u8>();
-            if !ptr.is_null() {
-                copy_nonoverlapping(
-                    (&raw const header).cast::<u8>(),
-                    ptr,
-                    header_size,
-                );
-                let dst_pixels = ptr.add(header_size);
-                let src = image.as_raw();
-                let row_bytes = (width as usize) * 4;
-                for y in 0..(height as usize) {
-                    // Bottom-up row order + RGBA -> BGRA swap
-                    let src_row = &src[(height as usize - 1 - y) * row_bytes..][..row_bytes];
-                    let dst_row = std::slice::from_raw_parts_mut(
-                        dst_pixels.add(y * row_bytes),
-                        row_bytes,
-                    );
-                    for (s, d) in src_row.chunks_exact(4).zip(dst_row.chunks_exact_mut(4)) {
-                        d[0] = s[2]; // B
-                        d[1] = s[1]; // G
-                        d[2] = s[0]; // R
-                        d[3] = 255;  // A
-                    }
-                }
-                GlobalUnlock(hmem);
-
-                // Retry OpenClipboard briefly in case another app briefly holds it
-                let mut opened = false;
-                for _ in 0..8 {
-                    if OpenClipboard(null_mut()) != 0 {
-                        opened = true;
-                        break;
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(10));
-                }
-                if opened {
-                    EmptyClipboard();
-                    let placed = SetClipboardData(CF_DIB as u32, hmem);
-                    CloseClipboard();
-                    if placed.is_null() {
-                        GlobalFree(hmem);
-                    }
-                } else {
-                    GlobalFree(hmem);
-                }
-            } else {
-                GlobalFree(hmem);
-            }
+        std::ptr::copy_nonoverlapping(
+            (&raw const header).cast::<u8>(),
+            dib.as_mut_ptr(),
+            header_size,
+        );
+    }
+    let src = image.as_raw();
+    let row_bytes = (width as usize) * 4;
+    let dst_pixels = &mut dib[header_size..];
+    for y in 0..(height as usize) {
+        // Bottom-up row order + RGBA -> BGRA swap
+        let src_row = &src[(height as usize - 1 - y) * row_bytes..][..row_bytes];
+        let dst_row = &mut dst_pixels[y * row_bytes..][..row_bytes];
+        for (s, d) in src_row.chunks_exact(4).zip(dst_row.chunks_exact_mut(4)) {
+            d[0] = s[2]; // B
+            d[1] = s[1]; // G
+            d[2] = s[0]; // R
+            d[3] = 255; // A
         }
     }
+    let _ = crate::desktop::win32::clipboard::set_clipboard_bytes(CF_DIB, &dib);
 
     // 2. Save real PNG file to %USERPROFILE%\Pictures\Screenshots\DeskDive_Screenshot_<unix_ms>_<seq>.png
     let base_dir = std::env::var("USERPROFILE")
@@ -1295,6 +1391,20 @@ fn win32_bring_browser_to_front(url: &str, cancel: &CancellationToken) -> bool {
                 "brave",
                 "opera",
                 "vivaldi",
+                "orion",
+                "zen",
+                "librewolf",
+                "tor browser",
+                "waterfox",
+                "floorp",
+                "duckduckgo",
+                "thorium",
+                "comet",
+                "dia",
+                "sigmaos",
+                "epiphany",
+                "konqueror",
+                "whale",
                 " - arc",
             ]
             .iter()
@@ -1406,7 +1516,7 @@ fn win32_focus_window(needle: &str) -> bool {
     }
     unsafe extern "system" fn callback(hwnd: HWND, lp: LPARAM) -> i32 {
         unsafe {
-            if IsWindowVisible(hwnd) == 0 {
+            if IsWindowVisible(hwnd) == 0 || crate::desktop::win32::is_window_cloaked(hwnd) {
                 return 1;
             }
             let Some(title) = win32_window_title_stack(hwnd) else {
@@ -1470,7 +1580,6 @@ fn sanitize_window_title(raw: &str) -> String {
 pub(crate) fn list_open_taskbar_windows() -> Vec<String> {
     use windows_sys::Win32::{
         Foundation::{HWND, LPARAM},
-        Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute},
         UI::WindowsAndMessaging::{
             EnumWindows, GW_OWNER, GWL_EXSTYLE, GetForegroundWindow, GetWindow, GetWindowLongW,
             GetWindowThreadProcessId, IsIconic, IsWindowVisible, WS_EX_APPWINDOW,
@@ -1511,14 +1620,7 @@ pub(crate) fn list_open_taskbar_windows() -> Vec<String> {
             if !is_app && (is_tool || no_activate || !owner.is_null()) {
                 return 1;
             }
-            let mut cloaked: u32 = 0;
-            let _ = DwmGetWindowAttribute(
-                hwnd,
-                DWMWA_CLOAKED as u32,
-                (&raw mut cloaked).cast(),
-                size_of::<u32>() as u32,
-            );
-            if cloaked != 0 {
+            if crate::desktop::win32::is_window_cloaked(hwnd) {
                 return 1;
             }
             let Some(raw_title) = win32_window_title_stack(hwnd) else {
@@ -1683,17 +1785,17 @@ fn launcher(intent: &str, target: &str) -> Result<Command, ControlError> {
         };
         command.arg(&effective_target);
     }
-    #[cfg(target_os = "macos")]
-    {
-        if !matches!(intent, "open_url" | "launch_app" | "focus_window") {
-            return Err(ControlError::InvalidRequest("Unknown intent".into()));
+        #[cfg(target_os = "macos")]
+        {
+            if !matches!(intent, "open_url" | "launch_app" | "focus_window" | "open_folder") {
+                return Err(ControlError::InvalidRequest("Unknown intent".into()));
+            }
+            command = Command::new("open");
+            if intent != "open_url" && intent != "open_folder" {
+                command.arg("-a");
+            }
+            command.arg(&effective_target);
         }
-        command = Command::new("open");
-        if intent != "open_url" {
-            command.arg("-a");
-        }
-        command.arg(&effective_target);
-    }
     #[cfg(target_os = "windows")]
     {
         if intent == "focus_window" {
@@ -1768,7 +1870,7 @@ fn launcher(intent: &str, target: &str) -> Result<Command, ControlError> {
                      if ($app) { if ((Test-Blocked $app.Name) -or (Test-Blocked $app.AppID)) { exit 2 }; $arg = 'shell:AppsFolder\\' + $app.AppID; Start-Process -FilePath $env:DESKDIVE_EXPLORER -ArgumentList ('\"' + $arg.Replace('\"', '\"\"') + '\"'); exit 0 }; \
                      exit 1",
                 ]);
-        } else if intent == "open_url" {
+        } else if intent == "open_url" || intent == "open_folder" {
             command = Command::new(win32_explorer_exe());
             command.arg(&effective_target);
         } else {
@@ -1925,6 +2027,45 @@ mod tests {
         let banner = open_windows_banner_text();
         if !banner.is_empty() {
             assert!(banner.starts_with("OPEN TASKBAR APPS (LIVE OS): "));
+        }
+    }
+
+    #[test]
+    fn allowlisted_search_urls_encode_queries_and_reject_unknown_sites() {
+        for (site, expected_prefix) in [
+            ("youtube", "https://www.youtube.com/results?search_query="),
+            ("google", "https://www.google.com/search?q="),
+            ("github", "https://github.com/search?q="),
+            ("wikipedia", "https://en.wikipedia.org/w/index.php?search="),
+            ("migros", "https://www.migros.ch/de/search?query="),
+            ("coop", "https://www.coop.ch/de/search/?text="),
+            ("galaxus", "https://www.galaxus.ch/de/search?q="),
+            ("digitec", "https://www.digitec.ch/de/search?q="),
+            ("amazon", "https://www.amazon.de/s?k="),
+            ("rewe", "https://www.rewe.de/suche/?search="),
+            ("edeka", "https://www.edeka24.de/index.php?lang=0&cl=search&searchparam="),
+        ] {
+            let built = build_allowlisted_search_url(site, "USB-C & Kabel #1").unwrap();
+            assert!(built.starts_with(expected_prefix), "{site}: {built}");
+            assert!(built.contains("USB-C+%26+Kabel+%231"), "{site}: {built}");
+        }
+        assert!(build_allowlisted_search_url("evil", "test").is_err());
+        assert!(build_allowlisted_search_url("google", "   ").is_err());
+        assert!(build_allowlisted_search_url("google", "ok\nline").is_err());
+        assert_eq!(
+            parse_and_build_search_url(r#"{"site":"digitec","query":"gpu"}"#).unwrap(),
+            "https://www.digitec.ch/de/search?q=gpu"
+        );
+        assert_eq!(
+            parse_and_build_search_url("galaxus:maus").unwrap(),
+            "https://www.galaxus.ch/de/search?q=maus"
+        );
+    }
+
+    #[test]
+    fn resolve_known_user_folder_blocks_traversal_and_unknown_names() {
+        for bad in ["../etc", "downloads/../../x", "C:\\Windows", "random_dir", ""] {
+            assert!(resolve_known_user_folder(bad).is_err(), "expected error for {bad:?}");
         }
     }
 }

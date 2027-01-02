@@ -33,6 +33,59 @@ impl Rect {
             && x.abs_diff(self.x) < self.width
             && y.abs_diff(self.y) < self.height
     }
+
+    pub fn is_empty(self) -> bool {
+        self.width == 0 || self.height == 0
+    }
+
+    pub fn intersection(self, other: Rect) -> Option<Rect> {
+        if self.is_empty() || other.is_empty() {
+            return None;
+        }
+        let x1 = i64::from(self.x).max(i64::from(other.x));
+        let y1 = i64::from(self.y).max(i64::from(other.y));
+        let x2 = (i64::from(self.x) + i64::from(self.width))
+            .min(i64::from(other.x) + i64::from(other.width));
+        let y2 = (i64::from(self.y) + i64::from(self.height))
+            .min(i64::from(other.y) + i64::from(other.height));
+        if x2 <= x1 || y2 <= y1 {
+            return None;
+        }
+        Some(Rect {
+            x: i32::try_from(x1).ok()?,
+            y: i32::try_from(y1).ok()?,
+            width: u32::try_from(x2 - x1).ok()?,
+            height: u32::try_from(y2 - y1).ok()?,
+        })
+    }
+
+    pub fn intersects(self, other: Rect) -> bool {
+        self.intersection(other).is_some()
+    }
+
+    pub fn intersection_area(self, other: Rect) -> u64 {
+        if self.is_empty() || other.is_empty() {
+            return 0;
+        }
+        let x1 = i64::from(self.x).max(i64::from(other.x));
+        let y1 = i64::from(self.y).max(i64::from(other.y));
+        let x2 = (i64::from(self.x) + i64::from(self.width))
+            .min(i64::from(other.x) + i64::from(other.width));
+        let y2 = (i64::from(self.y) + i64::from(self.height))
+            .min(i64::from(other.y) + i64::from(other.height));
+        let w = (x2 - x1).max(0) as u64;
+        let h = (y2 - y1).max(0) as u64;
+        w.saturating_mul(h)
+    }
+
+    pub fn center(self) -> (i32, i32) {
+        let cx = i64::from(self.x) + i64::from(self.width) / 2;
+        let cy = i64::from(self.y) + i64::from(self.height) / 2;
+        (
+            cx.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
+            cy.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
+        )
+    }
 }
 
 impl NormPoint {
@@ -223,5 +276,75 @@ mod tests {
             primary: false,
         };
         assert!(CoordinateMapper::new(vec![monitor(i32::MIN), monitor(i32::MAX)]).is_err());
+    }
+
+    #[test]
+    fn rect_intersection_and_center_handle_negative_origins_without_overflow() {
+        let left = Rect {
+            x: -2560,
+            y: -1440,
+            width: 2560,
+            height: 1440,
+        };
+        let straddle = Rect {
+            x: -500,
+            y: -400,
+            width: 1000,
+            height: 800,
+        };
+        let empty = Rect {
+            x: -100,
+            y: -100,
+            width: 0,
+            height: 50,
+        };
+        let right = Rect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        };
+
+        assert!(empty.is_empty());
+        assert!(!left.is_empty());
+        assert_eq!(left.center(), (-1280, -720));
+        assert_eq!(right.center(), (960, 540));
+
+        assert_eq!(
+            left.intersection(straddle),
+            Some(Rect {
+                x: -500,
+                y: -400,
+                width: 500,
+                height: 400,
+            })
+        );
+        assert!(left.intersects(straddle));
+        assert_eq!(left.intersection_area(straddle), 500 * 400);
+
+        // Adjacent rectangles sharing only an edge do not intersect.
+        assert_eq!(left.intersection(right), None);
+        assert!(!left.intersects(right));
+        assert_eq!(left.intersection_area(right), 0);
+
+        // Empty rectangles never intersect.
+        assert_eq!(left.intersection(empty), None);
+        assert_eq!(left.intersection_area(empty), 0);
+
+        // Extreme coordinates near i32::MAX / i32::MIN must not overflow.
+        let far_pos = Rect {
+            x: i32::MAX - 10,
+            y: i32::MAX - 10,
+            width: 100,
+            height: 100,
+        };
+        let far_pos2 = Rect {
+            x: i32::MAX - 5,
+            y: i32::MAX - 5,
+            width: 100,
+            height: 100,
+        };
+        assert_eq!(far_pos.intersection_area(far_pos2), 95 * 95);
+        assert_eq!(far_pos.center(), (i32::MAX, i32::MAX));
     }
 }

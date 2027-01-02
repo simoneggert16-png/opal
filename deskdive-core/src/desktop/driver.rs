@@ -39,6 +39,40 @@ pub(super) trait Driver: Clone + Send + Sync + 'static {
     fn auto_scope_multi_monitor(&self) -> bool {
         false
     }
+    fn focus_identity(&self) -> Option<FocusIdentity> {
+        None
+    }
+    fn shell_covering(&self, _x: i32, _y: i32) -> Option<Rect> {
+        None
+    }
+    fn coverage_check(&self, _bounds: Rect) -> Result<(), DesktopError> {
+        Ok(())
+    }
+    fn observe_semantics(&self) -> Result<Vec<SemanticNode>, DesktopError> {
+        Err(DesktopError::Unavailable("UIA unavailable".into()))
+    }
+    fn act_semantic(
+        &self,
+        _node_id: u64,
+        _op: SemanticOp,
+        _keep_mouse_free: bool,
+    ) -> Result<Option<String>, DesktopError> {
+        Err(DesktopError::Unavailable("UIA unavailable".into()))
+    }
+    fn clipboard_write_text(&self, _text: &str) -> Result<(), DesktopError> {
+        Err(DesktopError::Unavailable("clipboard unavailable".into()))
+    }
+    fn clipboard_write_files(&self, _paths: &[String]) -> Result<(), DesktopError> {
+        Err(DesktopError::Unavailable("clipboard unavailable".into()))
+    }
+    fn tile_hashes(
+        &self,
+        _bounds: Rect,
+        _roi: Option<Rect>,
+        _tile_px: u32,
+    ) -> Result<Vec<u64>, DesktopError> {
+        Err(DesktopError::Unavailable("tile diff unavailable".into()))
+    }
 }
 
 pub(super) async fn type_chars(
@@ -210,22 +244,6 @@ impl DesktopCore {
     }
 }
 
-fn intersection_area(a: Rect, b: Rect) -> u64 {
-    let ax1 = i64::from(a.x);
-    let ay1 = i64::from(a.y);
-    let ax2 = ax1 + i64::from(a.width);
-    let ay2 = ay1 + i64::from(a.height);
-
-    let bx1 = i64::from(b.x);
-    let by1 = i64::from(b.y);
-    let bx2 = bx1 + i64::from(b.width);
-    let by2 = by1 + i64::from(b.height);
-
-    let overlap_w = (ax2.min(bx2) - ax1.max(bx1)).max(0) as u64;
-    let overlap_h = (ay2.min(by2) - ay1.max(by1)).max(0) as u64;
-    overlap_w.saturating_mul(overlap_h)
-}
-
 fn select_active_monitor_bounds(
     monitors: &[MonitorInfo],
     active_window: Option<&WindowInfo>,
@@ -249,14 +267,13 @@ fn select_active_monitor_bounds(
         monitors
             .iter()
             .filter_map(|m| {
-                let area = intersection_area(m.bounds, wb);
+                let area = m.bounds.intersection_area(wb);
                 (area > 0).then_some((area, m))
             })
             .max_by_key(|(area, _)| *area)
             .map(|(_, m)| m)
             .or_else(|| {
-                let cx = wb.x.saturating_add((wb.width / 2) as i32);
-                let cy = wb.y.saturating_add((wb.height / 2) as i32);
+                let (cx, cy) = wb.center();
                 monitors.iter().find(|m| m.bounds.contains(cx, cy))
             })
     });
@@ -293,6 +310,23 @@ fn observe(driver: &impl Driver, request: CaptureRequest) -> Result<Observation,
     let (w, h) = request.max_size.unwrap_or((bounds.width, bounds.height));
     if w == 0 || h == 0 {
         return Err(DesktopError::InvalidInput(format!("max_size {w}x{h}")));
+    }
+
+    if let Err(err) = driver.coverage_check(bounds) {
+        let strict = std::env::var("DESKDIVE_STRICT_COVERAGE")
+            .ok()
+            .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+        let fatal = match &err {
+            DesktopError::Unavailable(msg) => msg.contains("Unverified DeskDive HUD") || strict,
+            DesktopError::ProtectedContent(msg) => {
+                msg.contains("Protected input field") || strict
+            }
+            _ => true,
+        };
+        if fatal {
+            return Err(err);
+        }
+        tracing::warn!("coverage check warning (non-strict mode): {err}");
     }
 
     let frame = driver.capture(bounds)?;
@@ -502,6 +536,12 @@ impl<D: Driver> Action<'_, D> {
                     return Err(DesktopError::InvalidInput("count=0".into()));
                 }
                 let px_target = point.to_pixel(bounds)?;
+                if let Some(rect) = self.driver.shell_covering(px_target.0, px_target.1) {
+                    return Err(DesktopError::Occluded(format!(
+                        "taskbar covers ({}, {}) at {rect:?}",
+                        px_target.0, px_target.1
+                    )));
+                }
                 if self.driver.auto_scope_multi_monitor() {
                     crate::session_log::record(
                         "desktop_click",
@@ -555,6 +595,18 @@ impl<D: Driver> Action<'_, D> {
             Primitive::Drag { from, to, button } => {
                 let from = from.to_pixel(bounds)?;
                 let to = to.to_pixel(bounds)?;
+                if let Some(rect) = self.driver.shell_covering(from.0, from.1) {
+                    return Err(DesktopError::Occluded(format!(
+                        "taskbar covers drag start ({}, {}) at {rect:?}",
+                        from.0, from.1
+                    )));
+                }
+                if let Some(rect) = self.driver.shell_covering(to.0, to.1) {
+                    return Err(DesktopError::Occluded(format!(
+                        "taskbar covers drag end ({}, {}) at {rect:?}",
+                        to.0, to.1
+                    )));
+                }
                 self.motion(from)?;
                 self.set(Held::Button(*button), true)?;
                 self.travel(id, from, to, &monitors).await?;
@@ -595,8 +647,14 @@ impl<D: Driver> Action<'_, D> {
                 self.set(Held::Button(*button), false)?;
             }
             Primitive::Scroll { target, delta } => {
-                self.glide_to(id, target.to_pixel(bounds)?, &monitors)
-                    .await?;
+                let px_target = target.to_pixel(bounds)?;
+                if let Some(rect) = self.driver.shell_covering(px_target.0, px_target.1) {
+                    return Err(DesktopError::Occluded(format!(
+                        "taskbar covers scroll target ({}, {}) at {rect:?}",
+                        px_target.0, px_target.1
+                    )));
+                }
+                self.glide_to(id, px_target, &monitors).await?;
                 tokio::task::yield_now().await;
                 self.check()?;
                 self.resolve_current(id)?;
@@ -647,9 +705,44 @@ impl<D: Driver> Action<'_, D> {
                     self.set(Held::Key(key.clone()), true)?;
                     tokio::task::yield_now().await;
                 }
+                if self.driver.auto_scope_multi_monitor() {
+                    // Hold chord briefly so Windows apps and browsers reliably observe the combo.
+                    self.wait_until(Instant::now() + Duration::from_millis(20))
+                        .await?;
+                }
                 for key in canonical.iter().rev() {
                     self.set(Held::Key(key.clone()), false)?;
                 }
+            }
+            Primitive::PressHold { key, duration } => {
+                let norm = canonical_key_name(key);
+                if norm.is_empty() {
+                    return Err(DesktopError::InvalidInput("press_hold key".into()));
+                }
+                self.driver.validate_key(&norm)?;
+                let hold = (*duration).min(Duration::from_millis(3000));
+                {
+                    let held = self
+                        .driver
+                        .core()
+                        .held
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    if held.contains(&Held::Key(norm.clone())) {
+                        return Err(DesktopError::InvalidInput(format!(
+                            "duplicate Held::Key({norm:?})"
+                        )));
+                    }
+                }
+                self.set(Held::Key(norm.clone()), true)?;
+                let wait_res = if !hold.is_zero() {
+                    self.wait_until(Instant::now() + hold).await
+                } else {
+                    Ok(())
+                };
+                let release_res = self.set(Held::Key(norm), false);
+                wait_res?;
+                release_res?;
             }
             Primitive::Text(text) => {
                 tokio::select! {
@@ -735,6 +828,48 @@ impl<D: Driver> DesktopBackend for D {
     fn capture_backend(&self) -> Option<&'static str> {
         Driver::capture_backend(self)
     }
+
+    fn focus_identity(&self) -> Option<FocusIdentity> {
+        Driver::focus_identity(self)
+    }
+
+    fn shell_covering(&self, x: i32, y: i32) -> Option<Rect> {
+        Driver::shell_covering(self, x, y)
+    }
+
+    fn coverage_check(&self, bounds: Rect) -> Result<(), DesktopError> {
+        Driver::coverage_check(self, bounds)
+    }
+
+    fn observe_semantics(&self) -> Result<Vec<SemanticNode>, DesktopError> {
+        Driver::observe_semantics(self)
+    }
+
+    fn act_semantic(
+        &self,
+        node_id: u64,
+        op: SemanticOp,
+        keep_mouse_free: bool,
+    ) -> Result<Option<String>, DesktopError> {
+        Driver::act_semantic(self, node_id, op, keep_mouse_free)
+    }
+
+    fn clipboard_write_text(&self, text: &str) -> Result<(), DesktopError> {
+        Driver::clipboard_write_text(self, text)
+    }
+
+    fn clipboard_write_files(&self, paths: &[String]) -> Result<(), DesktopError> {
+        Driver::clipboard_write_files(self, paths)
+    }
+
+    fn tile_hashes(
+        &self,
+        bounds: Rect,
+        roi: Option<Rect>,
+        tile_px: u32,
+    ) -> Result<Vec<u64>, DesktopError> {
+        Driver::tile_hashes(self, bounds, roi, tile_px)
+    }
 }
 
 #[cfg(test)]
@@ -761,6 +896,7 @@ mod tests {
             title: title.into(),
             app: app.map(Into::into),
             bounds,
+            ..Default::default()
         }
     }
 

@@ -147,6 +147,9 @@ public sealed class FlowDictationService : IDisposable
     private CancellationTokenSource? _activeCts;
     private CancellationTokenSource? _toastClearCts;
     private CancellationTokenSource? _clipRestoreCts;
+    private ClipboardSnapshot? _pendingRestoreSnapshot;
+    private string? _lastPastedText;
+    private Task? _selectionProbeTask;
     private int _disposed;
 
     private FlowSnapshot _snapshot;
@@ -369,50 +372,74 @@ public sealed class FlowDictationService : IDisposable
 
         // Opt-in Speech Text Editing: probe selected text AFTER audio capture has already started,
         // and NEVER send Ctrl+C into terminal apps (prevents killing running commands with SIGINT!).
-        bool isEdit = false;
-        int selChars = 0;
+        // Never block the WPF Dispatcher UI thread with Thread.Sleep/SendInput — run asynchronously
+        // with sessionId cancellation guards before Ctrl+C.
+        Publish(new FlowSnapshot(
+            FlowPhase.Listening,
+            $"Flow · {targetAppName}",
+            $"Speak now — press {_flowHotkeyLabel} or release to paste",
+            "",
+            "",
+            IsEditMode: false));
+
         if (settings.VoiceEditEnabled && targetHwnd != IntPtr.Zero && !IsTerminalProcess(targetProc))
         {
-            string? sel = TryCaptureSelectedTextFromTarget(targetHwnd);
-            if (!string.IsNullOrWhiteSpace(sel))
+            bool isStillActive() => _isRecording && Volatile.Read(ref _sessionId) == sessionId;
+            if (Application.Current?.Dispatcher.CheckAccess() == true)
             {
-                lock (_lifecycleLock)
+                var probeTask = Task.Run(() =>
                 {
-                    if (_isRecording && Volatile.Read(ref _sessionId) == sessionId)
+                    if (!isStillActive()) return;
+                    string? sel = TryCaptureSelectedTextFromTarget(targetHwnd, isStillActive);
+                    if (!string.IsNullOrWhiteSpace(sel) && isStillActive())
                     {
-                        _capturedSelection = sel;
-                        _activeSessionIsEdit = true;
-                        isEdit = true;
-                        selChars = sel.Length;
+                        lock (_lifecycleLock)
+                        {
+                            if (_isRecording && Volatile.Read(ref _sessionId) == sessionId)
+                            {
+                                _capturedSelection = sel;
+                                _activeSessionIsEdit = true;
+                            }
+                        }
+                        if (isStillActive())
+                        {
+                            Publish(new FlowSnapshot(
+                                FlowPhase.EditingListening,
+                                $"Flow Edit · {targetAppName}",
+                                $"Speak how to rewrite {sel.Length} selected chars (Esc to cancel)",
+                                "",
+                                "",
+                                IsEditMode: true));
+                        }
                     }
+                });
+                lock (_lifecycleLock) { _selectionProbeTask = probeTask; }
+            }
+            else
+            {
+                string? sel = TryCaptureSelectedTextFromTarget(targetHwnd, isStillActive);
+                if (!string.IsNullOrWhiteSpace(sel) && isStillActive())
+                {
+                    lock (_lifecycleLock)
+                    {
+                        if (_isRecording && Volatile.Read(ref _sessionId) == sessionId)
+                        {
+                            _capturedSelection = sel;
+                            _activeSessionIsEdit = true;
+                        }
+                    }
+                    Publish(new FlowSnapshot(
+                        FlowPhase.EditingListening,
+                        $"Flow Edit · {targetAppName}",
+                        $"Speak how to rewrite {sel.Length} selected chars (Esc to cancel)",
+                        "",
+                        "",
+                        IsEditMode: true));
                 }
             }
         }
 
-        if (Volatile.Read(ref _sessionId) != sessionId || !_isRecording)
-            return false;
-
-        if (isEdit)
-        {
-            Publish(new FlowSnapshot(
-                FlowPhase.EditingListening,
-                $"Flow Edit · {targetAppName}",
-                $"Speak how to rewrite {selChars} selected chars (Esc to cancel)",
-                "",
-                "",
-                IsEditMode: true));
-        }
-        else
-        {
-            Publish(new FlowSnapshot(
-                FlowPhase.Listening,
-                $"Flow · {targetAppName}",
-                $"Speak now — press {_flowHotkeyLabel} or release to paste",
-                "",
-                "",
-                IsEditMode: false));
-        }
-        return true;
+        return Volatile.Read(ref _sessionId) == sessionId && _isRecording;
     }
 
     private bool OpenAndStartWaveDeviceUnlocked(FlowSettings settings, out string errTitle, out string errDetail)
@@ -633,6 +660,14 @@ public sealed class FlowDictationService : IDisposable
             _isRecording = false;
             _isProcessing = true;
 
+            // If a selection probe is finishing on a background thread, wait briefly before snapshotting edit state.
+            Task? probe = _selectionProbeTask;
+            _selectionProbeTask = null;
+            if (probe is not null && !probe.IsCompleted && Application.Current?.Dispatcher.CheckAccess() != true)
+            {
+                try { probe.Wait(220); } catch { }
+            }
+
             isEdit = _activeSessionIsEdit;
             selectedText = _capturedSelection;
             targetHwnd = _targetHwnd;
@@ -680,7 +715,8 @@ public sealed class FlowDictationService : IDisposable
 
             CancelAndDisposeCts(ref _activeCts);
             _activeCts = CancellationTokenSource.CreateLinkedTokenSource(_disposeCts.Token);
-            _activeCts.CancelAfter(TimeSpan.FromSeconds(22));
+            bool isLocalWhisper = string.Equals(settings.Provider, "LocalWhisper", StringComparison.OrdinalIgnoreCase);
+            _activeCts.CancelAfter(isLocalWhisper ? TimeSpan.FromSeconds(120) : TimeSpan.FromSeconds(22));
             ct = _activeCts.Token;
         }
 
@@ -1642,8 +1678,10 @@ public sealed class FlowDictationService : IDisposable
 
     private static (string GeminiKey, string GroqKey) LoadApiKeys(FlowSettings s)
     {
-        string gemini = Environment.GetEnvironmentVariable("GEMINI_API_KEY") ?? "";
-        string groq = !string.IsNullOrWhiteSpace(s.GroqApiKey) ? s.GroqApiKey.Trim() : (Environment.GetEnvironmentVariable("GROQ_API_KEY") ?? "");
+        string gemini = OpalSecurity.UnprotectSecret(Environment.GetEnvironmentVariable("GEMINI_API_KEY"));
+        string groq = !string.IsNullOrWhiteSpace(s.GroqApiKey)
+            ? OpalSecurity.UnprotectSecret(s.GroqApiKey)
+            : OpalSecurity.UnprotectSecret(Environment.GetEnvironmentVariable("GROQ_API_KEY"));
 
         try
         {
@@ -1657,7 +1695,7 @@ public sealed class FlowDictationService : IDisposable
                     int eq = line.IndexOf('=');
                     if (eq <= 0) continue;
                     string k = line[..eq].Trim();
-                    string v = line[(eq + 1)..].Trim().Trim('"').Trim('\'');
+                    string v = OpalSecurity.UnprotectSecret(line[(eq + 1)..].Trim().Trim('"').Trim('\''));
                     if (k.Equals("GEMINI_API_KEY", StringComparison.OrdinalIgnoreCase) && string.IsNullOrWhiteSpace(gemini)) gemini = v;
                     if (k.Equals("GROQ_API_KEY", StringComparison.OrdinalIgnoreCase) && string.IsNullOrWhiteSpace(groq)) groq = v;
                 }
@@ -1876,9 +1914,12 @@ public sealed class FlowDictationService : IDisposable
     /// <summary>
     /// Safely probes whether text is highlighted in the active window using a sentinel clipboard check,
     /// preserving ALL clipboard formats (HTML, RTF, FileDrop, Bitmap/DIB, text) and avoiding Win+V pollution.
+    /// Checks <paramref name="isStillActive"/> before injecting Ctrl+C so cancelled sessions never copy unexpectedly.
     /// </summary>
-    private static string? TryCaptureSelectedTextFromTarget(IntPtr targetHwnd)
+    private static string? TryCaptureSelectedTextFromTarget(IntPtr targetHwnd, Func<bool> isStillActive)
     {
+        if (!isStillActive()) return null;
+
         ClipboardSnapshot? backup = null;
         string sentinel = $"__OPAL_SEL_{Guid.NewGuid():N}__";
 
@@ -1890,6 +1931,7 @@ public sealed class FlowDictationService : IDisposable
             bool sentinelOk = false;
             app.Dispatcher.Invoke(() =>
             {
+                if (!isStillActive()) return;
                 backup = CaptureClipboardOnSta();
                 // Do not destroy uncapturable custom/non-text clipboard payloads during a speculative edit probe
                 if (backup.HadAnyData && !backup.CanRestore)
@@ -1899,12 +1941,24 @@ public sealed class FlowDictationService : IDisposable
                 }
                 sentinelOk = SetPrivateClipboardTextOnSta(sentinel);
             });
-            if (!sentinelOk) return null;
+            if (!sentinelOk || !isStillActive())
+            {
+                if (backup is not null)
+                    app.Dispatcher.Invoke(() => RestoreClipboardOnSta(backup));
+                return null;
+            }
 
             if (NativeMethods.GetForegroundWindow() != targetHwnd)
             {
                 SetForegroundWindow(targetHwnd);
                 Thread.Sleep(20);
+            }
+
+            if (!isStillActive())
+            {
+                if (backup is not null)
+                    app.Dispatcher.Invoke(() => RestoreClipboardOnSta(backup));
+                return null;
             }
 
             SendCtrlKey(VK_C);
@@ -1921,7 +1975,7 @@ public sealed class FlowDictationService : IDisposable
                     RestoreClipboardOnSta(backup);
             });
 
-            if (string.IsNullOrWhiteSpace(copied) || copied == sentinel) return null;
+            if (!isStillActive() || string.IsNullOrWhiteSpace(copied) || copied == sentinel) return null;
             return copied.Length > 8000 ? copied[..8000] : copied;
         }
         catch
@@ -1940,6 +1994,8 @@ public sealed class FlowDictationService : IDisposable
     {
         if (string.IsNullOrEmpty(text)) return;
 
+        CancelAndDisposeCts(ref _clipRestoreCts);
+
         if (targetHwnd != IntPtr.Zero && NativeMethods.GetForegroundWindow() != targetHwnd)
         {
             SetForegroundWindow(targetHwnd);
@@ -1954,8 +2010,28 @@ public sealed class FlowDictationService : IDisposable
             Application.Current?.Dispatcher.Invoke(() =>
             {
                 if (preserveClipboard)
-                    backup = CaptureClipboardOnSta();
+                {
+                    // On back-to-back dictations within the restore window, avoid backing up our own
+                    // previously pasted dictation text as the user's "original clipboard".
+                    string? prevPasted = _lastPastedText;
+                    ClipboardSnapshot? pendingSnap = _pendingRestoreSnapshot;
+                    bool clipMatchesPrevPaste = false;
+                    if (pendingSnap is not null && prevPasted is not null)
+                    {
+                        TryOnClipboard(() =>
+                        {
+                            clipMatchesPrevPaste = Clipboard.ContainsText()
+                                && string.Equals(Clipboard.GetText(), prevPasted, StringComparison.Ordinal);
+                        });
+                    }
+                    backup = clipMatchesPrevPaste ? pendingSnap : CaptureClipboardOnSta();
+                }
                 clipOk = SetPrivateClipboardTextOnSta(text);
+                if (clipOk)
+                {
+                    _lastPastedText = text;
+                    _pendingRestoreSnapshot = preserveClipboard ? backup : null;
+                }
             });
         }
         catch
@@ -1970,7 +2046,6 @@ public sealed class FlowDictationService : IDisposable
             if (preserveClipboard && backup is not null && backup.CanRestore)
             {
                 var saved = backup;
-                CancelAndDisposeCts(ref _clipRestoreCts);
                 var restoreCts = CancellationTokenSource.CreateLinkedTokenSource(_disposeCts.Token);
                 _clipRestoreCts = restoreCts;
                 var token = restoreCts.Token;
@@ -1979,9 +2054,18 @@ public sealed class FlowDictationService : IDisposable
                 {
                     try
                     {
-                        await Task.Delay(500, token).ConfigureAwait(false);
+                        // Give Electron/Office apps 750ms to finish reading the clipboard before restoring.
+                        await Task.Delay(750, token).ConfigureAwait(false);
                         if (token.IsCancellationRequested) return;
-                        Application.Current?.Dispatcher.Invoke(() => RestoreClipboardOnSta(saved, expectedCurrentText: text));
+                        Application.Current?.Dispatcher.Invoke(() =>
+                        {
+                            RestoreClipboardOnSta(saved, expectedCurrentText: text);
+                            if (ReferenceEquals(_pendingRestoreSnapshot, saved))
+                            {
+                                _pendingRestoreSnapshot = null;
+                                _lastPastedText = null;
+                            }
+                        });
                     }
                     catch { }
                 }, token);
@@ -2016,37 +2100,58 @@ public sealed class FlowDictationService : IDisposable
         SendInput((uint)up.Length, up, Marshal.SizeOf<INPUT>());
     }
 
-    private static void SendUnicodeText(string text)
+    private static bool SendUnicodeText(string text)
     {
-        var inputs = new List<INPUT>(text.Length * 2);
-        for (int i = 0; i < text.Length; i++)
+        if (string.IsNullOrEmpty(text)) return true;
+        const int MaxCharsPerChunk = 256;
+        int cbInput = Marshal.SizeOf<INPUT>();
+        int idx = 0;
+
+        while (idx < text.Length)
         {
-            char ch = text[i];
-            if (ch == '\r')
+            int count = Math.Min(MaxCharsPerChunk, text.Length - idx);
+            // Avoid splitting a UTF-16 surrogate pair across chunk boundaries.
+            if (idx + count < text.Length && char.IsHighSurrogate(text[idx + count - 1]))
+                count = Math.Max(1, count - 1);
+
+            var inputs = new List<INPUT>(count * 2);
+            for (int i = idx; i < idx + count; i++)
             {
-                if (i + 1 < text.Length && text[i + 1] == '\n') i++;
-                inputs.Add(MakeKey(VK_RETURN, false));
-                inputs.Add(MakeKey(VK_RETURN, true));
-                continue;
+                char ch = text[i];
+                if (ch == '\r')
+                {
+                    if (i + 1 < text.Length && text[i + 1] == '\n') i++;
+                    inputs.Add(MakeKey(VK_RETURN, false));
+                    inputs.Add(MakeKey(VK_RETURN, true));
+                    continue;
+                }
+                if (ch == '\n')
+                {
+                    inputs.Add(MakeKey(VK_RETURN, false));
+                    inputs.Add(MakeKey(VK_RETURN, true));
+                    continue;
+                }
+                inputs.Add(new INPUT
+                {
+                    type = INPUT_KEYBOARD,
+                    u = new INPUTUNION { ki = new KEYBDINPUT { wScan = ch, dwFlags = KEYEVENTF_UNICODE, dwExtraInfo = DeskDiveMarker } }
+                });
+                inputs.Add(new INPUT
+                {
+                    type = INPUT_KEYBOARD,
+                    u = new INPUTUNION { ki = new KEYBDINPUT { wScan = ch, dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP, dwExtraInfo = DeskDiveMarker } }
+                });
             }
-            if (ch == '\n')
+
+            if (inputs.Count > 0)
             {
-                inputs.Add(MakeKey(VK_RETURN, false));
-                inputs.Add(MakeKey(VK_RETURN, true));
-                continue;
+                uint sent = SendInput((uint)inputs.Count, inputs.ToArray(), cbInput);
+                if (sent != (uint)inputs.Count)
+                    return false;
             }
-            inputs.Add(new INPUT
-            {
-                type = INPUT_KEYBOARD,
-                u = new INPUTUNION { ki = new KEYBDINPUT { wScan = ch, dwFlags = KEYEVENTF_UNICODE, dwExtraInfo = DeskDiveMarker } }
-            });
-            inputs.Add(new INPUT
-            {
-                type = INPUT_KEYBOARD,
-                u = new INPUTUNION { ki = new KEYBDINPUT { wScan = ch, dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP, dwExtraInfo = DeskDiveMarker } }
-            });
+            idx += count;
         }
-        if (inputs.Count > 0) SendInput((uint)inputs.Count, inputs.ToArray(), Marshal.SizeOf<INPUT>());
+        return true;
     }
 
     private static INPUT MakeKey(ushort vk, bool keyUp) => new()
@@ -2133,88 +2238,108 @@ public sealed class FlowDictationService : IDisposable
         _pumpAcceptData = collectFinalPartial;
         _pumpStopRequested = true;
 
-        if (handle != IntPtr.Zero)
-        {
-            // waveInStop returns the current partial buffer with WHDR_DONE; waveInReset marks all remaining queued buffers done
-            _ = waveInStop(handle);
-            _ = waveInReset(handle);
-        }
-
-        _pumpResetDone = true;
-        try { _waveEvent?.Set(); } catch { }
-
-        var pump = _captureThread;
-        _captureThread = null;
-        if (pump is not null && pump != Thread.CurrentThread)
-        {
-            try { pump.Join(1500); } catch { }
-        }
-
-        uint hdrSize = (uint)Marshal.SizeOf<WAVEHDR>();
-        bool[] canFree = new bool[_headerPins?.Length ?? 0];
-
-        if (handle != IntPtr.Zero && _headerPins is not null)
-        {
-            for (int i = 0; i < _headerPins.Length; i++)
-            {
-                if (!_headerPins[i].IsAllocated) continue;
-                bool wasPrepared = _headerPrepared is not null && i < _headerPrepared.Length && _headerPrepared[i];
-                if (!wasPrepared)
-                {
-                    canFree[i] = true;
-                    continue;
-                }
-
-                int unprepRes = waveInUnprepareHeader(handle, _headerPins[i].AddrOfPinnedObject(), hdrSize);
-                if (unprepRes != 0)
-                {
-                    _ = waveInReset(handle);
-                    unprepRes = waveInUnprepareHeader(handle, _headerPins[i].AddrOfPinnedObject(), hdrSize);
-                }
-                canFree[i] = (unprepRes == 0);
-            }
-        }
-        else
-        {
-            for (int i = 0; i < canFree.Length; i++) canFree[i] = true;
-        }
-
-        int closeRes = 0;
-        if (handle != IntPtr.Zero)
-        {
-            closeRes = waveInClose(handle);
-        }
-
-        // Only free GCHandles after headers were successfully unprepared and device closed
-        if (_headerPins is not null)
-        {
-            for (int i = 0; i < _headerPins.Length; i++)
-            {
-                if (_headerPins[i].IsAllocated && (canFree[i] || closeRes == 0))
-                    _headerPins[i].Free();
-            }
-        }
-        if (_bufferPins is not null)
-        {
-            for (int i = 0; i < _bufferPins.Length; i++)
-            {
-                if (_bufferPins[i].IsAllocated && (i >= canFree.Length || canFree[i] || closeRes == 0))
-                    _bufferPins[i].Free();
-            }
-        }
-
+        var headerPins = _headerPins;
+        var headerPrepared = _headerPrepared;
+        var bufferPins = _bufferPins;
         var ev = _waveEvent;
-        _waveEvent = null;
-        if (ev is not null && closeRes == 0)
-        {
-            try { ev.Dispose(); } catch { }
-        }
-
         _headerPins = null;
         _headerPrepared = null;
         _bufferPins = null;
         _headers = null;
         _buffers = null;
+        _waveEvent = null;
+
+        uint hdrSize = (uint)Marshal.SizeOf<WAVEHDR>();
+        bool[] canFree = new bool[headerPins?.Length ?? 0];
+        int closeRes = 0;
+
+        try
+        {
+            if (handle != IntPtr.Zero)
+            {
+                // waveInStop returns the current partial buffer with WHDR_DONE; waveInReset marks all remaining queued buffers done
+                _ = waveInStop(handle);
+                _ = waveInReset(handle);
+            }
+
+            _pumpResetDone = true;
+            try { ev?.Set(); } catch { }
+
+            var pump = _captureThread;
+            _captureThread = null;
+            if (pump is not null && pump != Thread.CurrentThread)
+            {
+                try { pump.Join(1500); } catch { }
+            }
+
+            if (handle != IntPtr.Zero && headerPins is not null)
+            {
+                for (int i = 0; i < headerPins.Length; i++)
+                {
+                    if (!headerPins[i].IsAllocated) continue;
+                    bool wasPrepared = headerPrepared is not null && i < headerPrepared.Length && headerPrepared[i];
+                    if (!wasPrepared)
+                    {
+                        canFree[i] = true;
+                        continue;
+                    }
+
+                    int unprepRes = waveInUnprepareHeader(handle, headerPins[i].AddrOfPinnedObject(), hdrSize);
+                    if (unprepRes != 0)
+                    {
+                        _ = waveInReset(handle);
+                        unprepRes = waveInUnprepareHeader(handle, headerPins[i].AddrOfPinnedObject(), hdrSize);
+                    }
+                    canFree[i] = (unprepRes == 0);
+                }
+            }
+            else
+            {
+                for (int i = 0; i < canFree.Length; i++) canFree[i] = true;
+            }
+
+            if (handle != IntPtr.Zero)
+            {
+                closeRes = waveInClose(handle);
+                for (int attempt = 0; closeRes != 0 && attempt < 3; attempt++)
+                {
+                    _ = waveInReset(handle);
+                    if (headerPins is not null)
+                    {
+                        for (int i = 0; i < headerPins.Length; i++)
+                        {
+                            if (headerPins[i].IsAllocated && !canFree[i])
+                                canFree[i] = waveInUnprepareHeader(handle, headerPins[i].AddrOfPinnedObject(), hdrSize) == 0;
+                        }
+                    }
+                    Thread.Sleep(15);
+                    closeRes = waveInClose(handle);
+                }
+            }
+        }
+        finally
+        {
+            if (headerPins is not null)
+            {
+                for (int i = 0; i < headerPins.Length; i++)
+                {
+                    if (headerPins[i].IsAllocated && (canFree[i] || closeRes == 0))
+                        try { headerPins[i].Free(); } catch { }
+                }
+            }
+            if (bufferPins is not null)
+            {
+                for (int i = 0; i < bufferPins.Length; i++)
+                {
+                    if (bufferPins[i].IsAllocated && (i >= canFree.Length || canFree[i] || closeRes == 0))
+                        try { bufferPins[i].Free(); } catch { }
+                }
+            }
+            if (ev is not null)
+            {
+                try { ev.Dispose(); } catch { }
+            }
+        }
     }
 
     private static void CancelAndDisposeCts(ref CancellationTokenSource? field)

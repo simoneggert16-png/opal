@@ -1,4 +1,4 @@
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -59,10 +59,10 @@ struct Cli {
     forget_session: bool,
 
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
 }
 
-#[derive(Subcommand)]
+#[derive(Clone, Subcommand)]
 enum Command {
     /// Start an interactive session. Type quit or press Escape twice to stop.
     ///
@@ -147,36 +147,41 @@ impl Cli {
     #[cfg(any(target_os = "macos", test))]
     fn needs_appkit(&self) -> bool {
         match self.command {
-            Command::Mcp {
+            Some(Command::Mcp {
                 print_config,
                 headless,
-            } => !print_config && !headless,
-            Command::Run { headless, .. } => !headless,
-            Command::Doctor { .. } => true,
-            Command::Bench { gui, .. } => gui,
+            }) => !print_config && !headless,
+            Some(Command::Run { headless, .. }) => !headless,
+            Some(Command::Doctor { .. }) => true,
+            Some(Command::Bench { gui, .. }) => gui,
             #[cfg(all(target_os = "linux", feature = "wayland"))]
-            Command::Register { .. } => false,
+            Some(Command::Register { .. }) => false,
+            None => !io::stdin().is_terminal(),
         }
     }
 
     fn routes(&self) -> Result<RoutingConfig, Error> {
         let text_only = matches!(
             self.command,
-            Command::Run {
+            Some(Command::Run {
                 text_only: true,
                 ..
-            }
+            })
         );
         let voice_requested = matches!(
             self.command,
-            Command::Run {
+            Some(Command::Run {
                 voice: true,
                 ..
-            }
+            })
         );
         let mut config = match &self.config {
             Some(file) => RoutingConfig::from_file(file)?,
-            None if matches!(self.command, Command::Run { .. } | Command::Doctor { .. }) => {
+            None if matches!(
+                self.command,
+                Some(Command::Run { .. } | Command::Doctor { .. })
+            ) =>
+            {
                 if let Some(default_file) = RoutingConfig::default_user_config() {
                     RoutingConfig::from_file(default_file)?
                 } else {
@@ -433,20 +438,21 @@ async fn execute(cli: Cli) -> Result<(), Error> {
             deskdive::session::set_requested(session);
         }
     }
+    let command = cli.command.clone().expect("command resolved before execute");
     #[cfg(all(target_os = "linux", feature = "wayland"))]
-    if let Command::Register { overwrite } = &cli.command {
+    if let Command::Register { overwrite } = &command {
         let path = deskdive::desktop::kwin::register_current(*overwrite)?;
         println!("Registered KWin desktop entry at {}", path.display());
         return Ok(());
     }
-    if let Command::Doctor { json } = cli.command {
+    if let Command::Doctor { json } = command {
         return doctor::run(cli.routes(), json, cli.hud_options()).await;
     }
     let config = cli.routes()?;
     if let Command::Run {
         voice_name: Some(ref raw),
         ..
-    } = cli.command
+    } = command
     {
         let vname = raw.trim();
         if !vname.is_empty() {
@@ -455,11 +461,11 @@ async fn execute(cli: Cli) -> Result<(), Error> {
     }
     let models = routing::build_models(&config)?;
     #[cfg(target_os = "linux")]
-    let desktop = linux_desktop(&cli.command)?;
+    let desktop = linux_desktop(&command)?;
     #[cfg(not(target_os = "linux"))]
     let desktop = desktop::platform_desktop()?;
     let hud = cli.hud_options();
-    match cli.command {
+    match command {
         Command::Run {
             prompt,
             voice,
@@ -535,12 +541,37 @@ fn strip_windows_verbatim_prefix(path: PathBuf) -> PathBuf {
     path
 }
 
+fn resolve_command(command: Option<Command>, stdin_is_terminal: bool) -> Result<Command, Error> {
+    match command {
+        Some(cmd) => Ok(cmd),
+        None if !stdin_is_terminal => {
+            eprintln!(
+                "DeskDive: no subcommand given on non-TTY stdin; defaulting to `deskdive mcp` \
+                 (pass `mcp` explicitly in host configs)"
+            );
+            Ok(Command::Mcp {
+                print_config: false,
+                headless: false,
+            })
+        }
+        None => Err(
+            "no subcommand given; run `deskdive --help` or pass one of: run, doctor, bench, mcp"
+                .into(),
+        ),
+    }
+}
+
 fn dispatch(cli: Cli) -> Result<(), Error> {
+    let command = resolve_command(cli.command, io::stdin().is_terminal())?;
+    let cli = Cli {
+        command: Some(command),
+        ..cli
+    };
     // Printing a config must not start AppKit, initialize a desktop, or read credentials.
-    if let Command::Mcp {
+    if let Some(Command::Mcp {
         print_config: true,
         headless,
-    } = cli.command
+    }) = cli.command
     {
         #[cfg(target_os = "linux")]
         if cli.forget_session {
@@ -624,6 +655,20 @@ fn appkit_only_starts_for_commands_that_use_the_hud() {
     assert!(!needs_appkit(&["deskdive", "mcp", "--print-config"]));
     assert!(!needs_appkit(&["deskdive", "run", "--headless"]));
     assert!(needs_appkit(&["deskdive", "doctor"]));
+}
+
+#[test]
+fn bare_non_tty_invocation_falls_back_to_mcp() {
+    let parsed = Cli::try_parse_from(["deskdive"]).unwrap();
+    assert!(parsed.command.is_none());
+    assert!(matches!(
+        resolve_command(None, false).unwrap(),
+        Command::Mcp {
+            print_config: false,
+            headless: false
+        }
+    ));
+    assert!(resolve_command(None, true).is_err());
 }
 
 #[cfg(all(test, target_os = "linux"))]

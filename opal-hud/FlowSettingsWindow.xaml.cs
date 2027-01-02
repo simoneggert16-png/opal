@@ -24,6 +24,7 @@ public partial class FlowSettingsWindow : Window
     private readonly DispatcherTimer _groqSaveTimer;
     private FlowSettings _settings;
     private OpalInputBindings _bindings;
+    private OpalBehaviorSettings _behavior;
     private string? _recordingHotkeyTag;
     private bool _hotkeysPaused;
     private bool _loading = true;
@@ -49,6 +50,7 @@ public partial class FlowSettingsWindow : Window
         // Share live settings instance from FlowDictationService instead of a detached FlowSettings.Load() copy
         _settings = flowService?.Settings ?? FlowSettings.Load();
         _bindings = hostWindow?.CurrentInputBindings ?? OpalInputBindings.Load();
+        _behavior = hostWindow?.BehaviorSettings ?? OpalBehaviorSettings.Load();
 
         _groqSaveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) };
         _groqSaveTimer.Tick += (_, _) => FlushPendingGroqKeySave();
@@ -202,10 +204,24 @@ public partial class FlowSettingsWindow : Window
             BtnHkFlow.Content = _bindings.ToggleFlowHotkey;
             BtnHkCursor.Content = _bindings.ToggleCursorHotkey;
             BtnHkVScreen.Content = _bindings.ToggleVirtualScreenHotkey;
+            BtnHkMute.Content = _bindings.ToggleMuteHotkey;
+            ChkKeepMouseFree.IsChecked = _behavior.KeepMouseFree;
+            ChkSilentReplies.IsChecked = _behavior.SilentReplies;
+            ChkAutoEscalate.IsChecked = _behavior.AutoEscalateHardTasks;
+            ChkShowLatencyChip.IsChecked = _behavior.ShowLatencyChip;
+
+            var autonomyItems = AutonomyModeStore.Modes
+                .Select(m => new ComboBoxItem { Content = m.Label, Tag = m.Id })
+                .ToList();
+            CmbAutonomyMode.ItemsSource = autonomyItems;
+            string activeAutonomy = AutonomyModeStore.Load();
+            CmbAutonomyMode.SelectedItem = autonomyItems.FirstOrDefault(i =>
+                string.Equals(i.Tag?.ToString(), activeAutonomy, StringComparison.OrdinalIgnoreCase)) ?? autonomyItems.FirstOrDefault();
+
             ChkObsidianCursor.IsChecked = _hostWindow?.CursorOverlay?.Settings.Enabled ?? OpalCursorSettings.Load().Enabled;
             BadgeArchText.Text = OpalSecurity.GetArchitectureLabel();
 
-            foreach (var b in new[] { BtnHkIsland, BtnHkVoice, BtnHkFlow, BtnHkCursor, BtnHkVScreen })
+            foreach (var b in new[] { BtnHkIsland, BtnHkVoice, BtnHkFlow, BtnHkCursor, BtnHkVScreen, BtnHkMute })
             {
                 bool rec = _recordingHotkeyTag is not null && string.Equals(b.Tag?.ToString(), _recordingHotkeyTag, StringComparison.Ordinal);
                 b.Background = rec ? Freeze(Color.FromArgb(42, 56, 189, 248)) : Freeze(Color.FromArgb(18, 255, 255, 255));
@@ -388,7 +404,8 @@ public partial class FlowSettingsWindow : Window
             ("Voice", "Toggle Opal Voice", _bindings.ToggleVoiceHotkey),
             ("Flow", "Toggle Flow Dictation", _bindings.ToggleFlowHotkey),
             ("Cursor", "Toggle Obsidian Cursor", _bindings.ToggleCursorHotkey),
-            ("VScreen", "Toggle Virtual Screen", _bindings.ToggleVirtualScreenHotkey)
+            ("VScreen", "Toggle Virtual Screen", _bindings.ToggleVirtualScreenHotkey),
+            ("Mute", "Mute / Unmute Microphone", _bindings.ToggleMuteHotkey)
         };
         foreach (var (tag, label, val) in entries)
         {
@@ -434,6 +451,7 @@ public partial class FlowSettingsWindow : Window
             case "Flow": _bindings.ToggleFlowHotkey = chord; break;
             case "Cursor": _bindings.ToggleCursorHotkey = chord; break;
             case "VScreen": _bindings.ToggleVirtualScreenHotkey = chord; break;
+            case "Mute": _bindings.ToggleMuteHotkey = chord; break;
         }
         _recordingHotkeyTag = null;
         PersistBindings($"Shortcut updated to {chord} (active live) ✓");
@@ -447,6 +465,42 @@ public partial class FlowSettingsWindow : Window
         ResetDetectButtons();
         _bindings = new OpalInputBindings();
         PersistBindings("Mouse buttons & shortcuts reset to defaults ✓");
+    }
+
+    private void OnBehaviorToggleChanged(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        bool mouseFree = ChkKeepMouseFree.IsChecked == true;
+        bool silent = ChkSilentReplies.IsChecked == true;
+        bool autoEsc = ChkAutoEscalate.IsChecked == true;
+        bool showLat = ChkShowLatencyChip.IsChecked == true;
+
+        if (_hostWindow is not null)
+        {
+            if (sender == ChkKeepMouseFree) _hostWindow.SetKeepMouseFree(mouseFree);
+            else if (sender == ChkSilentReplies) _hostWindow.SetSilentReplies(silent);
+            else if (sender == ChkAutoEscalate) _hostWindow.SetAutoEscalate(autoEsc);
+            else if (sender == ChkShowLatencyChip) _hostWindow.SetShowLatencyChip(showLat);
+        }
+        else
+        {
+            _behavior.KeepMouseFree = mouseFree;
+            _behavior.SilentReplies = silent;
+            _behavior.AutoEscalateHardTasks = autoEsc;
+            _behavior.ShowLatencyChip = showLat;
+            _behavior.Save();
+        }
+        FooterStatusText.Text = "Behavior preferences saved ✓";
+    }
+
+    private void OnAutonomyModeChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loading) return;
+        if (CmbAutonomyMode.SelectedItem is ComboBoxItem ci && ci.Tag is string modeId)
+        {
+            AutonomyModeStore.Save(modeId);
+            FooterStatusText.Text = $"Autonomy mode set to {AutonomyModeStore.DisplayName(modeId)} ✓";
+        }
     }
 
     private void OnCursorToggleChanged(object sender, RoutedEventArgs e)

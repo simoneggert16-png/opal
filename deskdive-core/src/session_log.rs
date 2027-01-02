@@ -180,6 +180,161 @@ fn scrub_pem_blocks(input: &str) -> String {
     out
 }
 
+fn trim_key_quotes(mut s: &str) -> &str {
+    loop {
+        if let Some(rest) = s.strip_prefix("\\\"").or_else(|| s.strip_prefix("\\'")) {
+            s = rest;
+        } else if let Some(rest) = s.strip_prefix(['"', '\'']) {
+            s = rest;
+        } else {
+            return s;
+        }
+    }
+}
+
+fn skip_quoted(s: &str, quote: u8, escaped_delim: bool) -> &str {
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == quote {
+            let mut bs = 0;
+            while bs < i && bytes[i - 1 - bs] == b'\\' {
+                bs += 1;
+            }
+            if escaped_delim {
+                if bs % 2 == 0 {
+                    // Unescaped outer delimiter (e.g. closing Rust Debug quote).
+                    return &s[i..];
+                }
+                if bs % 4 == 1 {
+                    return &s[i + 1..];
+                }
+            } else if bs % 2 == 0 {
+                return &s[i + 1..];
+            }
+        }
+        i += 1;
+    }
+    ""
+}
+
+fn skip_value(s: &str) -> &str {
+    if let Some(rest) = s.strip_prefix("\\\"") {
+        return skip_quoted(rest, b'"', true);
+    }
+    if let Some(rest) = s.strip_prefix("\\'") {
+        return skip_quoted(rest, b'\'', true);
+    }
+    if let Some(quote @ ('"' | '\'' | '`')) = s.chars().next() {
+        return skip_quoted(&s[1..], quote as u8, false);
+    }
+    let lower = s.to_ascii_lowercase();
+    for scheme in ["bearer ", "basic "] {
+        if lower.starts_with(scheme) {
+            let mut val_start = scheme.len();
+            while val_start < s.len() && matches!(s.as_bytes()[val_start], b' ' | b'\t') {
+                val_start += 1;
+            }
+            let mut val_end = val_start;
+            while val_end < s.len() && is_token_byte(s.as_bytes()[val_end]) {
+                val_end += 1;
+            }
+            if val_end > val_start {
+                return &s[val_end..];
+            }
+        }
+    }
+    let end = s
+        .find(|c: char| {
+            c.is_whitespace() || matches!(c, '&' | ';' | ',' | ')' | ']' | '}' | '"' | '\'')
+        })
+        .unwrap_or(s.len());
+    &s[end..]
+}
+
+fn scrub_kv_secrets(input: &str) -> String {
+    // Sorted longest-first so compound keys (e.g. x-api-key, access_token) match before key/token.
+    const KEYS: &[&str] = &[
+        "x-goog-api-key",
+        "authorization",
+        "client_secret",
+        "refresh_token",
+        "access_token",
+        "private_key",
+        "set-cookie",
+        "auth_token",
+        "x-api-key",
+        "id_token",
+        "password",
+        "api_key",
+        "apikey",
+        "cookie",
+        "passwd",
+        "secret",
+        "token",
+        "pwd",
+        "key",
+    ];
+    let mut clean = String::with_capacity(input.len());
+    let mut rest = input;
+    while !rest.is_empty() {
+        let lower = rest.to_ascii_lowercase();
+        let bytes = rest.as_bytes();
+        let mut matched: Option<(usize, usize)> = None;
+        let mut i = 0;
+        while i < bytes.len() {
+            let prev_ok = i == 0
+                || !(bytes[i - 1].is_ascii_alphanumeric()
+                    || matches!(bytes[i - 1], b'_' | b'-'));
+            if prev_ok {
+                for &key in KEYS {
+                    if lower[i..].starts_with(key) {
+                        let after = &rest[i + key.len()..];
+                        let after_key_ok = after
+                            .as_bytes()
+                            .first()
+                            .is_none_or(|b| !b.is_ascii_alphanumeric() && *b != b'_' && *b != b'-');
+                        if !after_key_ok {
+                            continue;
+                        }
+                        let assignment = trim_key_quotes(after).trim_start_matches([' ', '\t']);
+                        if assignment.starts_with(['=', ':']) {
+                            let val_ws_trimmed = assignment[1..].trim_start_matches([' ', '\t']);
+                            if !val_ws_trimmed.is_empty()
+                                && !val_ws_trimmed.starts_with(['\r', '\n'])
+                            {
+                                matched = Some((i, i + key.len()));
+                                break;
+                            }
+                        }
+                    }
+                }
+                if matched.is_some() {
+                    break;
+                }
+            }
+            let ch = rest[i..].chars().next().unwrap();
+            i += ch.len_utf8();
+        }
+        let Some((_key_start, key_end)) = matched else {
+            clean.push_str(rest);
+            break;
+        };
+        let after = &rest[key_end..];
+        let trimmed_quotes = trim_key_quotes(after);
+        let after_ws = trimmed_quotes.trim_start_matches([' ', '\t']);
+        let sep_offset = rest.len() - after_ws.len();
+        clean.push_str(&rest[..sep_offset + 1]);
+        let raw_value = &rest[sep_offset + 1..];
+        let value = raw_value.trim_start_matches([' ', '\t']);
+        let ws_len = raw_value.len() - value.len();
+        clean.push_str(&raw_value[..ws_len]);
+        clean.push_str("[REDACTED_SECRET]");
+        rest = skip_value(value);
+    }
+    clean
+}
+
 fn scrub_auth_schemes(input: &str) -> String {
     const SCHEMES: &[(&str, bool)] = &[
         ("bearer ", false),
@@ -218,7 +373,7 @@ fn scrub_auth_schemes(input: &str) -> String {
             let redact = if strict {
                 tok.len() >= 12 || (tok.len() >= 8 && has_non_alpha)
             } else {
-                tok.len() >= 8
+                tok.len() >= 4
             };
             if redact {
                 out.push_str("[REDACTED_SECRET]");
@@ -285,11 +440,12 @@ fn scrub_query_secrets(input: &str) -> String {
 /// headers from log strings before persisting.
 pub fn redact_secrets(input: &str) -> String {
     let stage1 = scrub_pem_blocks(input);
-    let stage2 = scrub_auth_schemes(&stage1);
-    let stage3 = scrub_query_secrets(&stage2);
+    let stage2 = scrub_kv_secrets(&stage1);
+    let stage3 = scrub_auth_schemes(&stage2);
+    let stage4 = scrub_query_secrets(&stage3);
 
-    let mut out = String::with_capacity(stage3.len());
-    let mut rest = stage3.as_str();
+    let mut out = String::with_capacity(stage4.len());
+    let mut rest = stage4.as_str();
     const PREFIXES: &[&str] = &[
         "AIza",
         "sk-",
@@ -518,5 +674,50 @@ mod tests {
         assert_eq!(obj["api_key"], "[REDACTED_SECRET]");
         assert_eq!(obj["nested"]["password"], "[REDACTED_SECRET]");
         assert_eq!(obj["nested"]["safe"], "ok");
+    }
+
+    #[test]
+    fn escaped_json_keys_and_escaped_quotes_inside_values_stay_redacted() {
+        for input in [
+            r#"Error("{\"api_key\":\"canary\",\"status\":401}")"#,
+            r#"Error("{\"password\":\"a\\\"canary\",\"status\":401}")"#,
+            r#"Error("{\"token\":\"Bearer canary\",\"status\":401}")"#,
+            "Error(\"{\\\"authorization\\\":\\\"Bearer canary\\\"}\")\nstatus=401",
+            r#"{"password":"a\"canary","status":401}"#,
+            r#"password="a\"canary" status=401"#,
+            r#"token='a\'canary' status=401"#,
+            "authorization: Bearer canary\nstatus=401",
+            "Bearer canary",
+            "Basic canary",
+        ] {
+            let text = redact_secrets(input);
+            assert!(text.contains("[REDACTED_SECRET]"), "{input} -> {text}");
+            assert!(!text.contains("canary"), "{input} -> {text}");
+            if input.contains("status") {
+                assert!(text.contains("status"), "{input} -> {text}");
+                assert!(text.contains("401"), "{input} -> {text}");
+            }
+        }
+        // A value ending with a literal backslash still closes at its quote.
+        let trailing = redact_secrets(r#"{"api_key":"canary\\","status":401}"#);
+        assert!(!trailing.contains("canary"), "{trailing}");
+        assert!(trailing.contains(r#""status":401"#), "{trailing}");
+        let escaped_trailing = redact_secrets(
+            r#"Error("{\"api_key\":\"canary\\\\\",\"status\":401}")"#,
+        );
+        assert!(!escaped_trailing.contains("canary"), "{escaped_trailing}");
+        assert!(escaped_trailing.contains("401"), "{escaped_trailing}");
+    }
+
+    #[test]
+    fn preserves_normal_prose_and_non_secret_fields() {
+        for prose in [
+            "token budget exceeded",
+            "status=401",
+            "primary_key lookup missed",
+            "password policy requires 12 chars",
+        ] {
+            assert_eq!(redact_secrets(prose), prose);
+        }
     }
 }

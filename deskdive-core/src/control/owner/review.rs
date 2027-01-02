@@ -46,11 +46,24 @@ impl Owner {
             ) => Some(*point),
             _ => None,
         };
+        let pw_focused = self.is_password_focused();
+        let summary = gate::summary_redacted(&update, pw_focused);
+        let timeout_ms = deadline
+            .saturating_duration_since(Instant::now())
+            .as_millis() as u64;
+        crate::session_log::record(
+            "review_requested",
+            serde_json::json!({
+                "review_id": review_id,
+                "summary": summary,
+                "timeout_ms": timeout_ms,
+            }),
+        );
         self.pending = Some(Pending {
             prompt: ReviewPrompt {
                 review_id,
                 deadline,
-                summary: gate::summary(&update),
+                summary,
             },
             update,
             origin_observation: self.status.observation_id,
@@ -82,10 +95,24 @@ impl Owner {
         if self.status.review_id != Some(id) {
             return Err(ControlError::InvalidRequest("No matching review".into()));
         }
+        crate::session_log::record(
+            "review_resolved",
+            serde_json::json!({
+                "review_id": id,
+                "outcome": "denied",
+            }),
+        );
         self.interrupt(Paused).await
     }
 
-    async fn refuse_withdrawn(&mut self, reply: Destination) {
+    async fn refuse_withdrawn(&mut self, review_id: u64, reply: Destination) {
+        crate::session_log::record(
+            "review_resolved",
+            serde_json::json!({
+                "review_id": review_id,
+                "outcome": "denied",
+            }),
+        );
         let _ = self.interrupt(Paused).await;
         self.respond(
             reply,
@@ -108,7 +135,7 @@ impl Owner {
             .as_ref()
             .is_some_and(|pending| pending.withdrawn)
         {
-            self.refuse_withdrawn(reply).await;
+            self.refuse_withdrawn(id, reply).await;
             return;
         }
         let mut work = self.work();
@@ -139,22 +166,57 @@ impl Owner {
             .pending
             .take()
             .expect("recheck belongs to active review");
+        let review_id = pending.prompt.review_id;
         // A withdrawal can also arrive during the asynchronous screen capture.
         if pending.withdrawn {
-            self.refuse_withdrawn(reply).await;
+            self.refuse_withdrawn(review_id, reply).await;
             return;
         }
         reply.command_id = pending.tool_id;
         self.status.review_id = None;
         let result = match result {
             Ok(Gate::Allow) if Instant::now() < pending.prompt.deadline => {
+                crate::session_log::record(
+                    "review_resolved",
+                    serde_json::json!({
+                        "review_id": review_id,
+                        "outcome": "approved",
+                    }),
+                );
                 self.status.state = Running;
                 self.execute(pending.update, reply);
                 return;
             }
-            Ok(Gate::Block(reason)) => Ok(ResultMsg::Failed(reason)),
-            Ok(_) => Ok(ResultMsg::Failed("Review expired".into())),
-            Err(err) => Err(err),
+            Ok(Gate::Block(reason)) => {
+                crate::session_log::record(
+                    "review_resolved",
+                    serde_json::json!({
+                        "review_id": review_id,
+                        "outcome": "denied",
+                    }),
+                );
+                Ok(ResultMsg::Failed(reason))
+            }
+            Ok(_) => {
+                crate::session_log::record(
+                    "review_resolved",
+                    serde_json::json!({
+                        "review_id": review_id,
+                        "outcome": "expired",
+                    }),
+                );
+                Ok(ResultMsg::Failed("Review expired".into()))
+            }
+            Err(err) => {
+                crate::session_log::record(
+                    "review_resolved",
+                    serde_json::json!({
+                        "review_id": review_id,
+                        "outcome": "denied",
+                    }),
+                );
+                Err(err)
+            }
         };
         let _ = self.interrupt(Paused).await;
         self.respond(reply, result);

@@ -14,6 +14,42 @@ const LIVE_SCREEN_IDLE_STANDBY: Duration = Duration::from_secs(120);
 static LIVE_SCREEN: AtomicBool = AtomicBool::new(false);
 static LIVE_CAMERA: AtomicBool = AtomicBool::new(false);
 static DESKTOP_TASK_ACTIVE: AtomicUsize = AtomicUsize::new(0);
+static KEEP_MOUSE_FREE: AtomicBool = AtomicBool::new(false);
+static SILENT_REPLIES: AtomicBool = AtomicBool::new(false);
+static AUTO_ESCALATE: AtomicBool = AtomicBool::new(true);
+
+pub fn set_keep_mouse_free(enabled: bool) {
+    let prev = KEEP_MOUSE_FREE.swap(enabled, Ordering::AcqRel);
+    if prev != enabled {
+        crate::session_log::record("behavior_mode", json!({ "keep_mouse_free": enabled }));
+    }
+}
+
+pub fn is_keep_mouse_free() -> bool {
+    KEEP_MOUSE_FREE.load(Ordering::Acquire)
+}
+
+pub fn set_silent_replies(enabled: bool) {
+    let prev = SILENT_REPLIES.swap(enabled, Ordering::AcqRel);
+    if prev != enabled {
+        crate::session_log::record("behavior_mode", json!({ "silent_replies": enabled }));
+    }
+}
+
+pub fn is_silent_replies() -> bool {
+    SILENT_REPLIES.load(Ordering::Acquire)
+}
+
+pub fn set_auto_escalate(enabled: bool) {
+    let prev = AUTO_ESCALATE.swap(enabled, Ordering::AcqRel);
+    if prev != enabled {
+        crate::session_log::record("behavior_mode", json!({ "auto_escalate": enabled }));
+    }
+}
+
+pub fn is_auto_escalate() -> bool {
+    AUTO_ESCALATE.load(Ordering::Acquire)
+}
 
 pub(crate) fn is_desktop_task_active() -> bool {
     DESKTOP_TASK_ACTIVE.load(Ordering::Acquire) > 0

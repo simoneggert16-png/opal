@@ -46,6 +46,7 @@ fn window(id: &str, title: &str) -> WindowInfo {
         title: title.into(),
         app: Some("Files".into()),
         bounds: None,
+        ..Default::default()
     }
 }
 

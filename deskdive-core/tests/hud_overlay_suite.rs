@@ -215,6 +215,7 @@ async fn instant_browser_chord_is_acknowledged_once_and_the_command_retires() {
         title: "Inbox".into(),
         app: Some("Firefox".into()),
         bounds: None,
+        ..Default::default()
     }));
     let control = hud.start_with(desktop.clone(), hud.io.clone()).await;
     control.command("next tab".into()).await.unwrap();

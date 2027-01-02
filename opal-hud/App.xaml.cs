@@ -636,6 +636,44 @@ public partial class App : System.Windows.Application
         };
         menu.Items.Add(mouseFlowItem);
 
+        var initBehavior = _mainWindow?.BehaviorSettings ?? OpalBehaviorSettings.Load();
+
+        var keepMouseFreeItem = new Forms.ToolStripMenuItem("Keep my mouse free")
+        {
+            Checked = initBehavior.KeepMouseFree,
+            CheckOnClick = true
+        };
+        keepMouseFreeItem.CheckedChanged += (_, _) =>
+        {
+            if (_syncingTray) return;
+            Dispatcher.Invoke(() => _mainWindow?.SetKeepMouseFree(keepMouseFreeItem.Checked));
+        };
+        menu.Items.Add(keepMouseFreeItem);
+
+        var silentRepliesItem = new Forms.ToolStripMenuItem("Silent Replies")
+        {
+            Checked = initBehavior.SilentReplies,
+            CheckOnClick = true
+        };
+        silentRepliesItem.CheckedChanged += (_, _) =>
+        {
+            if (_syncingTray) return;
+            Dispatcher.Invoke(() => _mainWindow?.SetSilentReplies(silentRepliesItem.Checked));
+        };
+        menu.Items.Add(silentRepliesItem);
+
+        var autoEscalateItem = new Forms.ToolStripMenuItem("Auto-Escalate on Hard Tasks")
+        {
+            Checked = initBehavior.AutoEscalateHardTasks,
+            CheckOnClick = true
+        };
+        autoEscalateItem.CheckedChanged += (_, _) =>
+        {
+            if (_syncingTray) return;
+            Dispatcher.Invoke(() => _mainWindow?.SetAutoEscalate(autoEscalateItem.Checked));
+        };
+        menu.Items.Add(autoEscalateItem);
+
         var fullscreenItem = new Forms.ToolStripMenuItem("Auto-hide in Fullscreen & Games")
         {
             Checked = true,
@@ -673,6 +711,10 @@ public partial class App : System.Windows.Application
                 vscreenModeItem.Checked = _mainWindow?.IsVirtualScreenMode ?? VirtualScreenService.LoadPersistedMode();
                 mouseSideItem.Checked = _mainWindow?.RearSideButtonForVoice ?? true;
                 mouseFlowItem.Checked = _mainWindow?.ForwardSideButtonForFlow ?? true;
+                var latestBeh = _mainWindow?.BehaviorSettings ?? OpalBehaviorSettings.Load();
+                keepMouseFreeItem.Checked = latestBeh.KeepMouseFree;
+                silentRepliesItem.Checked = latestBeh.SilentReplies;
+                autoEscalateItem.Checked = latestBeh.AutoEscalateHardTasks;
                 fullscreenItem.Checked = _mainWindow?.AutoHideOnFullscreen ?? true;
                 autostartItem.Checked = AutostartHelper.IsEnabled();
                 if (_updateMenuItem is not null)

@@ -1,3 +1,4 @@
+using System.IO;
 using System.Windows.Input;
 using Opal.Services;
 using Xunit;
@@ -16,11 +17,12 @@ public sealed class OpalInputBindingsTests
     private const uint VK_SPACE = 0x20;
     private const uint VK_C = 0x43;
     private const uint VK_D = 0x44;
+    private const uint VK_M = 0x4D;
     private const uint VK_V = 0x56;
     private const uint VK_OEM_PLUS = 0xBB;
 
     [Fact]
-    public void DefaultHotkeys_AllFiveParseWithNoRepeatAndExactModifiersAndVk()
+    public void DefaultHotkeys_AllSixParseWithNoRepeatAndExactModifiersAndVk()
     {
         var defaults = new OpalInputBindings();
 
@@ -43,6 +45,48 @@ public sealed class OpalInputBindingsTests
         Assert.True(OpalInputBindings.TryParseHotkey(defaults.ToggleVirtualScreenHotkey, out uint m5, out uint vk5));
         Assert.Equal(MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, m5);
         Assert.Equal(VK_V, vk5);
+
+        Assert.Equal("Ctrl+Alt+M", defaults.ToggleMuteHotkey);
+        Assert.True(OpalInputBindings.TryParseHotkey(defaults.ToggleMuteHotkey, out uint m6, out uint vk6));
+        Assert.Equal(MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, m6);
+        Assert.Equal(VK_M, vk6);
+    }
+
+    [Theory]
+    [InlineData(ModifierKeys.Control, Key.D1, "Ctrl+1")]
+    [InlineData(ModifierKeys.Control, Key.OemMinus, "Ctrl+-")]
+    [InlineData(ModifierKeys.Control | ModifierKeys.Shift, Key.Return, "Ctrl+Shift+Enter")]
+    [InlineData(ModifierKeys.Alt, Key.OemComma, "Alt+,")]
+    [InlineData(ModifierKeys.Control, Key.OemPeriod, "Ctrl+.")]
+    [InlineData(ModifierKeys.Control, Key.Back, "Ctrl+Backspace")]
+    public void FormatKeyChord_UsesHumanReadableTokens(ModifierKeys mods, Key key, string expected)
+    {
+        string formatted = OpalInputBindings.FormatKeyChord(mods, key);
+        Assert.Equal(expected, formatted);
+        Assert.True(OpalInputBindings.TryParseHotkey(formatted, out _, out _));
+    }
+
+    [Fact]
+    public void SaveAndLoad_RoundTripsToggleMuteHotkeyAtomically()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"opal_bindings_test_{Guid.NewGuid():N}");
+        string filePath = Path.Combine(tempDir, "input_bindings.json");
+        try
+        {
+            var bindings = new OpalInputBindings { ToggleMuteHotkey = "Ctrl+Shift+M" };
+            bindings.Save(filePath);
+            var loaded = OpalInputBindings.Load(filePath);
+            Assert.Equal("Ctrl+Shift+M", loaded.ToggleMuteHotkey);
+
+            // Missing ToggleMuteHotkey falls back to Ctrl+Alt+M
+            File.WriteAllText(filePath, "{\"hotkey_toggle_voice\":\"Ctrl+Alt+Space\"}");
+            var legacy = OpalInputBindings.Load(filePath);
+            Assert.Equal("Ctrl+Alt+M", legacy.ToggleMuteHotkey);
+        }
+        finally
+        {
+            try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true); } catch { }
+        }
     }
 
     [Theory]

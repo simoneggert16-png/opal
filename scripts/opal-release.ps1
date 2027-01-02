@@ -48,7 +48,7 @@ function Write-Warn([string]$Msg) {
 function Get-CurrentOpalVersion {
     $csproj = Join-Path $RepoRoot "opal-hud\Opal.csproj"
     $raw = Get-Content -Path $csproj -Raw -Encoding UTF8
-    if ($raw -match '<Version>(\d+\.\d+\.\d+)</Version>') {
+    if ($raw -match '<Version>(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)</Version>') {
         return $Matches[1]
     }
     throw "Could not read <Version> from opal-hud\Opal.csproj"
@@ -63,7 +63,8 @@ function Resolve-TargetVersion([string]$cur, [string]$explicit, [string]$bumpKin
         return $clean
     }
     if (-not [string]::IsNullOrWhiteSpace($bumpKind)) {
-        $parts = $cur.Split('.')
+        $core = ($cur -split '-')[0]
+        $parts = $core.Split('.')
         $mj = [int]$parts[0]; $mn = [int]$parts[1]; $pt = [int]$parts[2]
         switch ($bumpKind) {
             "major" { return "$($mj + 1).0.0" }
@@ -81,7 +82,6 @@ function Get-AutoChangelog {
     try {
         $lastTag = (& git describe --tags --abbrev=0 2>$null)
         $hasTag = ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($lastTag))
-        $range = if ($hasTag) { "$lastTag..HEAD" } else { "-n", "10" }
         $commits = if ($hasTag) {
             & git log "$lastTag..HEAD" --pretty=format:"- %s (%h)" --no-merges 2>$null
         } else {
@@ -122,6 +122,14 @@ function Update-RepoVersions([string]$ver) {
         },
         @{
             Path = Join-Path $RepoRoot "installer\OpalSetup.csproj"
+            Replacements = @(
+                @{ Pattern = '<Version>[^<]+</Version>'; Value = "<Version>$ver</Version>" },
+                @{ Pattern = '<AssemblyVersion>[^<]+</AssemblyVersion>'; Value = "<AssemblyVersion>$ver4</AssemblyVersion>" },
+                @{ Pattern = '<FileVersion>[^<]+</FileVersion>'; Value = "<FileVersion>$ver4</FileVersion>" }
+            )
+        },
+        @{
+            Path = Join-Path $RepoRoot "tools\OpalReleaseStudio\OpalReleaseStudio.csproj"
             Replacements = @(
                 @{ Pattern = '<Version>[^<]+</Version>'; Value = "<Version>$ver</Version>" },
                 @{ Pattern = '<AssemblyVersion>[^<]+</AssemblyVersion>'; Value = "<AssemblyVersion>$ver4</AssemblyVersion>" },
@@ -180,7 +188,7 @@ function Update-RepoVersions([string]$ver) {
 
 # === ROLLBACK / YANK MODE ===
 if (-not [string]::IsNullOrWhiteSpace($Rollback)) {
-    $tag = if ($Rollback.StartsWith("v")) { $Rollback } else { "v$Rollback" }
+    $tag = "v" + $Rollback.Trim().TrimStart('v', 'V')
     Write-Step "Rolling back / yanking GitHub release $tag ..."
     if ($DryRun) {
         Write-Step "[DryRun] Would run: gh release delete $tag --yes --cleanup-tag"
@@ -262,18 +270,25 @@ if (-not $SkipBuild) {
             -o $stageHud --nologo
         if ($LASTEXITCODE -ne 0) { throw "dotnet publish Opal.csproj failed!" }
 
-        # 4c. Pack installer\payload.zip + portable zip
+        # 4c. Pack installer\payload.zip (Opal/ + DeskDive/) and flat portable zip (Opal.exe + deskdive.exe side-by-side)
         $stagePack = Join-Path $distDir "_stage_pack"
-        New-Item -ItemType Directory -Force -Path (Join-Path $stagePack "Opal"), (Join-Path $stagePack "DeskDive") | Out-Null
-        Copy-Item (Join-Path $stageHud "Opal.exe") (Join-Path $stagePack "Opal\Opal.exe") -Force
-        Copy-Item (Join-Path $RepoRoot "opal-hud\local_stt_worker.py") (Join-Path $stagePack "Opal\local_stt_worker.py") -Force
-        Copy-Item (Join-Path $RepoRoot "deskdive-core\target\release\deskdive.exe") (Join-Path $stagePack "DeskDive\deskdive.exe") -Force
+        $stagePortable = Join-Path $distDir "_stage_portable"
+        New-Item -ItemType Directory -Force -Path (Join-Path $stagePack "Opal"), (Join-Path $stagePack "DeskDive"), $stagePortable | Out-Null
+
+        Copy-Item -Path (Join-Path $stageHud "*") -Destination (Join-Path $stagePack "Opal") -Recurse -Force
+        Copy-Item -LiteralPath (Join-Path $RepoRoot "opal-hud\local_stt_worker.py") -Destination (Join-Path $stagePack "Opal\local_stt_worker.py") -Force
+        Copy-Item -LiteralPath (Join-Path $RepoRoot "deskdive-core\target\release\deskdive.exe") -Destination (Join-Path $stagePack "DeskDive\deskdive.exe") -Force
+
+        Copy-Item -Path (Join-Path $stageHud "*") -Destination $stagePortable -Recurse -Force
+        Copy-Item -LiteralPath (Join-Path $RepoRoot "opal-hud\local_stt_worker.py") -Destination (Join-Path $stagePortable "local_stt_worker.py") -Force
+        Copy-Item -LiteralPath (Join-Path $RepoRoot "deskdive-core\target\release\deskdive.exe") -Destination (Join-Path $stagePortable "deskdive.exe") -Force
 
         $portableZip = Join-Path $distDir "Opal-Windows-x64.zip"
-        if (Test-Path $payloadZip) { Remove-Item $payloadZip -Force }
+        if (Test-Path -LiteralPath $payloadZip) { Remove-Item -LiteralPath $payloadZip -Force }
+        if (Test-Path -LiteralPath $portableZip) { Remove-Item -LiteralPath $portableZip -Force }
         Add-Type -AssemblyName System.IO.Compression.FileSystem
         [System.IO.Compression.ZipFile]::CreateFromDirectory($stagePack, $payloadZip, [System.IO.Compression.CompressionLevel]::Optimal, $false)
-        Copy-Item $payloadZip $portableZip -Force
+        [System.IO.Compression.ZipFile]::CreateFromDirectory($stagePortable, $portableZip, [System.IO.Compression.CompressionLevel]::Optimal, $false)
 
         # 4d. Publish self-contained Opal-Setup-x64.exe (and Opal-Setup.exe alias)
         $stageSetup = Join-Path $distDir "_stage_setup"
@@ -285,17 +300,17 @@ if (-not $SkipBuild) {
                 -o $stageSetup --nologo
             if ($LASTEXITCODE -ne 0) { throw "dotnet publish OpalSetup.csproj failed!" }
         } finally {
-            if (Test-Path $payloadZip) { Remove-Item $payloadZip -Force }
+            if (Test-Path -LiteralPath $payloadZip) { Remove-Item -LiteralPath $payloadZip -Force }
         }
 
         $builtSetup = Join-Path $stageSetup "Opal-Setup.exe"
         $setupArchExe = Join-Path $distDir "Opal-Setup-x64.exe"
         $setupCompatExe = Join-Path $distDir "Opal-Setup.exe"
-        Copy-Item $builtSetup $setupArchExe -Force
-        Copy-Item $builtSetup $setupCompatExe -Force
+        Copy-Item -LiteralPath $builtSetup -Destination $setupArchExe -Force
+        Copy-Item -LiteralPath $builtSetup -Destination $setupCompatExe -Force
 
         # Clean staging subdirs
-        Remove-Item $stageHud, $stagePack, $stageSetup -Recurse -Force -ErrorAction SilentlyContinue
+        Remove-Item $stageHud, $stagePack, $stagePortable, $stageSetup -Recurse -Force -ErrorAction SilentlyContinue
 
         # 4e. Compute SHA256SUMS.txt + per-file .sha256
         $assetFiles = @($setupArchExe, $setupCompatExe, $portableZip)
@@ -327,18 +342,44 @@ if (-not $SkipBuild) {
 if (-not $SkipGitPush) {
     Write-Step "Step 4/6: Committing version bump, tagging $tagName & pushing to origin/main..."
     if (-not $DryRun) {
-        $dirty = & git status --porcelain
-        if ($dirty) {
-            & git add opal-hud\Opal.csproj opal-hud\app.manifest installer\OpalSetup.csproj store\pack-msix.ps1 website-src\public\install.ps1 website\install.ps1 website-src\index.html website\index.html 2>$null
-            & git commit -m "Release $tagName"
-            if ($LASTEXITCODE -ne 0) { Write-Warn "Nothing new to commit for version bump (continuing)." }
+        $versionFiles = @(
+            "opal-hud\Opal.csproj",
+            "opal-hud\app.manifest",
+            "installer\OpalSetup.csproj",
+            "tools\OpalReleaseStudio\OpalReleaseStudio.csproj",
+            "store\pack-msix.ps1",
+            "website-src\public\install.ps1",
+            "website\install.ps1",
+            "website-src\index.html",
+            "website\index.html"
+        ) | Where-Object { Test-Path -LiteralPath (Join-Path $RepoRoot $_) }
+
+        if ($versionFiles.Count -gt 0) {
+            & git add -- @versionFiles
+            if ($LASTEXITCODE -ne 0) { throw "git add version files failed!" }
+            $prevEap = $ErrorActionPreference
+            $ErrorActionPreference = "Continue"
+            try {
+                & git diff --cached --quiet
+                $hasStagedChanges = ($LASTEXITCODE -ne 0)
+            } finally {
+                $ErrorActionPreference = $prevEap
+            }
+            if ($hasStagedChanges) {
+                & git commit -m "Release $tagName"
+                if ($LASTEXITCODE -ne 0) { throw "git commit for $tagName failed!" }
+            } else {
+                Write-Step "Version manifests already match $tagName (no version-bump commit needed)."
+            }
         }
+
         $existingTag = (& git tag -l $tagName)
         if ($existingTag) {
             Write-Warn "Local tag $tagName already exists; moving tag to HEAD."
             & git tag -d $tagName | Out-Null
         }
         & git tag -a $tagName -m "Opal $tagName"
+        if ($LASTEXITCODE -ne 0) { throw "git tag -a $tagName failed!" }
         & git push origin main
         if ($LASTEXITCODE -ne 0) { throw "git push origin main failed!" }
         & git push origin $tagName --force
@@ -351,16 +392,21 @@ if (-not $SkipGitPush) {
     Write-Warn "Step 4/6 skipped (-SkipGitPush)."
 }
 
-# 6. Publish GitHub Release immediately (so all Opal.exe users get the update right away!)
+# 6. Publish GitHub Release immediately (or skip so multi-arch CI publishes x64 + ARM64 + x86 atomically)
 if (-not $SkipGitHubRelease) {
     Write-Step "Step 5/6: Publishing GitHub Release $tagName via gh CLI..."
     if (-not $DryRun) {
         $ghCmd = Get-Command gh -ErrorAction SilentlyContinue
         if (-not $ghCmd) { throw "GitHub CLI (gh) is not installed!" }
 
+        if ($uploadedAssets.Count -eq 0) {
+            Write-Warn "No build artifacts were staged for upload (-SkipBuild). Release will wait for multi-arch CI assets."
+        }
+
         $notesTemp = Join-Path ([System.IO.Path]::GetTempPath()) ("opal_notes_" + [Guid]::NewGuid().ToString("N") + ".md")
         try {
-            $body = "## Opal $tagName`n`n$Notes`n`n### Verification`nAll binaries are verified with SHA-256 (`SHA256SUMS.txt` & per-file `.sha256`). Installed Opal apps update automatically via **Opal Updates** or ``irm https://opalbridge.ch/install.ps1 | iex``.`n"
+            $verifyLine = 'All binaries are verified with SHA-256 (`SHA256SUMS.txt` & per-file `.sha256`). Installed Opal apps update automatically via **Opal Updates** or `irm https://opalbridge.ch/install.ps1 | iex`.'
+            $body = "## Opal $tagName`n`n$Notes`n`n### Verification`n$verifyLine`n"
             Set-FileUtf8 -Path $notesTemp -Content $body
 
             $prevEap = $ErrorActionPreference
@@ -374,28 +420,46 @@ if (-not $SkipGitHubRelease) {
 
             if ($exists) {
                 Write-Step "Release $tagName exists — updating notes & clobber-uploading assets..."
-                & gh release edit $tagName --title "Opal $tagName" --notes-file $notesTemp
+                $editArgs = @("release", "edit", $tagName, "--title", "Opal $tagName", "--notes-file", $notesTemp)
+                if ($Draft) {
+                    $editArgs += "--draft"
+                } elseif ($PreRelease) {
+                    $editArgs += @("--draft=false", "--prerelease", "--latest=false")
+                } else {
+                    $editArgs += @("--draft=false", "--prerelease=false", "--latest")
+                }
+                & gh @editArgs
+                if ($LASTEXITCODE -ne 0) { throw "gh release edit failed!" }
                 if ($uploadedAssets.Count -gt 0) {
                     & gh release upload $tagName @uploadedAssets --clobber
                     if ($LASTEXITCODE -ne 0) { throw "gh release upload failed!" }
                 }
             } else {
                 $ghArgs = @("release", "create", $tagName, "--title", "Opal $tagName", "--notes-file", $notesTemp)
-                if ($PreRelease) { $ghArgs += "--prerelease" }
-                if ($Draft) { $ghArgs += "--draft" }
+                if ($Draft) {
+                    $ghArgs += "--draft"
+                } elseif ($PreRelease) {
+                    $ghArgs += @("--prerelease", "--latest=false")
+                } else {
+                    $ghArgs += "--latest"
+                }
                 foreach ($a in $uploadedAssets) { $ghArgs += $a }
                 & gh @ghArgs
                 if ($LASTEXITCODE -ne 0) { throw "gh release create failed!" }
             }
+
+            if (-not $Draft -and -not $SkipGitPush -and $uploadedAssets.Count -gt 0) {
+                Write-Warn "Published x64 assets now; ARM64 & x86 binaries + unified SHA256SUMS.txt will replace them once Multi-Arch CI completes (use -SkipGitHubRelease or -Draft to avoid the multi-arch window)."
+            }
             Write-Ok "GitHub Release $tagName is LIVE: https://github.com/simoneggert16-png/opal/releases/tag/$tagName"
         } finally {
-            if (Test-Path $notesTemp) { Remove-Item $notesTemp -Force -ErrorAction SilentlyContinue }
+            if (Test-Path -LiteralPath $notesTemp) { Remove-Item -LiteralPath $notesTemp -Force -ErrorAction SilentlyContinue }
         }
     } else {
         Write-Step "[DryRun] Would create/update GitHub Release $tagName with $($uploadedAssets.Count) assets."
     }
 } else {
-    Write-Warn "Step 5/6 skipped (-SkipGitHubRelease)."
+    Write-Warn "Step 5/6 skipped (-SkipGitHubRelease). Multi-Arch CI (.github/workflows/release-multiarch.yml) will publish x64, ARM64, x86 & unified SHA256SUMS.txt atomically at https://github.com/simoneggert16-png/opal/actions."
 }
 
 # 7. Optional Website Deploy + Local PC Update
@@ -410,8 +474,13 @@ if ($DeployWebsite) {
         } finally { Pop-Location }
 
         $webDir = Join-Path $RepoRoot "website"
-        if (Test-Path "$webDir\assets") { Remove-Item "$webDir\assets\*" -Recurse -Force }
-        Copy-Item (Join-Path $RepoRoot "website-src\dist\*") $webDir -Recurse -Force
+        $distDirWeb = Join-Path $RepoRoot "website-src\dist"
+        $distAssets = Join-Path $distDirWeb "assets"
+        $webAssets = Join-Path $webDir "assets"
+        if ((Test-Path -LiteralPath $distAssets) -and (Test-Path -LiteralPath $webAssets)) {
+            Remove-Item -LiteralPath $webAssets -Recurse -Force
+        }
+        Copy-Item -Path (Join-Path $distDirWeb "*") -Destination $webDir -Recurse -Force
 
         Push-Location $webDir
         try {
@@ -421,7 +490,7 @@ if ($DeployWebsite) {
         } finally { Pop-Location }
         Write-Ok "opalbridge.ch deployed live!"
     } else {
-        Write-Step "[DryRun] Would rebuild website-src and deploy website to Vercel."
+        Write-Step "[DryRun] Would rebuild website-src, prune stale website/assets, and deploy website to Vercel."
     }
 }
 
@@ -429,6 +498,9 @@ if ($UpdateLocal) {
     Write-Step "Updating local PC installation (%LOCALAPPDATA%\Opal)..."
     if (-not $DryRun) {
         $opalDir = Join-Path $env:LOCALAPPDATA "Opal"
+        $ddBin = Join-Path $env:LOCALAPPDATA "DeskDive\bin"
+        $ddExeDest = Join-Path $ddBin "deskdive.exe"
+        $staleShadow = Join-Path $opalDir "deskdive.exe"
         Get-Process -Name "Opal" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
         Get-CimInstance Win32_Process -Filter "Name='deskdive.exe'" -ErrorAction SilentlyContinue | ForEach-Object {
             if ($_.ExecutablePath -and $_.ExecutablePath.StartsWith($opalDir, [System.StringComparison]::OrdinalIgnoreCase)) {
@@ -437,16 +509,44 @@ if ($UpdateLocal) {
         }
         Start-Sleep -Milliseconds 500
         New-Item -ItemType Directory -Force -Path $opalDir | Out-Null
-        if (Test-Path (Join-Path $distDir "Opal-Setup-x64.exe")) {
-            & (Join-Path $distDir "Opal-Setup-x64.exe") --silent --relaunch
+        $setupExe = Join-Path $distDir "Opal-Setup-x64.exe"
+        if (Test-Path -LiteralPath $setupExe) {
+            $proc = Start-Process -FilePath $setupExe -ArgumentList @("--silent", "--relaunch") -Wait -PassThru
+            if ($proc.ExitCode -ne 0) { throw "Local installer exited with code $($proc.ExitCode)." }
+            Write-Ok "Local Opal updated & relaunched!"
         } else {
-            Copy-Item (Join-Path $RepoRoot "deskdive-core\target\release\deskdive.exe") (Join-Path $opalDir "deskdive.exe") -Force
-            Copy-Item (Join-Path $RepoRoot "opal-hud\local_stt_worker.py") (Join-Path $opalDir "local_stt_worker.py") -Force
-            Start-Process explorer.exe -ArgumentList "`"$(Join-Path $opalDir 'Opal.exe')`""
+            # Update canonical %LOCALAPPDATA%\DeskDive\bin\deskdive.exe (never create a stale shadow copy in %LOCALAPPDATA%\Opal\)
+            $srcDd = Join-Path $RepoRoot "deskdive-core\target\release\deskdive.exe"
+            if (Test-Path -LiteralPath $srcDd) {
+                New-Item -ItemType Directory -Force -Path $ddBin | Out-Null
+                $lockedDd = @(Get-CimInstance Win32_Process -Filter "Name='deskdive.exe'" -ErrorAction SilentlyContinue |
+                    Where-Object { $_.ExecutablePath -and $_.ExecutablePath.Equals($ddExeDest, [System.StringComparison]::OrdinalIgnoreCase) })
+                if ($lockedDd.Count -gt 0) {
+                    $pids = ($lockedDd | ForEach-Object { $_.ProcessId }) -join ', '
+                    Write-Warn "Skipped copying deskdive.exe to $ddExeDest because running DeskDive process (PID $pids) holds it open. No shadow copy was written to $opalDir."
+                } else {
+                    try {
+                        Copy-Item -LiteralPath $srcDd -Destination $ddExeDest -Force
+                        Write-Ok "Updated $ddExeDest"
+                        if (Test-Path -LiteralPath $staleShadow) {
+                            Remove-Item -LiteralPath $staleShadow -Force -ErrorAction SilentlyContinue
+                        }
+                    } catch {
+                        Write-Warn "Could not overwrite $ddExeDest ($($_.Exception.Message)). Skipped without writing a shadow copy to $opalDir."
+                    }
+                }
+            }
+            Copy-Item -LiteralPath (Join-Path $RepoRoot "opal-hud\local_stt_worker.py") -Destination (Join-Path $opalDir "local_stt_worker.py") -Force
+            $localOpalExe = Join-Path $opalDir "Opal.exe"
+            if (Test-Path -LiteralPath $localOpalExe) {
+                Start-Process explorer.exe -ArgumentList "`"$localOpalExe`""
+                Write-Ok "Local Opal updated & relaunched!"
+            } else {
+                Write-Warn "Opal.exe not found at $localOpalExe; skipped relaunch."
+            }
         }
-        Write-Ok "Local Opal updated & relaunched!"
     } else {
-        Write-Step "[DryRun] Would update local %LOCALAPPDATA%\Opal."
+        Write-Step "[DryRun] Would update local %LOCALAPPDATA%\Opal and %LOCALAPPDATA%\DeskDive\bin\deskdive.exe (if unlocked)."
     }
 }
 

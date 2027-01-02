@@ -398,6 +398,7 @@ impl X11Desktop {
                     width: geom.width.into(),
                     height: geom.height.into(),
                 }),
+                ..Default::default()
             }));
         }
         Ok(None)

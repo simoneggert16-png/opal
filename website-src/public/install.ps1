@@ -115,7 +115,7 @@ Write-Host "  [1/4] Fetching latest verified release metadata from GitHub ($arch
 $rel = Invoke-RestMethod -Uri $apiUrl -Headers @{ "User-Agent" = $userAgent }
 
 $candidateNames = switch ($arch) {
-    'arm64' { @("Opal-Setup-arm64.exe", "Opal-Windows-arm64.zip", "Opal-Setup.exe") }
+    'arm64' { @("Opal-Setup-arm64.exe", "Opal-Windows-arm64.zip") }
     'x86'   { @("Opal-Setup-x86.exe", "Opal-Windows-x86.zip") }
     default { @("Opal-Setup-x64.exe", "Opal-Setup.exe", "Opal-Windows-x64.zip") }
 }

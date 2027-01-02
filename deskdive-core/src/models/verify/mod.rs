@@ -157,7 +157,137 @@ fn evaluate(check: &Check, roi: Option<Rect>) -> Verdict {
             "Clipboard matches",
             "Clipboard does not match",
         ),
+        Some(OsPredicate::UiaTextContains {
+            needle, observed, ..
+        }) => {
+            let Some(observed) = observed.as_deref() else {
+                return unknown();
+            };
+            let needle = needle.trim();
+            if needle.is_empty() {
+                return unknown();
+            }
+            verdict(
+                observed.to_lowercase().contains(&needle.to_lowercase()),
+                "UIA text contains expected value",
+                "UIA text does not contain expected value",
+            )
+        }
+        Some(OsPredicate::UiaValueEquals {
+            expected, observed, ..
+        }) => {
+            let Some(observed) = observed.as_deref() else {
+                return unknown();
+            };
+            verdict(
+                observed == expected,
+                "UIA value matches",
+                "UIA value does not match",
+            )
+        }
+        Some(OsPredicate::UiaToggleState {
+            expected, observed, ..
+        }) => {
+            let Some(observed) = observed else {
+                return unknown();
+            };
+            verdict(
+                observed == expected,
+                "UIA toggle state matches",
+                "UIA toggle state does not match",
+            )
+        }
         None => roi.map_or_else(unknown, |roi| pixel_change(check, roi)),
+    }
+}
+
+const GRID_COLS: usize = 8;
+const GRID_ROWS: usize = 6;
+const TOTAL_TILES: usize = GRID_COLS * GRID_ROWS;
+const TASKBAR_IGNORE_PX: u32 = 48;
+const TILE_L1_THRESHOLD: u32 = 12;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ScreenDelta {
+    pub changed_tiles: usize,
+    pub total_tiles: usize,
+    pub changed_ratio: f32,
+}
+
+fn tile_changed(
+    before: &image::RgbaImage,
+    after: &image::RgbaImage,
+    x0: u32,
+    y0: u32,
+    x1: u32,
+    y1: u32,
+) -> bool {
+    let w = x1.saturating_sub(x0);
+    let h = y1.saturating_sub(y0);
+    if w == 0 || h == 0 {
+        return false;
+    }
+    if hash_roi(before, x0, y0, w, h) == hash_roi(after, x0, y0, w, h) {
+        return false;
+    }
+    // Require sampled mean RGB L1 diff > 12 so sub-pixel jitter or a blinking caret
+    // never triggers a false mutation.
+    let step_x = (w / 16).max(1) as usize;
+    let step_y = (h / 12).max(1) as usize;
+    let stride = before.width() as usize * 4;
+    let b_raw = before.as_raw();
+    let a_raw = after.as_raw();
+    let mut diff_sum: u64 = 0;
+    let mut samples: u64 = 0;
+    let mut y = y0 as usize;
+    while y < y1 as usize {
+        let row_off = y * stride;
+        let mut x = x0 as usize;
+        while x < x1 as usize {
+            let off = row_off + x * 4;
+            let dr = u64::from(b_raw[off].abs_diff(a_raw[off]));
+            let dg = u64::from(b_raw[off + 1].abs_diff(a_raw[off + 1]));
+            let db = u64::from(b_raw[off + 2].abs_diff(a_raw[off + 2]));
+            diff_sum += dr + dg + db;
+            samples += 1;
+            x += step_x;
+        }
+        y += step_y;
+    }
+    samples > 0 && diff_sum > u64::from(TILE_L1_THRESHOLD) * samples
+}
+
+/// Fast 48-tile (8x6) XXH3 screen delta ignoring the bottom 48px taskbar strip.
+pub(crate) fn screen_delta(before: &image::RgbaImage, after: &image::RgbaImage) -> ScreenDelta {
+    let (w, h) = before.dimensions();
+    if (w, h) != after.dimensions() || w == 0 || h == 0 {
+        return ScreenDelta {
+            changed_tiles: TOTAL_TILES,
+            total_tiles: TOTAL_TILES,
+            changed_ratio: 1.0,
+        };
+    }
+    let eff_h = if h > TASKBAR_IGNORE_PX * 2 {
+        h - TASKBAR_IGNORE_PX
+    } else {
+        h
+    };
+    let mut changed_tiles = 0usize;
+    for row in 0..GRID_ROWS {
+        let y0 = (row as u32 * eff_h) / GRID_ROWS as u32;
+        let y1 = ((row + 1) as u32 * eff_h) / GRID_ROWS as u32;
+        for col in 0..GRID_COLS {
+            let x0 = (col as u32 * w) / GRID_COLS as u32;
+            let x1 = ((col + 1) as u32 * w) / GRID_COLS as u32;
+            if tile_changed(before, after, x0, y0, x1, y1) {
+                changed_tiles += 1;
+            }
+        }
+    }
+    ScreenDelta {
+        changed_tiles,
+        total_tiles: TOTAL_TILES,
+        changed_ratio: changed_tiles as f32 / TOTAL_TILES as f32,
     }
 }
 
@@ -218,6 +348,7 @@ async fn pixel_change_async(check: &Check, roi: Rect) -> Verdict {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use image::{Rgba, RgbaImage};
 
     #[test]
     fn local_modes_build_offline_and_a_cloud_verifier_needs_a_destination() {
@@ -227,5 +358,177 @@ mod tests {
         }
         let profile = toml::from_str("adapter='cloud-verify'").unwrap();
         assert!(matches!(build(&profile, None), Err(ModelError::Config(_))));
+    }
+
+    #[test]
+    fn screen_delta_identical_and_taskbar_clock_ignored() {
+        let before = RgbaImage::from_pixel(640, 360, Rgba([20, 30, 40, 255]));
+        assert_eq!(screen_delta(&before, &before).changed_tiles, 0);
+
+        let mut after_clock = before.clone();
+        for y in (360 - 40)..360 {
+            for x in 560..635 {
+                after_clock.put_pixel(x, y, Rgba([255, 255, 255, 255]));
+            }
+        }
+        let clock_delta = screen_delta(&before, &after_clock);
+        assert_eq!(clock_delta.total_tiles, 48);
+        assert_eq!(clock_delta.changed_tiles, 0);
+        assert_eq!(clock_delta.changed_ratio, 0.0);
+    }
+
+    #[test]
+    fn screen_delta_filters_jitter_and_caret_but_detects_modal() {
+        let before = RgbaImage::from_pixel(640, 360, Rgba([100, 100, 100, 255]));
+
+        // Sub-pixel jitter of +2 per channel (L1 = 6 <= 12) stays silent.
+        let jitter = RgbaImage::from_pixel(640, 360, Rgba([102, 102, 102, 255]));
+        assert_eq!(screen_delta(&before, &jitter).changed_tiles, 0);
+
+        // Single-pixel-wide blinking caret inside one tile stays below mean L1 threshold.
+        let mut caret = before.clone();
+        for y in 20..36 {
+            caret.put_pixel(20, y, Rgba([255, 255, 255, 255]));
+        }
+        assert_eq!(screen_delta(&before, &caret).changed_tiles, 0);
+
+        // Real modal/stroke inside central tiles triggers delta.
+        let mut modal = before.clone();
+        for y in 120..220 {
+            for x in 200..440 {
+                modal.put_pixel(x, y, Rgba([240, 240, 240, 255]));
+            }
+        }
+        let delta = screen_delta(&before, &modal);
+        assert!(delta.changed_tiles >= 4, "expected modal delta, got {delta:?}");
+        assert!(delta.changed_ratio > 0.0);
+    }
+
+    fn dummy_check(predicate: OsPredicate) -> Check {
+        let frame = Arc::new(RgbaImage::from_pixel(4, 4, Rgba([0, 0, 0, 255])));
+        let make_obs = |id| crate::desktop::Observation {
+            observation_id: id,
+            captured_at: tokio::time::Instant::now(),
+            bounds: Rect {
+                x: 0,
+                y: 0,
+                width: 4,
+                height: 4,
+            },
+            frame: frame.clone(),
+            monitors: Vec::new(),
+            active_window: None,
+            pointer: None,
+        };
+        Check {
+            before: make_obs(1),
+            after: make_obs(2),
+            expected_effect: "check".into(),
+            stop_condition: None,
+            predicate: Some(predicate),
+        }
+    }
+
+    #[test]
+    fn uia_predicates_evaluate_confirmed_contradicted_and_uncertain() {
+        assert!(matches!(
+            evaluate(
+                &dummy_check(OsPredicate::UiaTextContains {
+                    node_id: Some(7),
+                    needle: "hello".into(),
+                    observed: Some("Say HELLO world".into()),
+                }),
+                None
+            ),
+            Verdict::Confirmed { .. }
+        ));
+        assert!(matches!(
+            evaluate(
+                &dummy_check(OsPredicate::UiaTextContains {
+                    node_id: Some(7),
+                    needle: "hello".into(),
+                    observed: Some("goodbye".into()),
+                }),
+                None
+            ),
+            Verdict::Contradicted { .. }
+        ));
+        assert!(matches!(
+            evaluate(
+                &dummy_check(OsPredicate::UiaTextContains {
+                    node_id: Some(7),
+                    needle: "hello".into(),
+                    observed: None,
+                }),
+                None
+            ),
+            Verdict::Uncertain { .. }
+        ));
+        assert!(matches!(
+            evaluate(
+                &dummy_check(OsPredicate::UiaValueEquals {
+                    node_id: Some(3),
+                    expected: "42".into(),
+                    observed: Some("42".into()),
+                }),
+                None
+            ),
+            Verdict::Confirmed { .. }
+        ));
+        assert!(matches!(
+            evaluate(
+                &dummy_check(OsPredicate::UiaValueEquals {
+                    node_id: Some(3),
+                    expected: "42".into(),
+                    observed: Some("43".into()),
+                }),
+                None
+            ),
+            Verdict::Contradicted { .. }
+        ));
+        assert!(matches!(
+            evaluate(
+                &dummy_check(OsPredicate::UiaValueEquals {
+                    node_id: Some(3),
+                    expected: "42".into(),
+                    observed: None,
+                }),
+                None
+            ),
+            Verdict::Uncertain { .. }
+        ));
+        assert!(matches!(
+            evaluate(
+                &dummy_check(OsPredicate::UiaToggleState {
+                    node_id: 9,
+                    expected: true,
+                    observed: Some(true),
+                }),
+                None
+            ),
+            Verdict::Confirmed { .. }
+        ));
+        assert!(matches!(
+            evaluate(
+                &dummy_check(OsPredicate::UiaToggleState {
+                    node_id: 9,
+                    expected: true,
+                    observed: Some(false),
+                }),
+                None
+            ),
+            Verdict::Contradicted { .. }
+        ));
+        assert!(matches!(
+            evaluate(
+                &dummy_check(OsPredicate::UiaToggleState {
+                    node_id: 9,
+                    expected: true,
+                    observed: None,
+                }),
+                None
+            ),
+            Verdict::Uncertain { .. }
+        ));
     }
 }

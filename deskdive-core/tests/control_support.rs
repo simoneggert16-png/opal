@@ -82,6 +82,7 @@ pub fn config() -> ControlConfig {
         review_timeout: Duration::from_secs(10),
         model_timeout: Duration::from_secs(30),
         capture: CaptureRequest::default(),
+        ..ControlConfig::default()
     }
 }
 
@@ -160,6 +161,7 @@ impl DesktopBackend for Harness {
                     title: "Draft".into(),
                     app: Some("Editor".into()),
                     bounds: Some(bounds),
+                    ..Default::default()
                 }),
                 pointer: None,
             })
@@ -358,7 +360,7 @@ impl Motor for Harness {
                     observation_id: id,
                     point: match query {
                         Target::Point(point) => point,
-                        Target::Query(_) => NormPoint { x: 0.25, y: 0.75 },
+                        Target::Query(_) | Target::Node(_) => NormPoint { x: 0.25, y: 0.75 },
                     },
                     bounds: None,
                 })

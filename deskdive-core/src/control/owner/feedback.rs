@@ -149,7 +149,9 @@ impl ActionFeedback {
             }
             Primitive::Drag { .. } | Primitive::Stroke { .. } => HudPhase::Dragging,
             Primitive::Scroll { .. } => HudPhase::Scrolling,
-            Primitive::Key { .. } | Primitive::Text(_) => HudPhase::Typing,
+            Primitive::Key { .. } | Primitive::PressHold { .. } | Primitive::Text(_) => {
+                HudPhase::Typing
+            }
         };
         self.cues.send(HudCueKind::Phase(phase));
         let mut impact = None;
@@ -198,6 +200,9 @@ impl ActionFeedback {
                 }
             }
             Primitive::Key { chord } => impact = shortcut(chord).map(HudCueKind::Shortcut),
+            Primitive::PressHold { key, .. } => {
+                impact = shortcut(std::slice::from_ref(key)).map(HudCueKind::Shortcut);
+            }
             Primitive::Text(_) | Primitive::Scroll { .. } | Primitive::Stroke { .. } => {}
         }
         (pointer, impact)
@@ -303,6 +308,48 @@ impl DesktopBackend for ActionFeedback {
 
     fn capture_backend(&self) -> Option<&'static str> {
         self.desktop.capture_backend()
+    }
+
+    fn focus_identity(&self) -> Option<crate::desktop::FocusIdentity> {
+        self.desktop.focus_identity()
+    }
+
+    fn shell_covering(&self, x: i32, y: i32) -> Option<Rect> {
+        self.desktop.shell_covering(x, y)
+    }
+
+    fn coverage_check(&self, bounds: Rect) -> Result<(), DesktopError> {
+        self.desktop.coverage_check(bounds)
+    }
+
+    fn observe_semantics(&self) -> Result<Vec<crate::desktop::SemanticNode>, DesktopError> {
+        self.desktop.observe_semantics()
+    }
+
+    fn act_semantic(
+        &self,
+        node_id: u64,
+        op: crate::desktop::SemanticOp,
+        keep_mouse_free: bool,
+    ) -> Result<Option<String>, DesktopError> {
+        self.desktop.act_semantic(node_id, op, keep_mouse_free)
+    }
+
+    fn clipboard_write_text(&self, text: &str) -> Result<(), DesktopError> {
+        self.desktop.clipboard_write_text(text)
+    }
+
+    fn clipboard_write_files(&self, paths: &[String]) -> Result<(), DesktopError> {
+        self.desktop.clipboard_write_files(paths)
+    }
+
+    fn tile_hashes(
+        &self,
+        bounds: Rect,
+        roi: Option<Rect>,
+        tile_px: u32,
+    ) -> Result<Vec<u64>, DesktopError> {
+        self.desktop.tile_hashes(bounds, roi, tile_px)
     }
 }
 

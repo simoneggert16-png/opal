@@ -10,7 +10,7 @@ use tokio::{
 };
 
 mod canvas;
-mod gate;
+pub(crate) mod gate;
 mod instant;
 mod motion;
 pub(crate) mod native;
@@ -65,6 +65,15 @@ pub enum Update {
     },
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WaitCondition {
+    Change,
+    TextAppears(String),
+    TextGone(String),
+    TitleContains(String),
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Action {
@@ -90,11 +99,25 @@ pub enum Action {
     Key {
         chord: Vec<String>,
     },
+    PressHold {
+        key: String,
+        duration_ms: u64,
+    },
     Text(String),
     Inspect {
         target: Option<Target>,
     },
     Wait(Duration),
+    WaitFor {
+        condition: WaitCondition,
+        timeout_ms: u64,
+        #[serde(default)]
+        poll_ms: Option<u64>,
+        #[serde(default)]
+        roi: Option<Rect>,
+        #[serde(default)]
+        min_change_fraction: Option<f64>,
+    },
     Stop,
     Circle {
         center: NormPoint,
@@ -183,6 +206,8 @@ pub struct ControlStatus {
     pub observation_id: Option<u64>,
     pub next_seq: u64,
     pub review_id: Option<u64>,
+    #[serde(default)]
+    pub control_epoch: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -192,6 +217,11 @@ pub struct ControlConfig {
     pub review_timeout: Duration,
     pub model_timeout: Duration,
     pub capture: CaptureRequest,
+    pub keep_mouse_free: bool,
+    pub taskbar_guard: bool,
+    pub focus_guard: bool,
+    pub silent_replies: bool,
+    pub auto_escalate: bool,
 }
 
 impl Default for ControlConfig {
@@ -199,9 +229,14 @@ impl Default for ControlConfig {
         Self {
             deadband_px: 135.,
             double_escape_window: Duration::from_millis(450),
-            review_timeout: Duration::from_secs(30),
+            review_timeout: Duration::from_secs(10),
             model_timeout: Duration::from_secs(180),
             capture: CaptureRequest::default(),
+            keep_mouse_free: false,
+            taskbar_guard: true,
+            focus_guard: true,
+            silent_replies: false,
+            auto_escalate: true,
         }
     }
 }
@@ -249,6 +284,9 @@ enum Control {
     Resume(Reply<()>),
     InterruptSpeech(Reply<()>),
     SetMuted(bool, Reply<bool>),
+    SetKeepMouseFree(bool, Reply<bool>),
+    SetSilentReplies(bool, Reply<bool>),
+    SetAutoEscalate(bool, Reply<bool>),
 }
 
 enum Request {
@@ -359,6 +397,18 @@ impl ControlHandle {
 
     pub async fn set_muted(&self, muted: bool) -> Result<bool, ControlError> {
         ask(&self.controls, |tx| Control::SetMuted(muted, tx)).await
+    }
+
+    pub async fn set_keep_mouse_free(&self, enabled: bool) -> Result<bool, ControlError> {
+        ask(&self.controls, |tx| Control::SetKeepMouseFree(enabled, tx)).await
+    }
+
+    pub async fn set_silent_replies(&self, enabled: bool) -> Result<bool, ControlError> {
+        ask(&self.controls, |tx| Control::SetSilentReplies(enabled, tx)).await
+    }
+
+    pub async fn set_auto_escalate(&self, enabled: bool) -> Result<bool, ControlError> {
+        ask(&self.controls, |tx| Control::SetAutoEscalate(enabled, tx)).await
     }
 
     pub async fn stop(&self) -> Result<(), ControlError> {

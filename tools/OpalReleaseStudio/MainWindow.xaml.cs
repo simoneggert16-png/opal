@@ -23,6 +23,8 @@ public partial class MainWindow : Window
     private Process? _activeReleaseProc;
     private bool _isRunning;
     private int _stepProgress;
+    private bool _versionManuallyEdited;
+    private bool _suppressVersionDirtyFlag;
 
     public MainWindow(bool previewMode = false)
     {
@@ -42,6 +44,7 @@ public partial class MainWindow : Window
         if (previewMode)
         {
             TxtLocalVerBadge.Text = "v2.0.0";
+            SetVersionTextProgrammatically("2.0.1");
             TxtGitBranch.Text = "main";
             TxtGitStatus.Text = "Clean (0 dirty)";
             TxtLiveRelease.Text = "v2.0.0 (Live)";
@@ -64,21 +67,62 @@ public partial class MainWindow : Window
 
     private static string ResolveRepoRoot()
     {
-        string[] candidates =
+        string? envRoot = Environment.GetEnvironmentVariable("OPAL_REPO_ROOT");
+        if (!string.IsNullOrWhiteSpace(envRoot) && HasReleaseScript(envRoot))
         {
-            Environment.GetEnvironmentVariable("OPAL_REPO_ROOT") ?? "",
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".gemini", "antigravity", "scratch", "OpalRepo"),
-            Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..")),
-            Environment.CurrentDirectory
-        };
-        foreach (string c in candidates)
+            return Path.GetFullPath(envRoot);
+        }
+
+        foreach (string startDir in new[] { AppContext.BaseDirectory, Environment.CurrentDirectory })
         {
-            if (!string.IsNullOrWhiteSpace(c) && File.Exists(Path.Combine(c, "scripts", "opal-release.ps1")))
+            string? found = FindRepoRootUpwards(startDir);
+            if (found is not null)
             {
-                return Path.GetFullPath(c);
+                return found;
             }
         }
-        return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".gemini", "antigravity", "scratch", "OpalRepo");
+
+        string profileFallback = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+            ".gemini", "antigravity", "scratch", "OpalRepo");
+        if (HasReleaseScript(profileFallback))
+        {
+            return Path.GetFullPath(profileFallback);
+        }
+
+        return Path.GetFullPath(Environment.CurrentDirectory);
+    }
+
+    private static string? FindRepoRootUpwards(string startDir)
+    {
+        if (string.IsNullOrWhiteSpace(startDir)) return null;
+        try
+        {
+            var dir = new DirectoryInfo(Path.GetFullPath(startDir));
+            for (int i = 0; i < 8 && dir is not null; i++)
+            {
+                if (HasReleaseScript(dir.FullName)) return dir.FullName;
+                dir = dir.Parent;
+            }
+        }
+        catch { }
+        return null;
+    }
+
+    private static bool HasReleaseScript(string root) =>
+        File.Exists(Path.Combine(root, "scripts", "opal-release.ps1"));
+
+    private void SetVersionTextProgrammatically(string value)
+    {
+        _suppressVersionDirtyFlag = true;
+        try
+        {
+            TxtVersion.Text = value;
+        }
+        finally
+        {
+            _suppressVersionDirtyFlag = false;
+        }
     }
 
     private void OnTitleDrag(object sender, MouseButtonEventArgs e)
@@ -140,29 +184,26 @@ public partial class MainWindow : Window
             if (File.Exists(csproj))
             {
                 string raw = await File.ReadAllTextAsync(csproj);
-                var m = Regex.Match(raw, @"<Version>(\d+\.\d+\.\d+)</Version>");
+                var m = Regex.Match(raw, @"<Version>(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)</Version>");
                 if (m.Success)
                 {
                     _currentVersion = m.Groups[1].Value;
                     TxtLocalVerBadge.Text = $"v{_currentVersion}";
-                    if (TxtVersion.Text == "2.0.1" || string.IsNullOrWhiteSpace(TxtVersion.Text))
-                    {
-                        TxtVersion.Text = BumpVersion(_currentVersion, "patch");
-                    }
                 }
             }
 
-            // 2. Git branch & status
+            // 2. Git branch, status, tags & GitHub status
             var branchTask = RunCaptureAsync("git", new[] { "-C", _repoRoot, "rev-parse", "--abbrev-ref", "HEAD" });
             var statusTask = RunCaptureAsync("git", new[] { "-C", _repoRoot, "status", "--porcelain" });
+            var tagsTask = RunCaptureAsync("git", new[] { "-C", _repoRoot, "tag", "-l" });
             var ghAuthTask = RunCaptureAsync("gh", new[] { "auth", "status" });
             var ghRelTask = RunCaptureAsync("gh", new[]
             {
-                "release", "list", "--repo", "simoneggert16-png/opal", "--limit", "10",
+                "release", "list", "--repo", "simoneggert16-png/opal", "--limit", "20",
                 "--json", "tagName,name,isPrerelease,isDraft,publishedAt,url"
             });
 
-            await Task.WhenAll(branchTask, statusTask, ghAuthTask, ghRelTask);
+            await Task.WhenAll(branchTask, statusTask, tagsTask, ghAuthTask, ghRelTask);
 
             var branchRes = await branchTask;
             TxtGitBranch.Text = branchRes.ExitCode == 0 && !string.IsNullOrWhiteSpace(branchRes.StdOut)
@@ -181,6 +222,16 @@ public partial class MainWindow : Window
                     : new SolidColorBrush(Color.FromRgb(0xFD, 0xE6, 0x8A));
             }
 
+            string currentTag = $"v{_currentVersion}";
+            bool hasLocalTag = false;
+            var tagsRes = await tagsTask;
+            if (tagsRes.ExitCode == 0 && !string.IsNullOrWhiteSpace(tagsRes.StdOut))
+            {
+                hasLocalTag = tagsRes.StdOut
+                    .Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                    .Any(t => string.Equals(t, currentTag, StringComparison.OrdinalIgnoreCase));
+            }
+
             var authRes = await ghAuthTask;
             string combinedAuth = authRes.StdOut + "\n" + authRes.StdErr;
             var acctMatch = Regex.Match(combinedAuth, @"account\s+([A-Za-z0-9_-]+)");
@@ -189,6 +240,7 @@ public partial class MainWindow : Window
                 : "Not signed in";
 
             var relRes = await ghRelTask;
+            bool hasPublishedCurrentRelease = false;
             _releases.Clear();
             if (relRes.ExitCode == 0 && !string.IsNullOrWhiteSpace(relRes.StdOut))
             {
@@ -206,6 +258,10 @@ public partial class MainWindow : Window
                     string dateShort = DateTimeOffset.TryParse(pub, out var dt) ? dt.ToLocalTime().ToString("yyyy-MM-dd HH:mm") : "Draft";
                     string channel = isDraft ? "Draft" : (isPre ? "Pre-Release" : "Stable");
                     if (latestTag is null && !isDraft) latestTag = tag;
+                    if (!isDraft && string.Equals(tag, currentTag, StringComparison.OrdinalIgnoreCase))
+                    {
+                        hasPublishedCurrentRelease = true;
+                    }
                     _releases.Add(new ReleaseRow(tag, string.IsNullOrWhiteSpace(name) ? tag : name, $"{channel} · {dateShort}", url));
                 }
                 TxtLiveRelease.Text = latestTag ?? "None published";
@@ -213,6 +269,14 @@ public partial class MainWindow : Window
             else
             {
                 TxtLiveRelease.Text = "Unavailable";
+            }
+
+            // Default smartly: keep current repo version until its git tag / published GitHub release exists.
+            if (!_versionManuallyEdited || string.IsNullOrWhiteSpace(TxtVersion.Text))
+            {
+                bool currentVersionReleased = hasLocalTag || hasPublishedCurrentRelease;
+                string defaultVer = currentVersionReleased ? BumpVersion(_currentVersion, "patch") : _currentVersion;
+                SetVersionTextProgrammatically(defaultVer);
             }
 
             UpdateCtaLabel();
@@ -246,7 +310,14 @@ public partial class MainWindow : Window
         };
     }
 
-    private void OnVersionTextChanged(object sender, TextChangedEventArgs e) => UpdateCtaLabel();
+    private void OnVersionTextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (!_suppressVersionDirtyFlag)
+        {
+            _versionManuallyEdited = true;
+        }
+        UpdateCtaLabel();
+    }
     private void OnOptionChanged(object sender, RoutedEventArgs e) => UpdateCtaLabel();
 
     private void UpdateCtaLabel()

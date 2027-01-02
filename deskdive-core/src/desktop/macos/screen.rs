@@ -383,6 +383,7 @@ pub(super) fn active_window(screens: &[Screen]) -> Option<WindowInfo> {
                 title: string(window::kCGWindowName.cast()).unwrap_or_default(),
                 app: string(window::kCGWindowOwnerName.cast()),
                 bounds,
+                ..Default::default()
             });
         }
     }

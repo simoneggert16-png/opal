@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use super::{BrainEvent, Ctx, ModelError};
 use crate::{
-    control::{Action, Envelope, Update},
+    control::{Action, Envelope, Update, WaitCondition},
     desktop::{MouseButton, NormPoint, Rect},
     models::Target,
     overlay::OverlayShape,
@@ -51,18 +51,22 @@ pub(super) fn declarations(motor: super::MotorMode) -> Vec<Value> {
             r#"Choose exactly one. Prefer {"point":{"x":0.75,"y":0.2}} for visible controls. Use {"query":"button label"} only with a grounding model."#
         }
     };
+    let node = json!({"type":"integer","minimum":1});
+    // Gemini Live's OpenAPI function-declaration subset rejects minProperties/maxProperties on target.
     let target = if motor == super::MotorMode::Direct {
         json!({
             "type":"object",
             "description":format!("{guidance} If the requested control is absent, obscured or ambiguous, explain that without acting. Never guess its position."),
-            "properties":{"point":point},
-            "required":["point"]
+            "properties":{"point":point,"node":node},
+            "required":["point"],
+            "additionalProperties":false
         })
     } else {
         json!({
             "type":"object",
-            "description":format!("{guidance} If the requested control is absent, obscured or ambiguous, explain that without acting. Never guess its position."),
-            "properties":{"query":string,"point":point}
+            "description":format!("{guidance} Or pass {{\"node\":12}} for a UIA node ID. If the requested control is absent, obscured or ambiguous, explain that without acting. Never guess its position."),
+            "properties":{"query":string,"point":point,"node":node},
+            "additionalProperties":false
         })
     };
     let signed = json!({"type":"integer","minimum":i32::MIN,"maximum":i32::MAX});
@@ -116,6 +120,15 @@ pub(super) fn declarations(motor: super::MotorMode) -> Vec<Value> {
             json!({"chord":{"type":"array","items":string}}),
             &["chord"],
         ),
+        function(
+            "press_hold",
+            "Hold a single keyboard key down for duration_ms (1 to 3000 ms), then release it.",
+            json!({
+                "key": string,
+                "duration_ms": {"type":"integer","minimum":1,"maximum":3000}
+            }),
+            &["key", "duration_ms"],
+        ),
         function("text", "Type text", json!({"text":string}), &["text"]),
         function(
             "inspect",
@@ -128,6 +141,17 @@ pub(super) fn declarations(motor: super::MotorMode) -> Vec<Value> {
             "Wait for a whole number of milliseconds",
             json!({"ms":{"type":"integer","minimum":0}}),
             &["ms"],
+        ),
+        function(
+            "wait_for",
+            "Wait reactively until a screen change, text, or window-title condition is satisfied (returns immediately once met, max 10000 ms).",
+            json!({
+                "condition": {"type":"string","enum":["change","text_appears","text_gone","title_contains"]},
+                "text": {"type":"string","description":"Required for text_appears, text_gone, or title_contains."},
+                "timeout_ms": {"type":"integer","minimum":1,"maximum":10000},
+                "poll_ms": {"type":"integer","minimum":50,"maximum":2000}
+            }),
+            &["condition"],
         ),
         function(
             "stop",
@@ -165,7 +189,7 @@ pub(super) fn declarations(motor: super::MotorMode) -> Vec<Value> {
             json!({"shapes":{
                 "type":"array",
                 "description":"1 to 16 overlay shapes; each item supplies one of circle, box, arrow, or label.",
-                "items":{"type":"object","properties":{
+                "items":{"type":"object","minProperties":1,"maxProperties":1,"additionalProperties":false,"properties":{
                     "circle":{"type":"object","properties":{
                         "center":point,"radius_px":{"type":"number"}
                     },"required":["center","radius_px"]},
@@ -179,10 +203,22 @@ pub(super) fn declarations(motor: super::MotorMode) -> Vec<Value> {
         function("clear", &drawing("Clear the annotations."), json!({}), &[]),
         function(
             "semantic_action",
-            "Request a native action such as focus_window, launch_app, open_url, take_screenshot (target=\"window\" or \"screen\" — saves PNG and copies to clipboard for Ctrl+V) or clipboard_paste. Use click or key to minimize or close a window.",
+            "Request a native action: focus_window, launch_app, open_url, search_url, take_screenshot (target=\"window\" or \"screen\" — saves PNG and copies to clipboard for Ctrl+V), clipboard_paste, clipboard_paste_files, or ui_interact (pointer-free UIA interaction). Use click or key to minimize or close a window.",
             json!({
-                "intent":string,
-                "target":{"type":"string","description":"Plain text such as a window title, application name, URL or paste content."},
+                "intent":{
+                    "type":"string",
+                    "enum":[
+                        "focus_window",
+                        "launch_app",
+                        "open_url",
+                        "search_url",
+                        "take_screenshot",
+                        "clipboard_paste",
+                        "clipboard_paste_files",
+                        "ui_interact"
+                    ]
+                },
+                "target":{"type":"string","description":"Plain text or JSON payload such as a window title, application name, URL, search query, file paths, or UIA action target."},
                 "expected_effect":{"type":"string","description":"Describe the expected change for verification."}
             }),
             &["intent", "target", "expected_effect"],
@@ -220,6 +256,9 @@ pub(super) fn gemini_draw_declaration() -> Value {
                     "description": "Ordered list of strokes to draw continuously (1 to 24 strokes). Each item specifies ONE of: circle, arc, rect, or points.",
                     "items": {
                         "type": "object",
+                        "minProperties": 1,
+                        "maxProperties": 1,
+                        "additionalProperties": false,
                         "properties": {
                             "circle": {
                                 "type": "object",
@@ -388,15 +427,38 @@ fn stroke_uses_thousand_scale(stroke_coords: &[f64], call_uses_thousand: bool) -
 
 /// Expand high-level `circle`, `arc`, `rect`, and `[x, y]` strokes inside a `draw` tool call
 /// into aspect-ratio-corrected normalized `[{"x": ..., "y": ...}]` stroke polylines.
-pub(super) fn normalize_gemini_draw(args: &mut Value, aspect_ratio: f64) {
+/// Rejects multi-key, empty, or unknown stroke objects instead of silently taking the first branch.
+pub(super) fn normalize_gemini_draw(args: &mut Value, aspect_ratio: f64) -> Result<(), ModelError> {
     let aspect = if aspect_ratio.is_finite() && aspect_ratio > 0.25 {
         aspect_ratio
     } else {
         16.0 / 9.0
     };
     let Some(raw_strokes) = args.get("strokes").and_then(Value::as_array) else {
-        return;
+        return Ok(());
     };
+    // Pre-validate every stroke object is single-key before expanding coordinates.
+    for (si, item) in raw_strokes.iter().take(24).enumerate() {
+        if item.is_array() {
+            continue;
+        }
+        let Some(obj) = item.as_object() else {
+            return Err(invalid(format!(
+                "draw.strokes[{si}] must be a point array or an object with exactly one of circle, arc, rect, or points"
+            )));
+        };
+        if obj.len() != 1 {
+            return Err(invalid(format!(
+                "draw.strokes[{si}] must specify exactly one of circle, arc, rect, or points"
+            )));
+        }
+        let key = obj.keys().next().map(String::as_str).unwrap_or("");
+        if !matches!(key, "circle" | "arc" | "rect" | "points") {
+            return Err(invalid(format!(
+                "draw.strokes[{si}] must specify one of circle, arc, rect, or points"
+            )));
+        }
+    }
     // Determine [0..1000] scale ONCE across the call (and per-stroke if mixed) so integer
     // coordinates like `1` in [0..1000] are mapped to `0.001` instead of `1.0`!
     let mut call_coords = Vec::new();
@@ -407,28 +469,31 @@ pub(super) fn normalize_gemini_draw(args: &mut Value, aspect_ratio: f64) {
 
     let mut normalized_strokes: Vec<Value> = Vec::with_capacity(raw_strokes.len());
     let mut stroke_coords = Vec::new();
-    for item in raw_strokes.iter().take(24) {
+    for (si, item) in raw_strokes.iter().take(24).enumerate() {
         stroke_coords.clear();
         collect_stroke_coords(item, &mut stroke_coords);
         let thousand = stroke_uses_thousand_scale(&stroke_coords, call_uses_thousand);
 
         if let Some(arr) = item.as_array() {
             let pts = parse_raw_points(arr, thousand);
-            if !pts.is_empty() {
-                normalized_strokes.push(Value::Array(pts));
+            if pts.is_empty() {
+                return Err(invalid(format!("draw.strokes[{si}] must contain at least one valid point")));
             }
+            normalized_strokes.push(Value::Array(pts));
             continue;
         }
-        let Some(obj) = item.as_object() else {
-            continue;
-        };
-        if let Some(c) = obj.get("circle").and_then(Value::as_object)
-            && let (Some(cx), Some(cy), Some(r)) = (
+        let obj = item.as_object().expect("checked object");
+        if let Some(c) = obj.get("circle") {
+            let Some(c) = c.as_object() else {
+                return Err(invalid(format!("draw.strokes[{si}].circle must be an object")));
+            };
+            let (Some(cx), Some(cy), Some(r)) = (
                 c.get("cx").and_then(Value::as_f64).filter(|v| v.is_finite()),
                 c.get("cy").and_then(Value::as_f64).filter(|v| v.is_finite()),
                 c.get("r").and_then(Value::as_f64).filter(|v| v.is_finite()),
-            )
-        {
+            ) else {
+                return Err(invalid(format!("draw.strokes[{si}].circle requires finite cx, cy, r")));
+            };
             let cx = norm_scalar(cx, thousand);
             let cy = norm_scalar(cy, thousand);
             let ry = norm_scalar(r, thousand).max(0.002);
@@ -443,8 +508,11 @@ pub(super) fn normalize_gemini_draw(args: &mut Value, aspect_ratio: f64) {
                 }));
             }
             normalized_strokes.push(Value::Array(pts));
-        } else if let Some(a) = obj.get("arc").and_then(Value::as_object)
-            && let (Some(cx), Some(cy), Some(r), Some(s_deg), Some(e_deg)) = (
+        } else if let Some(a) = obj.get("arc") {
+            let Some(a) = a.as_object() else {
+                return Err(invalid(format!("draw.strokes[{si}].arc must be an object")));
+            };
+            let (Some(cx), Some(cy), Some(r), Some(s_deg), Some(e_deg)) = (
                 a.get("cx").and_then(Value::as_f64).filter(|v| v.is_finite()),
                 a.get("cy").and_then(Value::as_f64).filter(|v| v.is_finite()),
                 a.get("r").and_then(Value::as_f64).filter(|v| v.is_finite()),
@@ -454,8 +522,11 @@ pub(super) fn normalize_gemini_draw(args: &mut Value, aspect_ratio: f64) {
                 a.get("end_deg")
                     .and_then(Value::as_f64)
                     .filter(|v| v.is_finite()),
-            )
-        {
+            ) else {
+                return Err(invalid(format!(
+                    "draw.strokes[{si}].arc requires finite cx, cy, r, start_deg, end_deg"
+                )));
+            };
             let cx = norm_scalar(cx, thousand);
             let cy = norm_scalar(cy, thousand);
             let ry = norm_scalar(r, thousand).max(0.002);
@@ -471,14 +542,18 @@ pub(super) fn normalize_gemini_draw(args: &mut Value, aspect_ratio: f64) {
                 }));
             }
             normalized_strokes.push(Value::Array(pts));
-        } else if let Some(r) = obj.get("rect").and_then(Value::as_object)
-            && let (Some(x), Some(y), Some(w), Some(h)) = (
+        } else if let Some(r) = obj.get("rect") {
+            let Some(r) = r.as_object() else {
+                return Err(invalid(format!("draw.strokes[{si}].rect must be an object")));
+            };
+            let (Some(x), Some(y), Some(w), Some(h)) = (
                 r.get("x").and_then(Value::as_f64).filter(|v| v.is_finite()),
                 r.get("y").and_then(Value::as_f64).filter(|v| v.is_finite()),
                 r.get("w").and_then(Value::as_f64).filter(|v| v.is_finite()),
                 r.get("h").and_then(Value::as_f64).filter(|v| v.is_finite()),
-            )
-        {
+            ) else {
+                return Err(invalid(format!("draw.strokes[{si}].rect requires finite x, y, w, h")));
+            };
             let x0 = norm_scalar(x, thousand);
             let y0 = norm_scalar(y, thousand);
             let x1 = (x0 + norm_scalar(w, thousand)).clamp(0.0, 1.0);
@@ -490,16 +565,23 @@ pub(super) fn normalize_gemini_draw(args: &mut Value, aspect_ratio: f64) {
                 {"x": x0, "y": y1},
                 {"x": x0, "y": y0},
             ]));
-        } else if let Some(pts_arr) = obj.get("points").and_then(Value::as_array) {
+        } else if let Some(pts_arr) = obj.get("points") {
+            let Some(pts_arr) = pts_arr.as_array() else {
+                return Err(invalid(format!("draw.strokes[{si}].points must be an array")));
+            };
             let pts = parse_raw_points(pts_arr, thousand);
-            if !pts.is_empty() {
-                normalized_strokes.push(Value::Array(pts));
+            if pts.is_empty() {
+                return Err(invalid(format!(
+                    "draw.strokes[{si}].points must contain at least one valid point"
+                )));
             }
+            normalized_strokes.push(Value::Array(pts));
         }
     }
     if let Some(obj) = args.as_object_mut() {
         obj.insert("strokes".into(), Value::Array(normalized_strokes));
     }
+    Ok(())
 }
 
 fn parse_raw_points(arr: &[Value], thousand_scale: bool) -> Vec<Value> {
@@ -537,7 +619,7 @@ pub(super) fn skydive_live_declarations() -> Vec<Value> {
     vec![
         json!({
             "name": "desktop_task",
-            "description": "Execute any visual action on the user's Windows 11 desktop: OPENING OR SHOWING websites/URLs/apps on screen (whenever the user says 'zeig mir', 'öffne', 'mach auf', 'auf dem Bildschirm', 'Website zeigen' — e.g. opening Migros/Coop/Rewe/YouTube/etc. in Chrome!), DRAWING in MS Paint, downloading files, editing in Photoshop, clicking, typing, searching inside a page, sending messages, or taking screenshots. SPEED TIP: Whenever opening a website or search page (e.g. Migros, Coop, YouTube, Galaxus, Amazon, Google), ALWAYS fill `url` with the direct HTTPS search URL AND set `open_only: true` if no extra clicks/typing are needed — it opens in 5 ms and returns the loaded screenshot directly to you!",
+            "description": "Execute any visual action on the user's Windows 11 desktop: OPENING OR SHOWING websites/URLs/apps on screen (e.g. Migros/Coop/Rewe/YouTube/docs.new in Chrome), DRAWING in MS Paint, downloading files, editing in Photoshop, clicking, typing, searching inside a page, pasting files (clipboard_paste_files), pointer-free UIA controls (ui_interact — use whenever the user says 'keep my mouse free' / 'lass meine Maus in Ruhe'), reactive waiting (wait_for), sending messages, or taking screenshots. SPEED TIP: Whenever opening a website NOT YET open on screen, pass `search_url` or direct HTTPS `url` (e.g. https://docs.new for a new Google Doc) AND set `open_only: true` if no extra clicks/typing are needed — it opens in 5 ms and returns the loaded screenshot! NEVER hallucinate search URLs or pass `url` when the user is already on the target site and says 'suche hier...' / 'search here...'.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -798,6 +880,12 @@ fn normalize_target_obj(target: &mut Value) {
         *target = json!({"point": p});
         return;
     }
+    if let Some(node_val) = obj.get("node")
+        && obj.len() == 1
+        && integer::<u64>(node_val, "target.node").is_ok_and(|id| id >= 1)
+    {
+        return;
+    }
     if let Some(q) = obj
         .get("query")
         .and_then(Value::as_str)
@@ -849,6 +937,11 @@ pub(super) fn normalize_gemini_call(name: &str, args: &mut Value) {
         {
             obj.insert("target".into(), json!(""));
         }
+        if intent.eq_ignore_ascii_case("take_screenshot")
+            && matches!(obj.get("target"), None | Some(Value::Null))
+        {
+            obj.insert("target".into(), json!("window"));
+        }
         let target_str = obj
             .get("target")
             .and_then(Value::as_str)
@@ -867,6 +960,11 @@ pub(super) fn normalize_gemini_call(name: &str, args: &mut Value) {
             };
             obj.insert("expected_effect".into(), json!(effect));
         }
+    }
+    if name == "wait_for"
+        && let Some(cond) = obj.get("condition").and_then(Value::as_str)
+    {
+        obj.insert("condition".into(), json!(cond.trim().to_ascii_lowercase()));
     }
     if name == "click"
         && let Some(btn) = obj.get("button").and_then(Value::as_str)
@@ -1105,9 +1203,16 @@ fn target(value: &Value, field: &str) -> Result<Target, ModelError> {
         if let Some(p) = fields.get("point") {
             return point(p, &format!("{field}.point")).map(Target::Point);
         }
+        if let Some(n) = fields.get("node") {
+            let id: u64 = integer(n, &format!("{field}.node must be a positive integer"))?;
+            if id == 0 {
+                return Err(invalid(format!("{field}.node must be >= 1")));
+            }
+            return Ok(Target::Node(id));
+        }
     }
     Err(invalid(format!(
-        r#"{field} must contain exactly one of {{"query":"label"}} or {{"point":{{"x":0.5,"y":0.5}}}} with coordinates in [0,1]"#
+        r#"{field} must contain exactly one of {{"query":"label"}}, {{"node":12}}, or {{"point":{{"x":0.5,"y":0.5}}}} with coordinates in [0,1]"#
     )))
 }
 
@@ -1142,8 +1247,25 @@ fn parse(name: &str, args: &Value) -> Result<Update, ModelError> {
             });
         }
         "semantic_action" => {
+            let intent = string("intent")?;
+            let intent_lower = intent.trim().to_ascii_lowercase();
+            if !matches!(
+                intent_lower.as_str(),
+                "focus_window"
+                    | "launch_app"
+                    | "open_url"
+                    | "search_url"
+                    | "take_screenshot"
+                    | "clipboard_paste"
+                    | "clipboard_paste_files"
+                    | "ui_interact"
+            ) {
+                return Err(invalid(
+                    "intent must be one of focus_window, launch_app, open_url, search_url, take_screenshot, clipboard_paste, clipboard_paste_files, or ui_interact",
+                ));
+            }
             return Ok(Update::SemanticAction {
-                intent: string("intent")?,
+                intent: intent_lower,
                 target: string("target")?,
                 expected_effect: string("expected_effect")?,
             });
@@ -1153,6 +1275,49 @@ fn parse(name: &str, args: &Value) -> Result<Update, ModelError> {
             &args["ms"],
             "ms must be a nonnegative integer in milliseconds",
         )?)),
+        "wait_for" => {
+            let cond_str = string("condition")?.trim().to_ascii_lowercase();
+            let req_text = || -> Result<String, ModelError> {
+                let s = string("text")?;
+                if s.trim().is_empty() {
+                    return Err(invalid("wait_for.text must be a nonblank string"));
+                }
+                Ok(s)
+            };
+            let condition = match cond_str.as_str() {
+                "change" => WaitCondition::Change,
+                "text_appears" => WaitCondition::TextAppears(req_text()?),
+                "text_gone" => WaitCondition::TextGone(req_text()?),
+                "title_contains" => WaitCondition::TitleContains(req_text()?),
+                _ => {
+                    return Err(invalid(
+                        "condition must be change, text_appears, text_gone, or title_contains",
+                    ));
+                }
+            };
+            let timeout_ms: u64 = match args.get("timeout_ms") {
+                None | Some(Value::Null) => 5_000,
+                Some(v) => integer(v, "timeout_ms must be an integer in [1,10000]")?,
+            };
+            let poll_ms: Option<u64> = match args.get("poll_ms") {
+                None | Some(Value::Null) => None,
+                Some(v) => Some(integer(v, "poll_ms must be an integer in [50,2000]")?),
+            };
+            Action::WaitFor {
+                condition,
+                timeout_ms,
+                poll_ms,
+                roi: None,
+                min_change_fraction: None,
+            }
+        }
+        "press_hold" => Action::PressHold {
+            key: string("key")?,
+            duration_ms: integer(
+                &args["duration_ms"],
+                "duration_ms must be an integer in [1,3000]",
+            )?,
+        },
         "stop" => Action::Stop,
         "clear" => Action::Clear,
         "move" => Action::Move {
@@ -1264,6 +1429,8 @@ fn check_target(field: &str, target: &Target) -> Result<(), ModelError> {
             Err(invalid(format!("{field}.query must be a nonblank string")))
         }
         Target::Query(_) => Ok(()),
+        Target::Node(0) => Err(invalid(format!("{field}.node must be >= 1"))),
+        Target::Node(_) => Ok(()),
     }
 }
 
@@ -1290,8 +1457,19 @@ pub fn validated(update: Update) -> Result<Update, ModelError> {
         if intent.trim().is_empty() {
             return Err(invalid("intent must be a nonblank string"));
         }
-        if target.trim().is_empty() && !intent.eq_ignore_ascii_case("clipboard_paste") {
+        let intent_lower = intent.trim().to_ascii_lowercase();
+        if target.trim().is_empty()
+            && !matches!(intent_lower.as_str(), "clipboard_paste" | "take_screenshot")
+        {
             return Err(invalid("target must be a nonblank string"));
+        }
+        if intent_lower == "take_screenshot"
+            && !matches!(
+                target.trim().to_ascii_lowercase().as_str(),
+                "" | "window" | "screen"
+            )
+        {
+            return Err(invalid("take_screenshot target must be window or screen"));
         }
         if expected_effect.trim().is_empty() {
             return Err(invalid("expected_effect must describe the expected change"));
@@ -1368,6 +1546,45 @@ pub fn validated(update: Update) -> Result<Update, ModelError> {
                 return Err(invalid(
                     "chord must be a nonempty array of nonblank key names",
                 ));
+            }
+        }
+        Action::PressHold { key, duration_ms } => {
+            if key.trim().is_empty() {
+                return Err(invalid("key must be a nonblank key name"));
+            }
+            if !(1..=3000).contains(duration_ms) {
+                return Err(invalid("duration_ms must be an integer in [1,3000]"));
+            }
+        }
+        Action::WaitFor {
+            condition,
+            timeout_ms,
+            poll_ms,
+            min_change_fraction,
+            ..
+        } => {
+            if *timeout_ms == 0 || *timeout_ms > 10_000 {
+                return Err(invalid("timeout_ms must be an integer in [1,10000]"));
+            }
+            if let Some(p) = poll_ms
+                && !(50..=2_000).contains(p)
+            {
+                return Err(invalid("poll_ms must be an integer in [50,2000]"));
+            }
+            if let Some(f) = min_change_fraction
+                && (!f.is_finite() || !(0.0..=1.0).contains(f))
+            {
+                return Err(invalid("min_change_fraction must be in [0,1]"));
+            }
+            match condition {
+                WaitCondition::TextAppears(s)
+                | WaitCondition::TextGone(s)
+                | WaitCondition::TitleContains(s)
+                    if s.trim().is_empty() =>
+                {
+                    return Err(invalid("wait_for.text must be a nonblank string"));
+                }
+                _ => {}
             }
         }
         Action::Circle { center, radius_px } => {
@@ -1588,8 +1805,132 @@ mod tests {
                 {"points": [[1, 500], [999, 500]]}
             ]
         });
-        normalize_gemini_draw(&mut draw_args, 16.0 / 9.0);
+        normalize_gemini_draw(&mut draw_args, 16.0 / 9.0).unwrap();
         let x0 = draw_args["strokes"][0][0]["x"].as_f64().unwrap();
         assert!((x0 - 0.001).abs() < 1e-6, "got {x0}");
+    }
+
+    #[test]
+    fn cd52909_single_key_schema_constraints_and_multikey_draw_rejection() {
+        let decls = declarations(super::super::MotorMode::Grounded);
+        let annotate = decls.iter().find(|d| d["name"] == "annotate").unwrap();
+        let shape_item = &annotate["parameters"]["properties"]["shapes"]["items"];
+        assert_eq!(shape_item["minProperties"], json!(1));
+        assert_eq!(shape_item["maxProperties"], json!(1));
+        assert_eq!(shape_item["additionalProperties"], json!(false));
+
+        let click = decls.iter().find(|d| d["name"] == "click").unwrap();
+        let click_target = &click["parameters"]["properties"]["target"];
+        assert_eq!(click_target["additionalProperties"], json!(false));
+        assert!(click_target["properties"]["node"].is_object());
+
+        let direct_decls = declarations(super::super::MotorMode::Direct);
+        let direct_click = direct_decls.iter().find(|d| d["name"] == "click").unwrap();
+        assert_eq!(
+            direct_click["parameters"]["properties"]["target"]["additionalProperties"],
+            json!(false)
+        );
+        assert!(direct_click["parameters"]["properties"]["target"]["properties"]["node"].is_object());
+
+        let draw = gemini_draw_declaration();
+        let stroke_item = &draw["parameters"]["properties"]["strokes"]["items"];
+        assert_eq!(stroke_item["minProperties"], json!(1));
+        assert_eq!(stroke_item["maxProperties"], json!(1));
+        assert_eq!(stroke_item["additionalProperties"], json!(false));
+
+        // Multi-key draw stroke must be rejected instead of silently taking `circle`
+        let mut multi = json!({
+            "strokes": [{
+                "circle": {"cx": 0.5, "cy": 0.5, "r": 0.1},
+                "rect": {"x": 0.1, "y": 0.1, "w": 0.2, "h": 0.2}
+            }]
+        });
+        assert!(normalize_gemini_draw(&mut multi, 16.0 / 9.0).is_err());
+
+        let mut empty_obj = json!({"strokes": [{}]});
+        assert!(normalize_gemini_draw(&mut empty_obj, 16.0 / 9.0).is_err());
+    }
+
+    #[test]
+    fn parses_node_target_wait_for_press_hold_and_new_semantic_intents() {
+        assert_eq!(
+            update("click", json!({"target": {"node": 42}})).unwrap(),
+            Update::Ready(Action::Click {
+                target: Target::Node(42),
+                button: MouseButton::Left,
+                count: 1,
+            })
+        );
+        assert!(update("click", json!({"target": {"node": 0}})).is_err());
+        assert!(update("click", json!({"target": {"node": -1}})).is_err());
+
+        assert_eq!(
+            update("wait_for", json!({"condition": "change", "timeout_ms": 2500, "poll_ms": 100}))
+                .unwrap(),
+            Update::Ready(Action::WaitFor {
+                condition: WaitCondition::Change,
+                timeout_ms: 2500,
+                poll_ms: Some(100),
+                roi: None,
+                min_change_fraction: None,
+            })
+        );
+        assert_eq!(
+            update(
+                "wait_for",
+                json!({"condition": "title_contains", "text": "Migros"})
+            )
+            .unwrap(),
+            Update::Ready(Action::WaitFor {
+                condition: WaitCondition::TitleContains("Migros".into()),
+                timeout_ms: 5000,
+                poll_ms: None,
+                roi: None,
+                min_change_fraction: None,
+            })
+        );
+        assert!(update("wait_for", json!({"condition": "text_appears"})).is_err());
+        assert!(update("wait_for", json!({"condition": "change", "timeout_ms": 10001})).is_err());
+        assert!(update("wait_for", json!({"condition": "change", "timeout_ms": 0})).is_err());
+
+        assert_eq!(
+            update("press_hold", json!({"key": "Space", "duration_ms": 450})).unwrap(),
+            Update::Ready(Action::PressHold {
+                key: "Space".into(),
+                duration_ms: 450,
+            })
+        );
+        assert!(update("press_hold", json!({"key": "Space", "duration_ms": 0})).is_err());
+        assert!(update("press_hold", json!({"key": "Space", "duration_ms": 3001})).is_err());
+        assert!(update("press_hold", json!({"key": "  ", "duration_ms": 200})).is_err());
+
+        for (intent, target) in [
+            ("search_url", "youtube:rust"),
+            ("clipboard_paste_files", "C:\\tmp\\a.png"),
+            ("ui_interact", "invoke:Save"),
+            ("take_screenshot", "window"),
+            ("take_screenshot", "screen"),
+        ] {
+            let mut args = json!({"intent": intent, "target": target});
+            normalize_gemini_call("semantic_action", &mut args);
+            assert!(
+                update("semantic_action", args).is_ok(),
+                "expected {intent} to parse"
+            );
+        }
+        assert!(
+            update(
+                "semantic_action",
+                json!({"intent": "unknown_op", "target": "x", "expected_effect": "y"})
+            )
+            .is_err()
+        );
+        assert!(
+            update(
+                "semantic_action",
+                json!({"intent": "take_screenshot", "target": "invalid", "expected_effect": "y"})
+            )
+            .is_err()
+        );
     }
 }

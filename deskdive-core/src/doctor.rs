@@ -157,9 +157,27 @@ async fn worker(report: &mut Report, name: &str, minor: u8, modules: &str) {
 }
 
 #[cfg(target_os = "linux")]
+const WAYLAND_FIX: &str = "deskdive doctor --session wayland";
+#[cfg(target_os = "linux")]
 const DISPLAY_FIX: &str = "xvfb-run -a deskdive doctor";
 #[cfg(not(target_os = "linux"))]
+const WAYLAND_FIX: &str = "deskdive doctor --session wayland";
+#[cfg(not(target_os = "linux"))]
 const DISPLAY_FIX: &str = "deskdive run --headless --text-only";
+
+fn desktop_error_fix(message: &str) -> &'static str {
+    if message.contains("GNOME XWayland") || message.contains("--session wayland") {
+        WAYLAND_FIX
+    } else if message.contains("Protected input field") {
+        "Move focus out of any password or protected input field and retry"
+    } else if message.contains("Protected content window") {
+        "Move or minimize capture-protected windows on the selected display and retry"
+    } else if message.contains("Unverified DeskDive HUD") {
+        "Stop any stale DeskDive process and retry"
+    } else {
+        DISPLAY_FIX
+    }
+}
 
 #[cfg(target_os = "linux")]
 fn extensions(report: &mut Report) {
@@ -354,6 +372,32 @@ async fn display(report: &mut Report, hud: overlay::HudOptions) -> Result<(), su
         DISPLAY_FIX,
     );
     let obs = desktop.observe(CaptureRequest::default()).await?;
+    match desktop.coverage_check(obs.bounds) {
+        Ok(()) => report.check("Capture coverage safety", true, "clear", ""),
+        Err(err) => {
+            let msg = err.to_string();
+            report.check(
+                "Capture coverage safety",
+                false,
+                msg.clone(),
+                desktop_error_fix(&msg),
+            );
+        }
+    }
+    match desktop.observe_semantics() {
+        Ok(nodes) => report.check(
+            "UI Automation",
+            true,
+            format!("{} semantic nodes", nodes.len()),
+            "",
+        ),
+        Err(err) => report.check(
+            "UI Automation",
+            false,
+            err.to_string(),
+            "Run inside an interactive desktop session with an accessible foreground window",
+        ),
+    }
     for m in &obs.monitors {
         let b = m.bounds;
         report.check(
@@ -513,7 +557,8 @@ pub async fn run(
         }
     };
     if let Err(e) = display(&mut report, hud).await {
-        report.check("Desktop", false, e.to_string(), DISPLAY_FIX);
+        let msg = e.to_string();
+        report.check("Desktop", false, msg.clone(), desktop_error_fix(&msg));
     }
     #[cfg(target_os = "linux")]
     for program in ["arecord", "aplay"] {
@@ -553,4 +598,29 @@ pub async fn run(
     models(&mut report, &config).await;
     report.print(json)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn win32_coverage_errors_suggest_targeted_fixes() {
+        let focus = desktop_error_fix("Protected input field is focused");
+        assert!(focus.contains("password or protected input field"));
+        assert!(!focus.contains("--headless"));
+
+        let overlap = desktop_error_fix("Protected content window overlaps the selected display");
+        assert!(overlap.contains("capture-protected windows"));
+        assert!(!overlap.contains("--headless"));
+
+        let hud = desktop_error_fix("Unverified DeskDive HUD capture exclusion");
+        assert!(hud.contains("stale DeskDive process"));
+        assert!(!hud.contains("--headless"));
+
+        assert_eq!(
+            desktop_error_fix("Desktop window enumeration failed"),
+            DISPLAY_FIX
+        );
+    }
 }
